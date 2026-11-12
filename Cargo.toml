@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+engine-core = { path = "crates/engine-core" }
+engine-fs-local = { path = "crates/engine-fs-local" }
+engine-platform-linux = { path = "crates/engine-platform-linux" }
+engine-platform-windows = { path = "crates/engine-platform-windows" }
+plugin-host = { path = "crates/plugin-host" }
+view-host = { path = "crates/view-host" }

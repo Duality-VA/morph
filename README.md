@@ -1,1 +1,214 @@
-# kiroween
+# Morph — A Plugin-Driven File Explorer
+
+> The file explorer where every view is a plugin — including the default one.
+
+- **Status:** Early development — vision and architecture baseline. No application code yet.
+
+---
+
+## Overview
+
+This project is a file explorer built on a **plugin-as-everything architecture**. Instead of shipping a fixed set of layouts and sorting rules, it treats the representation of a folder as an extension point.
+
+Every view is a plugin. That includes the default file explorer view. The Rust core engine owns the application lifecycle, filesystem access, plugin runtime, and the bridge to Iced. Lua plugins define how a folder is presented and how users interact with it. The engine translates those definitions into Iced UI components.
+
+The result is a file explorer that can become the workspace a particular folder needs — without changing the core engine.
+
+## The problem
+
+Traditional file explorers assume that one representation fits every kind of content: nested folders, a list of files, and a few sorting options. That is a storage model, not a work model.
+
+A research folder and a codebase have different structures and different workflows, yet both are flattened into the same tree. Users compensate by escaping to specialized applications:
+
+- VS Code for code
+- Zotero for papers
+- Lightroom for photos
+- Excel for receipts
+
+The files stay in one place, but the work is scattered across tools. Existing file explorers allow themes, columns, and sorting changes, but not a fundamentally different representation per folder.
+
+The project keeps files where they are and makes the **view layer itself extensible**.
+
+## Vision
+
+Different content should be able to present itself differently. A folder should be able to become the workspace it is best at, and the user should be able to switch representations without moving or rewriting files.
+
+The long-term goal is a file explorer where a developer can build an entirely new way of seeing a folder in Lua, load it into the engine, and use it alongside the default explorer — with no changes to the core.
+
+### Illustrative views
+
+These examples describe the direction, not a committed feature list.
+
+| Content | Conventional view | Plugin-defined view |
+|---|---|---|
+| Research papers | Files sorted by name or date | Papers organized by citations, venue, year, and reading status |
+| Code project | Nested folders | Project tree with symbols, git status, diagnostics, and LSP features |
+
+The same folder can be opened through different views. Switching views changes the presentation, not the underlying files.
+
+### What "everything is a plugin" means
+
+- The default explorer is a **first-party plugin**, not a privileged core feature.
+- First-party and third-party plugins use the **same public plugin API**.
+- If the default view needs a capability, that capability belongs in the public API — not in a private shortcut.
+- The core stays **domain-agnostic**. It knows about folders, files, plugins, and UI primitives; it does not know what a research paper or a codebase is.
+- New views should be addable **without forking or rebuilding the core**.
+
+## Architecture
+
+### System overview
+
+```text
+Application Host (Rust)
+
+  Presentation Layer
+    Iced UI
+      |
+      |  events, state, view updates
+      v
+  Core Engine
+    Application Core
+      |
+      |  capabilities, plugin interface
+      v
+    Plugin API / Bridge
+      |
+      |  bindings, function calls
+      v
+Plugin Environment (Lua)
+
+  Lua Runtime
+    - Default Explorer
+    - Third-party Plugins
+
+Application Core  ---  read / write / watch  --->  Local Filesystem
+```
+
+### Responsibilities
+
+| Layer | Responsibility | Technology |
+|---|---|---|
+| **Iced UI** | Renders the component tree, captures input, and sends messages to the engine | Iced |
+| **Rust core engine** | Application lifecycle, filesystem access, plugin lifecycle, view registry, message routing, and translation of plugin definitions into Iced components | Rust |
+| **Plugin API** | Stable contract between the engine and plugins; exposes folder data, UI primitives, and actions | Rust ↔ Lua boundary |
+| **Lua runtime** | Loads and runs plugin scripts | Lua |
+| **Plugins** | Define views and behavior; the default explorer is one plugin among others | Lua |
+
+### How a view is produced
+
+1. The engine starts and loads the available Lua plugins.
+2. Each plugin registers the views it provides and the content it can handle.
+3. The user opens a folder and chooses a view, or accepts the default.
+4. The plugin reads folder information through the plugin API and returns a view definition.
+5. The engine translates that definition into Iced components.
+6. User interactions become messages routed back to the plugin, which updates the view.
+
+The engine remains the single owner of the application shell, event loop, and rendering. Plugins own their view logic and configure the engine through the API; they do not take over the event loop.
+
+## Core technologies
+
+| Technology | Role | Why |
+|---|---|---|
+| **Rust** | Core engine, filesystem access, plugin host, application state | Performance, memory safety, and a reliable foundation for a native application |
+| **Iced** | UI rendering and interaction | A Rust-native GUI framework that keeps the UI layer in the same ecosystem as the engine |
+| **Lua** | Plugin scripting language | Lightweight, embeddable, and fast to iterate on without recompiling the Rust core |
+
+Exact versions, supporting crates, and the Lua embedding library will be pinned in the technical specification.
+
+## Design principles
+
+1. **Plugin-first, not plugin-enabled.** Extensibility is the architecture, not a feature added later.
+2. **One API for everyone.** The default explorer must be buildable with the same API available to third parties.
+3. **The core stays small and domain-agnostic.** Domain knowledge belongs in plugins.
+4. **Files remain ordinary files.** The project changes how content is presented; it does not introduce a proprietary filesystem or move files into a private store.
+5. **Declarative by default, native when necessary.** Lua plugins define views through the plugin API; a direct Iced extension path is future scope.
+6. **Specify before implementing.** Features are broken into tasks with requirements, dependencies, and acceptance criteria before code is written.
+
+## Scope
+
+### Initial focus
+
+- The Rust core engine and application shell
+- Lua plugin loading and lifecycle management
+- The plugin API and the Iced translation layer
+- The default tree explorer, implemented as a Lua plugin
+- A non-default view to validate that the plugin boundary is real
+- Documentation and technical specifications that grow with the project
+
+### Future scope
+
+- Specialized file previews and inline editing inside the explorer
+- A native escape hatch that lets advanced plugin authors write Iced components directly
+- Plugin discovery, sharing, and distribution
+- Richer view primitives, metadata providers, and folder-aware actions
+- Additional built-in views for common content types
+
+### Initial non-goals
+
+- Replacing the filesystem or introducing a new storage layer
+- Building every specialized view up front
+- A full plugin marketplace
+
+## Open design questions
+
+These will be resolved in the technical specifications as they are written:
+
+- The plugin manifest format and capability/permission model
+- The view-definition schema and the catalog of supported UI components
+- How a folder's view is selected, remembered, and overridden by the user
+- Plugin packaging, discovery, versioning, and error isolation
+- How views consume engine change events and refresh incrementally
+- The API boundary for the future native Iced extension path
+
+## Project status
+
+**Current phase:** documentation and architecture baseline.
+
+- [x] Agree on the product vision and architecture
+- [x] Create the initial README and agent documentation
+- [x] Write the engine core specification
+- [x] Initialize the Cargo workspace and crate skeletons
+- [x] Add the Nix flake and Makefile build scaffolding
+- [ ] Write the view and plugin specifications
+- [ ] Write the task breakdown
+- [ ] Scaffold the Rust/Iced application
+- [ ] Implement the Lua plugin runtime and plugin API
+- [ ] Ship the default explorer as a plugin
+- [ ] Add additional views and validate extensibility
+- [ ] Test, polish, and prepare the demo
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — guidance and reference links for AI agents working in this repository
+- [Engine specification](docs/specs/engine.md) — core filesystem data layer for Linux and Windows
+- [Project structure reference](docs/references/project-structure.md) — base workspace and folder layout
+- [docs/references/](docs/references/) — project references and supporting material, populated as development progresses
+- `idea1.md` — an earlier exploratory draft kept locally for context; where it conflicts with this README, this README takes precedence
+
+Documentation and specifications will be added incrementally as the project develops.
+
+## Getting started
+
+The workspace and build scaffolding are in place; there is no application behavior yet.
+
+```bash
+make help          # list build and packaging targets
+make dev           # enter the Nix development shell
+make check         # cargo check --workspace
+make test          # cargo test --workspace
+make run           # run the placeholder binary
+```
+
+Build and package flows:
+
+```bash
+make build-linux
+make build-windows
+make package
+```
+
+Windows builds use the `.#cross` Nix shell and the `x86_64-pc-windows-gnu` target. See the [project structure reference](docs/references/project-structure.md) for details.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

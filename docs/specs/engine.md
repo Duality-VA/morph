@@ -1,0 +1,472 @@
+# Engine Specification — Core Filesystem Data Layer
+
+**Status:** Draft v0.1  
+**Scope:** Engine core only  
+**Platforms:** Linux and Windows  
+**Last updated:** 2026-11-12
+
+---
+
+## 1. Purpose
+
+The engine core provides a platform-independent, read-only interface to filesystem data. It is the data foundation for higher layers. It does not render UI, load plugins, or mutate files in this version.
+
+The core must answer questions such as:
+
+- What filesystem roots are available?
+- What entries exist in a directory?
+- What metadata describes a file or folder?
+- Can I read the bytes of a file?
+- What changed in a directory?
+
+It must answer them through one common contract, with Linux and Windows behavior implemented behind that contract.
+
+## 2. Scope
+
+### In scope
+
+- Filesystem root discovery
+- Directory enumeration
+- Entry metadata (`stat`)
+- Bounded raw file reads
+- Path normalization, identity, and validation
+- Typed error mapping
+- Pagination for large directories
+- Optional change notifications
+- Common interfaces plus Linux and Windows implementations
+- DTOs suitable for a future plugin boundary
+
+### Out of scope
+
+- View rendering, UI components, and layout
+- Plugin loading, Lua runtime, and plugin API
+- File mutations: create, rename, copy, move, delete, trash
+- Clipboard, drag/drop, and OS shell integration
+- Search, indexing, and caching
+- Icons, thumbnails, and file-type detection
+- Metadata extraction such as PDF, EXIF, git, or LSP data
+- Remote, archive, and virtual filesystem providers
+- ACL editing and advanced permission management
+- File content parsing or text decoding
+
+## 3. Platform strategy
+
+The project targets both Linux and Windows. The common contract must not be shaped around one operating system.
+
+```text
+engine-platform-linux    ---\
+                              \
+                               +-->  PlatformFs  -->  engine-fs-local
+                              /                            |
+engine-platform-windows  ---/                             |
+                                                         |
+                            FileSystemProvider           |
+                                                         v
+                                                    engine-core
+```
+
+Dependency direction: platform crates implement `PlatformFs`, `engine-fs-local`
+implements `FileSystemProvider` on top of it, and `engine-core` defines the
+contracts without depending on either.
+
+### 3.1 Dependency rule
+
+- `engine-core` contains no platform-specific code and no UI or plugin dependencies.
+- `engine-fs-local` contains shared local-filesystem behavior that is genuinely portable. It defines the internal `PlatformFs` SPI.
+- `engine-platform-linux` and `engine-platform-windows` contain the OS-specific parts and implement `PlatformFs`.
+- Platform crates may depend on `engine-core` and `engine-fs-local`; `engine-core` must never depend on a platform crate.
+
+### 3.2 Platform-specific boundary
+
+OS differences should be isolated behind a `PlatformFs` contract rather than duplicated throughout the provider.
+
+Typical platform-specific responsibilities:
+
+- Root and volume discovery
+- Path conversion and native path handling
+- Attribute mapping
+- Symlink and reparse-point handling
+- Change notification implementation
+- Mapping OS errors to `EngineError`
+
+The shared local provider can implement listing, `stat`, and bounded reads using portable APIs, delegating only the OS-specific pieces.
+
+## 4. Data model
+
+These are the engine's canonical data types. The future plugin boundary will project them into serializable DTOs using opaque IDs and display strings. Raw native handles and platform-specific objects never cross that boundary.
+
+### 4.1 Identity and paths
+
+```rust
+pub struct ProviderId(pub String);
+
+pub struct EntryId(pub String);
+
+pub struct RootId(pub String);
+
+pub struct VfsPath {
+    pub provider: ProviderId,
+    // Native path representation is private to the engine.
+    inner: std::path::PathBuf,
+}
+```
+
+Rules:
+
+- `EntryId` is opaque and provider-scoped.
+- `VfsPath` is an opaque handle to a provider path. It is not a UI string.
+- Display names and path hints are lossy UTF-8 strings for presentation only.
+- Operations use `EntryId` or `VfsPath`, never a display string.
+- The local provider may derive IDs from canonical paths in v0.1, but the ID must use a safe opaque encoding rather than a lossy display string. Stable file IDs are a future improvement.
+- Non-UTF-8 names on Linux must not be corrupted. The engine keeps the native path internally and exposes a lossy display name.
+
+### 4.2 Root
+
+```rust
+pub struct Root {
+    pub id: RootId,
+    pub display_name: String,
+    pub path: VfsPath,
+    pub kind: RootKind,
+}
+
+pub enum RootKind {
+    Home,
+    Filesystem,
+    Drive,
+    Removable,
+    Network,
+}
+```
+
+### 4.3 Entry
+
+```rust
+pub struct Entry {
+    pub id: EntryId,
+    pub path: VfsPath,
+    pub display_name: String,
+    pub kind: EntryKind,
+    pub size: Option<u64>,
+    pub modified_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub accessed_at: Option<Timestamp>,
+    pub readonly: bool,
+    pub hidden: bool,
+    pub symlink_target: Option<String>,
+}
+
+pub enum EntryKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+pub struct Timestamp(pub i64); // Unix epoch milliseconds, UTC
+```
+
+Notes:
+
+- `size` is `None` when the platform does not report it or the entry is not a regular file.
+- `created_at` may be unavailable on some Linux filesystems.
+- `symlink_target` is a display hint, not a navigation handle.
+- Full permissions, ACLs, owners, and groups are deferred.
+
+### 4.4 Directory page
+
+```rust
+pub struct DirectoryPage {
+    pub path: VfsPath,
+    pub entries: Vec<Entry>,
+    pub next_cursor: Option<String>,
+}
+```
+
+The engine does not sort entries. Sorting, grouping, and filtering are not engine responsibilities. Providers may return entries in whatever order the OS supplies.
+
+### 4.5 File read result
+
+```rust
+pub struct ReadResult {
+    pub bytes: Vec<u8>,
+    pub eof: bool,
+}
+```
+
+File reads return raw bytes. Text decoding, encoding detection, and parsing are not engine responsibilities.
+
+### 4.6 Change event
+
+```rust
+pub enum ChangeEvent {
+    Created { entry: Entry },
+    Modified { entry: Entry },
+    Removed { id: EntryId, path: VfsPath },
+    Renamed {
+        old_id: EntryId,
+        old_path: VfsPath,
+        new_entry: Entry,
+    },
+    RescanRequired { path: VfsPath },
+}
+```
+
+`RescanRequired` is emitted when the platform watcher overflows or cannot report precise changes.
+
+### 4.7 Errors
+
+```rust
+pub type Result<T> = std::result::Result<T, EngineError>;
+
+pub enum EngineError {
+    NotFound { path: VfsPath },
+    PermissionDenied { path: VfsPath },
+    InvalidPath { path: String, reason: String },
+    NotDirectory { path: VfsPath },
+    IsDirectory { path: VfsPath },
+    Unsupported { operation: String },
+    Io { message: String },
+    Cancelled,
+    Internal { message: String },
+}
+```
+
+Rules:
+
+- Errors are typed and stable. Plugins and UI should not parse error strings.
+- Platform errors map to these variants at the platform boundary.
+- `Io` is the fallback for unclassified OS failures; it should include a useful message but not a raw platform error type.
+- Expected conditions such as a missing file or denied permission must not panic.
+
+## 5. Core interface
+
+```rust
+#[async_trait]
+pub trait FileSystemProvider: Send + Sync {
+    fn provider_id(&self) -> &ProviderId;
+
+    async fn roots(&self) -> Result<Vec<Root>>;
+
+    async fn list_dir(
+        &self,
+        path: &VfsPath,
+        options: ListOptions,
+    ) -> Result<DirectoryPage>;
+
+    async fn stat(&self, path: &VfsPath) -> Result<Entry>;
+
+    async fn read_file(
+        &self,
+        path: &VfsPath,
+        options: ReadOptions,
+    ) -> Result<ReadResult>;
+
+    async fn watch(
+        &self,
+        path: &VfsPath,
+        options: WatchOptions,
+    ) -> Result<WatchHandle>;
+}
+```
+
+The exact async-trait mechanism is an implementation detail. The semantic contract is what matters: all potentially blocking work is asynchronous from the caller's perspective.
+
+### 5.1 Listing options
+
+```rust
+pub struct ListOptions {
+    pub include_hidden: bool,
+    pub follow_symlinks: bool,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+```
+
+- `include_hidden` defaults to `false`.
+- `follow_symlinks` defaults to `false`.
+- `cursor` is opaque and returned by the provider.
+- `limit` bounds a page. The provider chooses a sensible default when omitted.
+
+### 5.2 Read options
+
+```rust
+pub struct ReadOptions {
+    pub offset: u64,
+    pub max_bytes: u64,
+}
+```
+
+Reads are bounded. The engine must not load an arbitrarily large file into memory by default.
+
+### 5.3 Watch options
+
+```rust
+pub struct WatchOptions {
+    pub recursive: bool,
+    pub debounce_ms: Option<u64>,
+}
+```
+
+Recursive watching is optional in v0.1. If a provider cannot support it, it returns `Unsupported`. Until change notifications are implemented, a provider may return `Unsupported` for `watch`.
+
+### 5.4 Watch handle
+
+```rust
+pub struct WatchHandle {
+    // Provider-specific internals.
+}
+
+impl WatchHandle {
+    pub async fn next(&mut self) -> Option<Result<ChangeEvent>>;
+    pub fn close(&mut self);
+}
+```
+
+The handle must be safe to drop. Dropping it stops the underlying watch.
+
+## 6. Functional requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| E-FS-001 | Discover filesystem roots and return them as `Root` DTOs | Must |
+| E-FS-002 | List directory entries with pagination support | Must |
+| E-FS-003 | Return metadata for a file, directory, or symlink | Must |
+| E-FS-004 | Read raw file bytes with offset and size bounds | Must |
+| E-FS-005 | Include or exclude hidden entries based on options | Must |
+| E-FS-006 | Report symlinks without following them by default | Must |
+| E-FS-007 | Normalize and validate paths; reject traversal outside the provider scope | Must |
+| E-FS-008 | Map platform errors to typed `EngineError` variants | Must |
+| E-FS-009 | Preserve non-UTF-8 filenames on Linux | Must |
+| E-FS-010 | Support Windows drive roots and long paths | Must |
+| E-FS-011 | Emit change events or `RescanRequired` for watched directories | Should |
+| E-FS-012 | Support cancellation of long-running requests | Should |
+| E-FS-013 | Run the same contract tests on Linux and Windows CI | Must |
+| E-FS-014 | Keep `engine-core` free of UI, plugin, and platform dependencies | Must |
+
+## 7. Platform-specific requirements
+
+### 7.1 Linux
+
+- Discover `/`, the user home directory, and mounted filesystems where practical.
+- Treat names as byte sequences internally; expose lossy UTF-8 display strings.
+- Treat dotfiles as hidden.
+- Report symlinks and their targets without following them by default.
+- Use inotify or an equivalent watcher for change notifications.
+- Map inotify overflow to `RescanRequired`.
+- Report `created_at` only when the filesystem provides it.
+
+### 7.2 Windows
+
+- Discover drive letters and the user home directory.
+- Support long paths and the `\\?\` prefix where required.
+- Treat hidden and system attributes as hidden metadata.
+- Handle reparse points, junctions, and symlinks without following them by default.
+- Treat path comparison as case-insensitive where Windows does.
+- Use `ReadDirectoryChangesW` or an equivalent watcher.
+- Map watcher overflow to `RescanRequired`.
+- Defer ACL and owner details.
+
+### 7.3 Shared behavior
+
+- The same `FileSystemProvider` contract applies on both platforms.
+- DTO shapes and error variants are identical.
+- Pagination semantics are identical.
+- Differences are limited to root discovery, native path handling, attribute mapping, and watching.
+
+## 8. Non-functional requirements
+
+- **Non-blocking:** filesystem I/O must not block the application event loop.
+- **Bounded memory:** directory listing and file reads must respect page and byte limits.
+- **Cancellation:** long-running requests should be cancellable without corrupting state.
+- **No panics on input:** malformed paths, denied permissions, and missing files return errors.
+- **Deterministic tests:** tests sort entries explicitly rather than depending on OS ordering.
+- **Observability:** errors include the operation and path context needed for diagnosis.
+- **No caching in v0.1:** correctness first. A cache may be added behind the provider contract later.
+- **No raw platform types in core DTOs:** platform details stay behind the platform boundary.
+
+## 9. Testing and acceptance
+
+### 9.1 Test layers
+
+- **Contract tests:** run the same test suite against every provider implementation.
+- **Fake provider tests:** validate DTOs, pagination, cancellation, and error behavior without touching disk.
+- **Platform integration tests:** exercise real Linux and Windows filesystems.
+- **Property-based tests:** path normalization, pagination invariants, and error mapping.
+- **CI matrix:** Linux and Windows must both run the contract and integration suites.
+
+### 9.2 Fixtures
+
+At minimum, test:
+
+- Empty directories
+- Files and nested directories
+- Unicode names and spaces
+- Non-UTF-8 names on Linux
+- Hidden files on both platforms
+- Symlinks, junctions, and broken links
+- Long paths on Windows
+- Permission-denied directories
+- Very large directories
+- Files at the read boundary and beyond it
+- Files that change during a watch
+
+### 9.3 Acceptance criteria
+
+The engine core is accepted for v0.1 when:
+
+- [ ] `roots()` returns at least `/` and the home directory on Linux, and available drives plus the home directory on Windows.
+- [ ] `list_dir()` returns correct entries and respects hidden-entry and pagination options.
+- [ ] `stat()` returns the correct kind, size, and available timestamps.
+- [ ] `read_file()` returns the requested byte range and sets `eof` correctly.
+- [ ] Symlinks are reported without being followed by default.
+- [ ] A missing path returns `NotFound`, not a panic.
+- [ ] A denied path returns `PermissionDenied`.
+- [ ] Non-UTF-8 Linux names are not corrupted internally.
+- [ ] Large directories can be paged without loading everything at once.
+- [ ] The same contract tests pass on Linux and Windows CI.
+- [ ] `engine-core` has no dependency on UI, plugin runtime, or platform crates.
+- [ ] `cargo test` runs the core contract suite from a clean checkout.
+
+## 10. Implementation slices
+
+| Slice | Deliverable | Depends on |
+|---|---|---|
+| E1 | Core DTOs, path model, errors, `FileSystemProvider` trait | — |
+| E2 | Fake provider and contract test suite | E1 |
+| E3 | Linux `PlatformFs` and read path | E1, E2 |
+| E4 | Windows `PlatformFs` and read path | E1, E2 |
+| E5 | Cross-platform CI and integration fixtures | E3, E4 |
+| E6 | Change notifications on both platforms | E3, E4 |
+| E7 | Hardening: non-UTF-8 names, long paths, large directories, cancellation | E5, E6 |
+
+E3 and E4 can proceed in parallel once E1 and E2 are stable.
+
+## 11. Decisions
+
+| # | Decision | Rationale |
+|---|---|---|
+| D1 | v0.1 is read-only | Establish the data contract before mutation and undo semantics |
+| D2 | One common `FileSystemProvider` trait | Prevent Linux and Windows behavior from diverging |
+| D3 | Platform code behind `PlatformFs` | Keep OS-specific logic isolated and testable |
+| D4 | Opaque IDs, lossy display strings | Handle non-UTF-8 names and future virtual providers safely |
+| D5 | No sorting in the engine | Sorting is a view concern |
+| D6 | No cache in v0.1 | Correctness and simple invalidation first |
+| D7 | File reads return raw bytes | Decoding and parsing belong to higher layers |
+| D8 | Watching is phase 2 | The read path must be stable before event semantics |
+
+## 12. Open questions
+
+- Which async runtime and async-trait mechanism will the engine use?
+- Should v0.1 use canonical paths as `EntryId`, or invest in native file IDs immediately?
+- How deep should root discovery go: `/` and home only, or mounted volumes and removable media?
+- Should recursive watching be part of the first watcher implementation?
+- Should file reads eventually become streaming rather than bounded chunks?
+- Should the engine expose basic Unix mode and Windows attribute bits, or keep them entirely platform-internal?
+- When should the first non-local provider be introduced: archives, remote, or virtual folders?
+- Where should the plugin-boundary serialization schema live: `engine-core` or a separate API crate?
+
+## 13. Related documents
+
+- [Project README](../../README.md)
+- [References index](../references/README.md)
