@@ -2,11 +2,12 @@
 
 Tasks are ordered so that each one leaves the workspace compiling. Tasks marked `*` are optional and can be cut without breaking the demo.
 
-- [ ] 1. Add runtime dependencies and wiring
-  - Add `mlua` (`lua54`, `vendored`), `toml`, `serde`, `thiserror`, and `tokio` to `plugin-host`
+- [x] 1. Add runtime dependencies and wiring
+  - Add `mlua` (`lua54`, `vendored`), `toml`, `serde`, `thiserror` to `plugin-host`
   - Add `proptest` as a dev-dependency in `plugin-host`
-  - Declare `plugin-host` and `view-host` in `crates/app`'s manifest instead of leaving the dependencies unused
-  - Confirm `cargo check --workspace` is clean
+  - Pin every third-party version once in the workspace and reference it with `workspace = true`
+  - Defer `tokio` to task 4, where the worker actor actually consumes it
+  - Confirm `cargo check --workspace` passes
   - _Requirements: 1.1_
 
 - [ ] 2. Model and parse the plugin manifest

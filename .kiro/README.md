@@ -20,7 +20,7 @@ This directory is part of the deliverable for **Kiroween 2026**, where a tracked
 | `hooks/rust-fmt-on-save.json` | `PostFileSave` on `.rs` | `cargo fmt --all` |
 | `hooks/workspace-check-on-stop.json` | `Stop` | `cargo check --workspace --all-targets`; a failure asks the agent to keep working |
 | `hooks/guard-kiro-metadata.json` | `PreToolUse` on write and shell tools | Blocks gitignoring or deleting `.kiro` — a disqualification risk |
-| `hooks/spec-task-verify.json` | `PostTaskExecution` | `cargo test --workspace` after a spec task |
+| `hooks/spec-task-verify.json` | `PostTaskExec` | `cargo test --workspace` after a spec task |
 
 The guard hook runs `scripts/hooks/guard-kiro-metadata.mjs` and is deliberately conservative: it only blocks operations that clearly target `.kiro` destructively or hide it from git.
 

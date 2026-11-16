@@ -6,3 +6,10 @@ license.workspace = true
 
 [dependencies]
 engine-core.workspace = true
+mlua.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
