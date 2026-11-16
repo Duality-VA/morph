@@ -1,0 +1,306 @@
+//! Data transfer objects that cross the engine boundary.
+//!
+//! These types are plain data: no handles and no platform types. Every
+//! identifier is opaque and provider-scoped; display strings are lossy and
+//! exist for presentation only.
+
+use std::fmt;
+
+use crate::path::VfsPath;
+
+macro_rules! opaque_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Wraps a provider-supplied identifier.
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            /// Returns the identifier as a string slice.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+opaque_id!(
+    /// Identifies a provider implementation.
+    ProviderId
+);
+opaque_id!(
+    /// Identifies an entry within the scope of one provider.
+    EntryId
+);
+opaque_id!(
+    /// Identifies a filesystem root.
+    RootId
+);
+
+impl EntryId {
+    /// Derives an identity from a canonical, symlink-resolved path.
+    ///
+    /// The provider is responsible for resolving symlinks before calling this,
+    /// so that the same file reached by two different paths yields one
+    /// identity. The key is a lossless hex encoding of the platform path bytes:
+    /// non-UTF-8 names survive, and the result is safe to store or send over a
+    /// plugin boundary.
+    pub fn from_canonical_path(path: &VfsPath) -> Self {
+        Self(hex_key(path.as_path().as_os_str().as_encoded_bytes()))
+    }
+}
+
+/// Hex-encodes arbitrary bytes. Used for identity keys, never for display.
+fn hex_key(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// A point in time, expressed as Unix epoch milliseconds in UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Timestamp(pub i64);
+
+impl Timestamp {
+    /// Wraps Unix epoch milliseconds.
+    pub fn from_millis(millis: i64) -> Self {
+        Self(millis)
+    }
+
+    /// Returns Unix epoch milliseconds.
+    pub fn as_millis(self) -> i64 {
+        self.0
+    }
+}
+
+/// A place a user can start browsing from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Root {
+    /// Stable identifier for this root within its provider.
+    pub id: RootId,
+    /// Human-readable label, lossy by design.
+    pub display_name: String,
+    /// Handle to the root directory itself.
+    pub path: VfsPath,
+    /// Why this root is being offered.
+    pub kind: RootKind,
+}
+
+/// The reason a root appears in the root list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootKind {
+    /// The user's home directory.
+    Home,
+    /// The filesystem root itself.
+    Filesystem,
+    /// A mounted volume or drive letter.
+    Drive,
+    /// Removable media.
+    Removable,
+    /// A network share.
+    Network,
+}
+
+/// One directory entry.
+///
+/// The engine reports what the platform reports. It does not resolve symlinks,
+/// does not decode contents, and does not sort.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Opaque identity, scoped to the provider.
+    pub id: EntryId,
+    /// Handle to this entry.
+    pub path: VfsPath,
+    /// Lossy display name, valid for presentation only.
+    pub display_name: String,
+    /// What kind of entry this is.
+    pub kind: EntryKind,
+    /// Size in bytes, absent when the platform does not report it.
+    pub size: Option<u64>,
+    /// Last modification time, when available.
+    pub modified_at: Option<Timestamp>,
+    /// Creation time, absent on filesystems that do not record it.
+    pub created_at: Option<Timestamp>,
+    /// Last access time, when available.
+    pub accessed_at: Option<Timestamp>,
+    /// Whether the entry is read-only.
+    pub readonly: bool,
+    /// Whether the entry is hidden by platform convention.
+    pub hidden: bool,
+    /// Display hint for a symlink target; never a navigation handle.
+    pub symlink_target: Option<String>,
+}
+
+/// The kind of thing an entry is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Directory,
+    /// A symbolic link or reparse point, reported without being followed.
+    Symlink,
+    /// Something the platform reports that is neither file nor directory.
+    Other,
+}
+
+/// One page of a directory listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryPage {
+    /// The directory these entries belong to.
+    pub path: VfsPath,
+    /// Entries in whatever order the platform produced them.
+    pub entries: Vec<Entry>,
+    /// Opaque cursor for the next page, absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// The result of a bounded file read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileReadResult {
+    /// Raw bytes, never decoded.
+    pub bytes: Vec<u8>,
+    /// Whether the read reached the end of the file.
+    pub eof: bool,
+}
+
+/// A change observed in a watched location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeEvent {
+    /// An entry appeared.
+    Created {
+        /// The new entry.
+        entry: Entry,
+    },
+    /// An entry changed.
+    Modified {
+        /// The entry after the change.
+        entry: Entry,
+    },
+    /// An entry disappeared.
+    Removed {
+        /// Identity of the entry that is gone.
+        id: EntryId,
+        /// Where it used to be.
+        path: VfsPath,
+    },
+    /// An entry moved.
+    Renamed {
+        /// Identity before the move.
+        old_id: EntryId,
+        /// Location before the move.
+        old_path: VfsPath,
+        /// The entry after the move.
+        new_entry: Entry,
+    },
+    /// The watcher could not report precise changes; re-read the directory.
+    RescanRequired {
+        /// Directory that must be re-read.
+        path: VfsPath,
+    },
+}
+
+/// Options for a directory listing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListOptions {
+    /// Include entries the platform marks hidden.
+    pub include_hidden: bool,
+    /// Follow symlinks instead of reporting them.
+    pub follow_symlinks: bool,
+    /// Opaque cursor returned by a previous page.
+    pub cursor: Option<String>,
+    /// Maximum entries in this page; the provider chooses a default when absent.
+    pub limit: Option<u32>,
+}
+
+/// Options for a bounded file read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadOptions {
+    /// Byte offset to start from.
+    pub offset: u64,
+    /// Maximum bytes to return.
+    pub max_bytes: u64,
+}
+
+/// Options for opening a watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WatchOptions {
+    /// Watch subdirectories as well.
+    pub recursive: bool,
+    /// Coalesce events within this window, in milliseconds.
+    pub debounce_ms: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider() -> ProviderId {
+        ProviderId::new("local")
+    }
+
+    fn base() -> VfsPath {
+        VfsPath::new(provider(), std::env::temp_dir()).expect("temp dir is absolute")
+    }
+
+    #[test]
+    fn identity_key_is_lossless_hex() {
+        assert_eq!(hex_key(b"bad\xffname"), "626164ff6e616d65");
+        assert_eq!(hex_key(b""), "");
+        assert_eq!(hex_key(&[0x00, 0x7f, 0x80]), "007f80");
+    }
+
+    #[test]
+    fn normalised_paths_yield_the_same_identity() {
+        let base = base();
+        let indirect = base.join("sub/../file.txt").unwrap();
+        let direct = base.join("file.txt").unwrap();
+        assert_eq!(indirect, direct);
+        assert_eq!(
+            EntryId::from_canonical_path(&indirect),
+            EntryId::from_canonical_path(&direct)
+        );
+    }
+
+    #[test]
+    fn distinct_paths_yield_distinct_identities() {
+        let base = base();
+        let a = EntryId::from_canonical_path(&base.join("a.txt").unwrap());
+        let b = EntryId::from_canonical_path(&base.join("b.txt").unwrap());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn identities_contain_no_path_separators() {
+        let base = base();
+        let id = EntryId::from_canonical_path(&base.join("sub/file.txt").unwrap());
+        assert!(!id.as_str().contains('/'));
+        assert!(!id.as_str().contains('\\'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_still_produce_an_identity() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = VfsPath::new(provider(), "/").unwrap();
+        let path = root.join(OsStr::from_bytes(b"bad\xffname")).unwrap();
+        let id = EntryId::from_canonical_path(&path);
+        assert!(id.as_str().starts_with("2f626164ff"));
+    }
+}

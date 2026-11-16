@@ -16,6 +16,7 @@ plugin-host = { path = "crates/plugin-host" }
 view-host = { path = "crates/view-host" }
 
 # Third-party dependencies. Declared once here so every crate pins the same version.
+async-trait = "0.1"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 proptest = "1.12"
 serde = { version = "1.0", features = ["derive"] }
