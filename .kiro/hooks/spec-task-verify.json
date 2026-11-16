@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Verify after each spec task",
+      "description": "Runs the workspace test suite when a spec task completes, so a task is not marked done on a red build.",
+      "trigger": "PostTaskExecution",
+      "action": { "type": "command", "command": "cargo test --workspace --quiet" },
+      "timeout": 600
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Compile the workspace at end of turn",
+      "description": "Type-checks every crate and target when the agent finishes a turn. A failure comes back as a reason to keep working rather than being reported as done.",
+      "trigger": "Stop",
+      "action": {
+        "type": "command",
+        "command": "cargo check --workspace --all-targets --message-format short"
+      },
+      "timeout": 240
+    }
+  ]
+}

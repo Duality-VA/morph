@@ -1,0 +1,27 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Protect .kiro metadata (file tools)",
+      "description": "Blocks write-tool calls that would add .kiro to .gitignore, which can disqualify the Kiroween submission.",
+      "trigger": "PreToolUse",
+      "matcher": "write",
+      "action": {
+        "type": "command",
+        "command": "node scripts/hooks/guard-kiro-metadata.mjs"
+      },
+      "timeout": 30
+    },
+    {
+      "name": "Protect .kiro metadata (shell tools)",
+      "description": "Blocks shell commands that would delete, move, or git-rm the .kiro directory or hide it from version control.",
+      "trigger": "PreToolUse",
+      "matcher": "shell",
+      "action": {
+        "type": "command",
+        "command": "node scripts/hooks/guard-kiro-metadata.mjs"
+      },
+      "timeout": 30
+    }
+  ]
+}

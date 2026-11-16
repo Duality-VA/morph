@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Format Rust on save",
+      "description": "Runs cargo fmt across the workspace whenever the agent writes or edits a Rust file, so formatting never lands in a review diff.",
+      "trigger": "PostFileSave",
+      "matcher": "\\.rs$",
+      "action": { "type": "command", "command": "cargo fmt --all" },
+      "timeout": 60
+    }
+  ]
+}
