@@ -50,12 +50,21 @@ pub trait Vfs: Send + Sync {
 }
 
 /// The stream of events behind a [`WatchHandle`].
+///
+/// Implementations MUST release the operating-system watch when dropped — an
+/// inotify watch descriptor on Linux, a `ReadDirectoryChangesW` request on
+/// Windows. A leaked watch is not a small leak: the caller's `next()` loop
+/// stops receiving events and never learns why.
 #[async_trait]
 pub trait WatchStream: Send {
-    /// The next change, or `None` once the watch is closed.
+    /// The next change.
+    ///
+    /// `None` means the stream is finished for good. `Some(Err(_))` means this
+    /// step failed and the stream may still produce events; callers decide
+    /// whether to keep reading.
     async fn next(&mut self) -> Option<Result<ChangeEvent>>;
 
-    /// Stops watching. Calling it twice is harmless.
+    /// Stops watching and releases the OS watch. Calling it twice is harmless.
     fn close(&mut self);
 }
 
@@ -118,5 +127,12 @@ mod tests {
         let mut handle = WatchHandle::new(Box::new(SilentWatch));
         handle.close();
         assert_eq!(format!("{handle:?}"), "WatchHandle");
+    }
+
+    #[test]
+    fn closing_a_watch_twice_is_harmless() {
+        let mut handle = WatchHandle::new(Box::new(SilentWatch));
+        handle.close();
+        handle.close();
     }
 }

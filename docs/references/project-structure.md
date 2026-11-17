@@ -98,7 +98,7 @@ engine-platform-linux  ─┐
 engine-platform-windows ┘
 ```
 
-Both platform crates implement the same `PlatformFs` interface. `engine-fs-local` converts that implementation into the common `FileSystemProvider`. The `app` crate will select the correct platform crate at compile time for the target OS. At the scaffolding stage both platform crates are declared as dependencies so the workspace type-checks everywhere; target gating will be added with the first platform implementation.
+Both platform crates implement the same `PlatformFs` interface. `engine-fs-local` converts that implementation into the common `Vfs` contract. The `app` crate will select the correct platform crate at compile time for the target OS. At the scaffolding stage both platform crates are declared as dependencies so the workspace type-checks everywhere; target gating will be added with the first platform implementation.
 
 ## Build files
 

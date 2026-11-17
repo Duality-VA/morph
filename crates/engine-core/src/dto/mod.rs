@@ -51,16 +51,24 @@ impl EntryId {
     /// Derives an identity from a canonical, symlink-resolved path.
     ///
     /// The provider is responsible for resolving symlinks before calling this,
-    /// so that the same file reached by two different paths yields one
-    /// identity. The key is a lossless hex encoding of the platform path bytes:
-    /// non-UTF-8 names survive, and the result is safe to store or send over a
-    /// plugin boundary.
+    /// so that the same file reached by two different paths yields one identity.
+    ///
+    /// The key is `<provider>:<native path>`, both lossless hex, so it is unique
+    /// across providers — two providers can legitimately report the same native
+    /// path — and safe to store or send over a plugin boundary. Non-UTF-8 names
+    /// survive because the bytes are encoded, not rendered.
     pub fn from_canonical_path(path: &VfsPath) -> Self {
-        Self(hex_key(path.as_path().as_os_str().as_encoded_bytes()))
+        let provider = hex_key(path.provider().as_str().as_bytes());
+        let native = hex_key(path.as_path().as_os_str().as_encoded_bytes());
+        Self(format!("{provider}:{native}"))
     }
 }
 
 /// Hex-encodes arbitrary bytes. Used for identity keys, never for display.
+///
+/// This is the single place the identity encoding is defined. If the scheme
+/// ever changes, change it here and version the key prefix so stored ids can be
+/// told apart.
 fn hex_key(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -72,6 +80,9 @@ fn hex_key(bytes: &[u8]) -> String {
 }
 
 /// A point in time, expressed as Unix epoch milliseconds in UTC.
+///
+/// The field is public so callers can pattern-match and build fixtures; prefer
+/// [`Timestamp::from_millis`] in production code so the unit is explicit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub i64);
 
@@ -102,6 +113,7 @@ pub struct Root {
 
 /// The reason a root appears in the root list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RootKind {
     /// The user's home directory.
     Home,
@@ -147,6 +159,7 @@ pub struct Entry {
 
 /// The kind of thing an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EntryKind {
     /// A regular file.
     File,
@@ -180,6 +193,7 @@ pub struct FileReadResult {
 
 /// A change observed in a watched location.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChangeEvent {
     /// An entry appeared.
     Created {
@@ -222,6 +236,9 @@ pub struct ListOptions {
     /// Follow symlinks instead of reporting them.
     pub follow_symlinks: bool,
     /// Opaque cursor returned by a previous page.
+    ///
+    /// Treat it as untrusted input: a provider decoding one must reject
+    /// oversized or malformed values rather than allocating on their word.
     pub cursor: Option<String>,
     /// Maximum entries in this page; the provider chooses a default when absent.
     pub limit: Option<u32>,
@@ -282,6 +299,20 @@ mod tests {
         let a = EntryId::from_canonical_path(&base.join("a.txt").unwrap());
         let b = EntryId::from_canonical_path(&base.join("b.txt").unwrap());
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn identities_are_namespaced_by_provider() {
+        let temp = std::env::temp_dir();
+        let local = VfsPath::new(ProviderId::new("local"), &temp).unwrap();
+        let remote = VfsPath::new(ProviderId::new("remote"), &temp).unwrap();
+
+        // Same native path, different providers: not the same file.
+        assert_eq!(local.as_path(), remote.as_path());
+        assert_ne!(
+            EntryId::from_canonical_path(&local),
+            EntryId::from_canonical_path(&remote)
+        );
     }
 
     #[test]
