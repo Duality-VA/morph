@@ -1,0 +1,381 @@
+//! The contract suite: [`run_contract_suite`] runs every case against one
+//! platform, through a [`FixtureFactory`].
+//!
+//! The suite wraps the factory's platform in a [`CountingPlatform`] and a
+//! [`GatedPlatform`], serves it through a [`LocalFs`](crate::provider::LocalFs),
+//! and checks the behaviour that `engine_core::Vfs` promises. A platform
+//! conforms when the suite passes with no unexpected skips.
+//!
+//! # Cases
+//!
+//! | Case | Needs |
+//! |---|---|
+//! | `roots_have_ids_kind_and_provider` | `controlled_roots` for exact counts |
+//! | `paging_covers_directory_exactly` | |
+//! | `paging_exact_multiple_has_no_empty_page` | |
+//! | `hidden_filter_fills_full_pages` | |
+//! | `symlinks_reported_not_followed` | `symlinks` |
+//! | `read_respects_bounds` | |
+//! | `read_directory_is_is_directory` | |
+//! | `read_zero_bytes_probes_eof` | |
+//! | `foreign_provider_path_never_reaches_platform` | |
+//! | `missing_path_is_not_found` | |
+//! | `denied_path_is_permission_denied` | `permission_denied` |
+//! | `identity_ignores_spelling` | |
+//! | `identity_through_symlinked_dir_matches` | `symlinks` |
+//! | `symlink_identity_uses_link_parent` | `symlinks` |
+//! | `non_utf8_names_survive_listing` | `non_utf8_names` |
+//! | `dropped_list_closes_cursor_and_invalidates_token` | |
+//! | `watch_is_unsupported` | |
+//! | `stale_or_mismatched_cursor_is_rejected` | |
+//!
+//! Cases compare entries as sorted names or sets, never by enumeration order.
+
+mod cases;
+mod support;
+
+use std::any::Any;
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use tokio::runtime::{Builder, Runtime};
+
+use crate::testing::{Capabilities, FixtureFactory, SuiteReport};
+use support::CaseResult;
+
+/// A capability a case needs. A case whose capability the factory lacks is
+/// skipped, not passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Symlinks,
+    PermissionDenied,
+    NonUtf8Names,
+}
+
+impl Need {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Symlinks => "symlinks",
+            Self::PermissionDenied => "permission_denied",
+            Self::NonUtf8Names => "non_utf8_names",
+        }
+    }
+
+    fn is_met_by(self, capabilities: &Capabilities) -> bool {
+        match self {
+            Self::Symlinks => capabilities.symlinks,
+            Self::PermissionDenied => capabilities.permission_denied,
+            Self::NonUtf8Names => capabilities.non_utf8_names,
+        }
+    }
+}
+
+/// Fails the suite with the name of the case that failed.
+fn fail(case: &str, message: &str) -> ! {
+    panic!("contract case `{case}` failed: {message}");
+}
+
+/// The text of a panic payload, when it has any.
+fn panic_text(payload: &(dyn Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "the case panicked".to_owned()
+    }
+}
+
+/// Runs cases one at a time and records the outcome of each.
+struct Runner {
+    runtime: Runtime,
+    capabilities: Capabilities,
+    report: SuiteReport,
+}
+
+impl Runner {
+    /// Runs `body` unless the factory lacks a capability in `needs`, in which
+    /// case the case is recorded as skipped. A failure, or a panic from the
+    /// factory or the platform, ends the suite with a panic that names `name`.
+    fn case(&mut self, name: &'static str, needs: &[Need], body: impl Future<Output = CaseResult>) {
+        if let Some(missing) = needs.iter().find(|n| !n.is_met_by(&self.capabilities)) {
+            self.report.skip(
+                name,
+                format!(
+                    "the factory does not report the `{}` capability",
+                    missing.name()
+                ),
+            );
+            return;
+        }
+        match catch_unwind(AssertUnwindSafe(|| self.runtime.block_on(body))) {
+            Ok(Ok(())) => self.report.pass(name),
+            Ok(Err(message)) => fail(name, &message),
+            Err(payload) => fail(name, &panic_text(payload.as_ref())),
+        }
+    }
+}
+
+/// Registers one case. The case function and the case name are the same
+/// identifier.
+macro_rules! case {
+    ($runner:ident, $factory:ident, [$($need:expr),*], $name:ident) => {
+        $runner.case(stringify!($name), &[$($need),*], cases::$name($factory))
+    };
+}
+
+/// Runs every contract case against the platform that `factory` builds, and
+/// reports what ran.
+///
+/// - A case that passes is listed in [`SuiteReport::passed`].
+/// - A case that needs a capability the factory does not report is listed in
+///   [`SuiteReport::skipped`] with a reason, and is not counted as passed.
+/// - A case that fails ends the suite with a panic whose message starts
+///   with ``contract case `<name>` failed``. A panic raised by the factory or the
+///   platform during a case gets the same prefix.
+///
+/// The suite owns a small tokio runtime, so call it from a plain `#[test]`,
+/// not from inside another runtime.
+///
+/// ```
+/// use engine_fs_local::testing::{
+///     run_contract_suite, Capabilities, Fixture, FixtureEnv, FixtureFactory, FixtureNode,
+///     FakePlatform,
+/// };
+///
+/// struct Factory;
+///
+/// impl FixtureFactory for Factory {
+///     type Platform = FakePlatform;
+///
+///     fn build(&self, fixture: &Fixture) -> FixtureEnv<FakePlatform> {
+///         let mut builder = FakePlatform::builder();
+///         for node in fixture.nodes() {
+///             builder = match node {
+///                 FixtureNode::Dir { path } => builder.dir(path),
+///                 FixtureNode::File { path, bytes, hidden } => {
+///                     let builder = builder.file(path, bytes);
+///                     if *hidden { builder.hidden(path) } else { builder }
+///                 }
+///                 FixtureNode::Symlink { path, target } => builder.symlink(path, target),
+///                 FixtureNode::Denied { path } => builder.deny(path),
+///                 FixtureNode::RawName { dir, stem, bytes } => {
+///                     builder.file(dir.join(Fixture::raw_name(stem)), bytes)
+///                 }
+///             };
+///         }
+///         FixtureEnv::new(builder.build(), FakePlatform::root())
+///     }
+///
+///     fn capabilities(&self) -> Capabilities {
+///         Capabilities::all()
+///     }
+/// }
+///
+/// let report = run_contract_suite(&Factory);
+/// assert!(report.is_complete());
+/// ```
+pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
+    let runtime = match Builder::new_current_thread().enable_time().build() {
+        Ok(runtime) => runtime,
+        Err(err) => fail("runtime", &format!("cannot build a tokio runtime: {err}")),
+    };
+    let mut runner = Runner {
+        runtime,
+        capabilities: factory.capabilities(),
+        report: SuiteReport::new(),
+    };
+
+    case!(runner, factory, [], roots_have_ids_kind_and_provider);
+    case!(runner, factory, [], paging_covers_directory_exactly);
+    case!(runner, factory, [], paging_exact_multiple_has_no_empty_page);
+    case!(runner, factory, [], hidden_filter_fills_full_pages);
+    case!(
+        runner,
+        factory,
+        [Need::Symlinks],
+        symlinks_reported_not_followed
+    );
+    case!(runner, factory, [], read_respects_bounds);
+    case!(runner, factory, [], read_directory_is_is_directory);
+    case!(runner, factory, [], read_zero_bytes_probes_eof);
+    case!(
+        runner,
+        factory,
+        [],
+        foreign_provider_path_never_reaches_platform
+    );
+    case!(runner, factory, [], missing_path_is_not_found);
+    case!(
+        runner,
+        factory,
+        [Need::PermissionDenied],
+        denied_path_is_permission_denied
+    );
+    case!(runner, factory, [], identity_ignores_spelling);
+    case!(
+        runner,
+        factory,
+        [Need::Symlinks],
+        identity_through_symlinked_dir_matches
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Symlinks],
+        symlink_identity_uses_link_parent
+    );
+    case!(
+        runner,
+        factory,
+        [Need::NonUtf8Names],
+        non_utf8_names_survive_listing
+    );
+    case!(
+        runner,
+        factory,
+        [],
+        dropped_list_closes_cursor_and_invalidates_token
+    );
+    case!(runner, factory, [], watch_is_unsupported);
+    case!(runner, factory, [], stale_or_mismatched_cursor_is_rejected);
+
+    runner.report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{FakePlatform, Fixture, FixtureEnv, FixtureNode};
+
+    /// Every case, in the order the suite runs them.
+    const ALL: [&str; 18] = [
+        "roots_have_ids_kind_and_provider",
+        "paging_covers_directory_exactly",
+        "paging_exact_multiple_has_no_empty_page",
+        "hidden_filter_fills_full_pages",
+        "symlinks_reported_not_followed",
+        "read_respects_bounds",
+        "read_directory_is_is_directory",
+        "read_zero_bytes_probes_eof",
+        "foreign_provider_path_never_reaches_platform",
+        "missing_path_is_not_found",
+        "denied_path_is_permission_denied",
+        "identity_ignores_spelling",
+        "identity_through_symlinked_dir_matches",
+        "symlink_identity_uses_link_parent",
+        "non_utf8_names_survive_listing",
+        "dropped_list_closes_cursor_and_invalidates_token",
+        "watch_is_unsupported",
+        "stale_or_mismatched_cursor_is_rejected",
+    ];
+
+    /// The cases that need a capability.
+    const NEEDS_CAPABILITY: [&str; 5] = [
+        "symlinks_reported_not_followed",
+        "denied_path_is_permission_denied",
+        "identity_through_symlinked_dir_matches",
+        "symlink_identity_uses_link_parent",
+        "non_utf8_names_survive_listing",
+    ];
+
+    /// A factory over `FakePlatform` that reports the capabilities it is given.
+    struct Factory {
+        capabilities: Capabilities,
+        /// Build an empty tree whatever the fixture says, to make cases fail.
+        ignore_fixture: bool,
+        /// Batch-size pattern of the fake cursor. Empty means "as many as asked".
+        batch_sizes: Vec<usize>,
+        /// Whether enumerated entries carry metadata.
+        with_metadata: bool,
+    }
+
+    impl FixtureFactory for Factory {
+        type Platform = FakePlatform;
+
+        fn build(&self, fixture: &Fixture) -> FixtureEnv<FakePlatform> {
+            let mut builder = FakePlatform::builder()
+                .batch_sizes(self.batch_sizes.iter().copied())
+                .with_metadata(self.with_metadata);
+            for node in fixture.nodes().iter().filter(|_| !self.ignore_fixture) {
+                builder = match node {
+                    FixtureNode::Dir { path } => builder.dir(path),
+                    FixtureNode::File {
+                        path,
+                        bytes,
+                        hidden,
+                    } => {
+                        let builder = builder.file(path, bytes);
+                        if *hidden {
+                            builder.hidden(path)
+                        } else {
+                            builder
+                        }
+                    }
+                    FixtureNode::Symlink { path, target } => builder.symlink(path, target),
+                    FixtureNode::Denied { path } => builder.deny(path),
+                    FixtureNode::RawName { dir, stem, bytes } => {
+                        builder.file(dir.join(Fixture::raw_name(stem)), bytes)
+                    }
+                };
+            }
+            FixtureEnv::new(builder.build(), FakePlatform::root())
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            self.capabilities
+        }
+    }
+
+    fn factory(capabilities: Capabilities) -> Factory {
+        Factory {
+            capabilities,
+            ignore_fixture: false,
+            batch_sizes: Vec::new(),
+            with_metadata: true,
+        }
+    }
+
+    #[test]
+    fn every_case_runs_and_passes_against_the_fake() {
+        let report = run_contract_suite(&factory(Capabilities::all()));
+        assert_eq!(report.passed, ALL);
+        assert!(report.is_complete(), "skipped: {:?}", report.skipped);
+    }
+
+    #[test]
+    fn a_missing_capability_skips_the_case_with_a_reason() {
+        let report = run_contract_suite(&factory(Capabilities::none()));
+
+        let skipped: Vec<&str> = report.skipped.iter().map(|(name, _)| *name).collect();
+        assert_eq!(skipped, NEEDS_CAPABILITY, "skipped cases, in run order");
+        for (name, reason) in &report.skipped {
+            assert!(!reason.is_empty(), "{name} has no reason");
+            assert!(!report.did_pass(name), "{name} was counted as passed");
+        }
+        assert_eq!(report.passed.len(), ALL.len() - NEEDS_CAPABILITY.len());
+        assert!(!report.is_complete());
+    }
+
+    #[test]
+    #[should_panic(expected = "contract case `paging_covers_directory_exactly` failed")]
+    fn a_failing_case_panics_with_its_name() {
+        let broken = Factory {
+            ignore_fixture: true,
+            ..factory(Capabilities::all())
+        };
+        let _ = run_contract_suite(&broken);
+    }
+
+    #[test]
+    fn suite_passes_with_odd_batches_and_no_enumeration_metadata() {
+        let awkward = Factory {
+            batch_sizes: vec![1, 3, 7],
+            with_metadata: false,
+            ..factory(Capabilities::all())
+        };
+        let report = run_contract_suite(&awkward);
+        assert_eq!(report.passed, ALL);
+        assert!(report.is_complete(), "skipped: {:?}", report.skipped);
+    }
+}
