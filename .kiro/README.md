@@ -50,11 +50,22 @@ body loads when the request matches. Invoke one directly with `/engine-slice`.
 
 ## MCP
 
-`settings/mcp.json` registers **Context7** (`@upstash/context7-mcp@4.7.3`) for
-library documentation. It runs through `npx.cmd`; if the server fails to start,
-switch `command` to `npx` — on Windows only one of the two resolves depending on
-how Kiro spawns the process. Adds a tool, not a permission: nothing is
-auto-approved.
+`settings/mcp.json` registers two servers:
+
+| Server | What it gives the agent |
+|---|---|
+| `context7` | Library documentation via `@upstash/context7-mcp@4.7.3` |
+| `atlassian` | Jira, Confluence, Bitbucket Cloud and Teamwork Graph through Atlassian's remote MCP server (`https://mcp.atlassian.com/v2/mcp?tools=all`) |
+
+Context7 runs through `npx.cmd`; if the server fails to start, switch `command` to
+`npx` — on Windows only one of the two resolves depending on how Kiro spawns the
+process.
+
+The Atlassian server is remote and authenticates with OAuth: the first session
+that uses it opens a browser sign-in. `tools=all` loads every permission group, so
+trim it with `disabledTools` once the tool list is known.
+
+MCP adds tools, not permissions: nothing is auto-approved.
 
 
 ## Workflows

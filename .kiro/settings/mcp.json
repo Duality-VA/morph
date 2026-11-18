@@ -4,6 +4,9 @@
       "command": "npx.cmd",
       "args": ["-y", "@upstash/context7-mcp@4.7.3"],
       "disabled": false
+    },
+    "atlassian": {
+      "url": "https://mcp.atlassian.com/v2/mcp?tools=all"
     }
   }
 }
