@@ -53,15 +53,28 @@ impl EntryId {
     /// The provider is responsible for resolving symlinks before calling this,
     /// so that the same file reached by two different paths yields one identity.
     ///
-    /// The key is `<provider>:<native path>`, both lossless hex, so it is unique
-    /// across providers — two providers can legitimately report the same native
-    /// path — and safe to store or send over a plugin boundary. Non-UTF-8 names
-    /// survive because the bytes are encoded, not rendered.
+    /// The key is `<provider>-<native path>`, both lossless hex. The separator is
+    /// `-` rather than `:` because `:` is illegal in NTFS filenames, so an id can
+    /// be used as a cache-file name on Windows. Hex digits exclude `-`, so the
+    /// first `-` always delimits the provider.
+    ///
+    /// The key is unique across providers — two providers can legitimately report
+    /// the same native path — and safe to store or send over a plugin boundary.
+    /// Non-UTF-8 names survive because the bytes are encoded, not rendered.
     pub fn from_canonical_path(path: &VfsPath) -> Self {
-        let provider = hex_key(path.provider().as_str().as_bytes());
-        let native = hex_key(path.as_path().as_os_str().as_encoded_bytes());
-        Self(format!("{provider}:{native}"))
+        Self(identity_key(
+            path.provider().as_str().as_bytes(),
+            path.as_path().as_os_str().as_encoded_bytes(),
+        ))
     }
+}
+
+/// Builds `<provider>-<native path>`, both hex.
+///
+/// Split out so the byte-level guarantee can be tested on every platform, not
+/// only where non-UTF-8 filenames exist.
+fn identity_key(provider: &[u8], native: &[u8]) -> String {
+    format!("{}-{}", hex_key(provider), hex_key(native))
 }
 
 /// Hex-encodes arbitrary bytes. Used for identity keys, never for display.
@@ -316,11 +329,37 @@ mod tests {
     }
 
     #[test]
+    fn identity_key_encodes_non_utf8_bytes_losslessly() {
+        // Mirrors what the Unix-only test asserts, but runs everywhere.
+        assert_eq!(
+            identity_key(b"local", b"/bad\xffname"),
+            "6c6f63616c-2f626164ff6e616d65"
+        );
+    }
+
+    #[test]
+    fn identity_key_has_the_documented_shape() {
+        let base = base();
+        let path = base.join("a.txt").unwrap();
+
+        let expected = format!(
+            "{}-{}",
+            hex_key(provider().as_str().as_bytes()),
+            hex_key(path.as_path().as_os_str().as_encoded_bytes())
+        );
+
+        assert_eq!(EntryId::from_canonical_path(&path).as_str(), expected);
+        // ':' is illegal in NTFS filenames; the key must be usable as one.
+        assert!(!expected.contains(':'));
+    }
+
+    #[test]
     fn identities_contain_no_path_separators() {
         let base = base();
         let id = EntryId::from_canonical_path(&base.join("sub/file.txt").unwrap());
         assert!(!id.as_str().contains('/'));
         assert!(!id.as_str().contains('\\'));
+        assert!(!id.as_str().contains(':'));
     }
 
     #[cfg(unix)]
@@ -332,6 +371,14 @@ mod tests {
         let root = VfsPath::new(provider(), "/").unwrap();
         let path = root.join(OsStr::from_bytes(b"bad\xffname")).unwrap();
         let id = EntryId::from_canonical_path(&path);
-        assert!(id.as_str().starts_with("2f626164ff"));
+
+        // Assert the composed key, not a prefix: the provider namespace leads the
+        // key, so any format change must be a deliberate edit here.
+        let expected = format!(
+            "{}-{}",
+            hex_key(provider().as_str().as_bytes()),
+            hex_key(b"/bad\xffname")
+        );
+        assert_eq!(id.as_str(), expected);
     }
 }

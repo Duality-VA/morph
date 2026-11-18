@@ -114,9 +114,11 @@ pub struct VfsPath {
 Rules:
 
 - `EntryId` is opaque and provider-scoped. Its key is the provider id and the
-  canonical path, each hex-encoded and joined by `:`, so the same native path
-  reported by two providers produces two identities. The encoding lives in one
-  function so it can be versioned.
+  canonical path, each hex-encoded and joined by `-`, so the same native path
+  reported by two providers produces two identities. The separator is `-` rather
+  than `:` because `:` is illegal in NTFS filenames, so an id can be used as a
+  cache-file name on Windows. The encoding lives in one function so it can be
+  versioned.
 - `VfsPath` is an opaque handle to a provider path. It is not a UI string.
 - Display names and path hints are lossy UTF-8 strings for presentation only.
 - Operations use `EntryId` or `VfsPath`, never a display string.
@@ -417,6 +419,10 @@ call twice.
 - DTO shapes and error variants are identical.
 - Pagination semantics are identical.
 - Differences are limited to root discovery, native path handling, attribute mapping, and watching.
+- `VfsPath::resolve` clamps `..` at its floor and rejects absolute names passed to
+  `join`. Traversal is therefore **absorbed, not reported**: it does not raise an
+  error. Providers must call `is_within` against the session root before touching
+  the OS (E-FS-007); `resolve` is not a security check on its own.
 
 ## 8. Non-functional requirements
 
