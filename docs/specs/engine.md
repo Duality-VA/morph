@@ -3,7 +3,7 @@
 **Status:** Draft v0.1  
 **Scope:** Engine core only  
 **Platforms:** Linux and Windows  
-**Last updated:** 2026-11-12
+**Last updated:** 2026-11-17
 
 ---
 
@@ -60,14 +60,14 @@ engine-platform-linux    ---\
                               /                            |
 engine-platform-windows  ---/                             |
                                                          |
-                            FileSystemProvider           |
+                            Vfs                          |
                                                          v
                                                     engine-core
 ```
 
 Dependency direction: platform crates implement `PlatformFs`, `engine-fs-local`
-implements `FileSystemProvider` on top of it, and `engine-core` defines the
-contracts without depending on either.
+implements `Vfs` on top of it, and `engine-core` defines the contracts without
+depending on either.
 
 ### 3.1 Dependency rule
 
@@ -98,27 +98,33 @@ These are the engine's canonical data types. The future plugin boundary will pro
 ### 4.1 Identity and paths
 
 ```rust
-pub struct ProviderId(pub String);
+pub struct ProviderId(String);   // opaque; construct with ProviderId::new
 
-pub struct EntryId(pub String);
+pub struct EntryId(String);      // "<provider>:<native path>", both hex
 
-pub struct RootId(pub String);
+pub struct RootId(String);       // opaque; construct with RootId::new
 
 pub struct VfsPath {
-    pub provider: ProviderId,
-    // Native path representation is private to the engine.
+    // Provider and native path are both private.
+    provider: ProviderId,
     inner: std::path::PathBuf,
 }
 ```
 
 Rules:
 
-- `EntryId` is opaque and provider-scoped.
+- `EntryId` is opaque and provider-scoped. Its key is the provider id and the
+  canonical path, each hex-encoded and joined by `-`, so the same native path
+  reported by two providers produces two identities. The separator is `-` rather
+  than `:` because `:` is illegal in NTFS filenames, so an id can be used as a
+  cache-file name on Windows. The encoding lives in one function so it can be
+  versioned.
 - `VfsPath` is an opaque handle to a provider path. It is not a UI string.
 - Display names and path hints are lossy UTF-8 strings for presentation only.
 - Operations use `EntryId` or `VfsPath`, never a display string.
-- The local provider may derive IDs from canonical paths in v0.1, but the ID must use a safe opaque encoding rather than a lossy display string. Stable file IDs are a future improvement.
-- Non-UTF-8 names on Linux must not be corrupted. The engine keeps the native path internally and exposes a lossy display name.
+- The identity key is derived from a symlink-resolved path in v0.1; native file
+  IDs, which would also survive renames and hard links, are a future improvement.
+- Non-UTF-8 names on Linux must not be corrupted. The engine keeps the native path internally and exposes a lossy display name. `VfsPath::file_name` returns the native `OsStr`; `display_name` is the lossy form.
 
 ### 4.2 Root
 
@@ -188,7 +194,7 @@ The engine does not sort entries. Sorting, grouping, and filtering are not engin
 ### 4.5 File read result
 
 ```rust
-pub struct ReadResult {
+pub struct FileReadResult {
     pub bytes: Vec<u8>,
     pub eof: bool,
 }
@@ -219,16 +225,28 @@ pub enum ChangeEvent {
 ```rust
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+#[non_exhaustive]
 pub enum EngineError {
     NotFound { path: VfsPath },
     PermissionDenied { path: VfsPath },
+    // Holds a String on purpose: this variant reports inputs that failed to
+    // become a VfsPath, so no valid handle exists to carry.
     InvalidPath { path: String, reason: String },
     NotDirectory { path: VfsPath },
     IsDirectory { path: VfsPath },
     Unsupported { operation: String },
-    Io { message: String },
-    Cancelled,
+    Io { kind: IoKind, message: String },
+    Cancelled, // reserved for E7 cancellation; nothing produces it in v0.1
     Internal { message: String },
+}
+
+#[non_exhaustive]
+pub enum IoKind {
+    DiskFull,
+    ReadOnly,
+    TimedOut,
+    Busy,
+    Other,
 }
 ```
 
@@ -236,19 +254,23 @@ Rules:
 
 - Errors are typed and stable. Plugins and UI should not parse error strings.
 - Platform errors map to these variants at the platform boundary.
-- `Io` is the fallback for unclassified OS failures; it should include a useful message but not a raw platform error type.
-- Expected conditions such as a missing file or denied permission must not panic.
+- `Io` is the fallback for unclassified OS failures. `kind` is what callers
+  branch on — "disk full" and "device went away" need different responses, and a
+  message string cannot be matched. `message` is for humans only and never holds
+  a raw platform error type.
+- `EngineError` is `#[non_exhaustive]`: the plugin boundary needs additive
+  variants, not breaking ones.
 
 ## 5. Core interface
 
 ```rust
 #[async_trait]
-pub trait FileSystemProvider: Send + Sync {
+pub trait Vfs: Send + Sync {
     fn provider_id(&self) -> &ProviderId;
 
     async fn roots(&self) -> Result<Vec<Root>>;
 
-    async fn list_dir(
+    async fn list(
         &self,
         path: &VfsPath,
         options: ListOptions,
@@ -256,11 +278,11 @@ pub trait FileSystemProvider: Send + Sync {
 
     async fn stat(&self, path: &VfsPath) -> Result<Entry>;
 
-    async fn read_file(
+    async fn read(
         &self,
         path: &VfsPath,
         options: ReadOptions,
-    ) -> Result<ReadResult>;
+    ) -> Result<FileReadResult>;
 
     async fn watch(
         &self,
@@ -269,6 +291,11 @@ pub trait FileSystemProvider: Send + Sync {
     ) -> Result<WatchHandle>;
 }
 ```
+
+The trait is object-safe: the application holds `Box<dyn Vfs>` and selects a
+provider at runtime. `async-trait` boxes the futures to make that possible.
+`stat` is in the trait even though the MOR-5 story lists only roots/list/read/watch;
+every provider needs it and the shell uses it for the selected entry.
 
 The exact async-trait mechanism is an implementation detail. The semantic contract is what matters: all potentially blocking work is asynchronous from the caller's perspective.
 
@@ -314,16 +341,32 @@ Recursive watching is optional in v0.1. If a provider cannot support it, it retu
 
 ```rust
 pub struct WatchHandle {
-    // Provider-specific internals.
+    // Provider-specific internals: a boxed WatchStream.
 }
 
 impl WatchHandle {
     pub async fn next(&mut self) -> Option<Result<ChangeEvent>>;
     pub fn close(&mut self);
 }
+
+#[async_trait]
+pub trait WatchStream: Send {
+    async fn next(&mut self) -> Option<Result<ChangeEvent>>;
+    fn close(&mut self);
+}
 ```
 
-The handle must be safe to drop. Dropping it stops the underlying watch.
+`WatchStream` is a second public trait because a provider owns the actual
+subscription while the handle stays a thin wrapper. Its nesting is part of the
+contract and easy to invert:
+
+- `None` — the stream is finished for good.
+- `Some(Err(_))` — this step failed; the stream may still produce events.
+
+Implementations MUST release the operating-system watch when dropped: an
+inotify watch descriptor on Linux, a `ReadDirectoryChangesW` request on Windows.
+Dropping the handle must stop the underlying watch, and `close()` must be safe to
+call twice.
 
 ## 6. Functional requirements
 
@@ -366,13 +409,20 @@ The handle must be safe to drop. Dropping it stops the underlying watch.
 - Use `ReadDirectoryChangesW` or an equivalent watcher.
 - Map watcher overflow to `RescanRequired`.
 - Defer ACL and owner details.
+- Verbatim paths (`\\?\`) are accepted by `VfsPath` but not lexically folded: the OS
+  reads their `..` literally, so folding would change their meaning. A provider that
+  needs long-path support normalises the path before constructing a handle.
 
 ### 7.3 Shared behavior
 
-- The same `FileSystemProvider` contract applies on both platforms.
+- The same `Vfs` contract applies on both platforms.
 - DTO shapes and error variants are identical.
 - Pagination semantics are identical.
 - Differences are limited to root discovery, native path handling, attribute mapping, and watching.
+- `VfsPath::resolve` clamps `..` at its floor and rejects absolute names passed to
+  `join`. Traversal is therefore **absorbed, not reported**: it does not raise an
+  error. Providers must call `is_within` against the session root before touching
+  the OS (E-FS-007); `resolve` is not a security check on its own.
 
 ## 8. Non-functional requirements
 
@@ -416,9 +466,9 @@ At minimum, test:
 The engine core is accepted for v0.1 when:
 
 - [ ] `roots()` returns at least `/` and the home directory on Linux, and available drives plus the home directory on Windows.
-- [ ] `list_dir()` returns correct entries and respects hidden-entry and pagination options.
+- [ ] `list()` returns correct entries and respects hidden-entry and pagination options.
 - [ ] `stat()` returns the correct kind, size, and available timestamps.
-- [ ] `read_file()` returns the requested byte range and sets `eof` correctly.
+- [ ] `read()` returns the requested byte range and sets `eof` correctly.
 - [ ] Symlinks are reported without being followed by default.
 - [ ] A missing path returns `NotFound`, not a panic.
 - [ ] A denied path returns `PermissionDenied`.
@@ -432,7 +482,7 @@ The engine core is accepted for v0.1 when:
 
 | Slice | Deliverable | Depends on |
 |---|---|---|
-| E1 | Core DTOs, path model, errors, `FileSystemProvider` trait | — |
+| E1 | Core DTOs, path model, errors, `Vfs` trait | — |
 | E2 | Fake provider and contract test suite | E1 |
 | E3 | Linux `PlatformFs` and read path | E1, E2 |
 | E4 | Windows `PlatformFs` and read path | E1, E2 |
@@ -447,7 +497,7 @@ E3 and E4 can proceed in parallel once E1 and E2 are stable.
 | # | Decision | Rationale |
 |---|---|---|
 | D1 | v0.1 is read-only | Establish the data contract before mutation and undo semantics |
-| D2 | One common `FileSystemProvider` trait | Prevent Linux and Windows behavior from diverging |
+| D2 | One common `Vfs` trait | Prevent Linux and Windows behavior from diverging |
 | D3 | Platform code behind `PlatformFs` | Keep OS-specific logic isolated and testable |
 | D4 | Opaque IDs, lossy display strings | Handle non-UTF-8 names and future virtual providers safely |
 | D5 | No sorting in the engine | Sorting is a view concern |
@@ -457,14 +507,39 @@ E3 and E4 can proceed in parallel once E1 and E2 are stable.
 
 ## 12. Open questions
 
-- Which async runtime and async-trait mechanism will the engine use?
-- Should v0.1 use canonical paths as `EntryId`, or invest in native file IDs immediately?
+Still open:
+
 - How deep should root discovery go: `/` and home only, or mounted volumes and removable media?
 - Should recursive watching be part of the first watcher implementation?
 - Should file reads eventually become streaming rather than bounded chunks?
 - Should the engine expose basic Unix mode and Windows attribute bits, or keep them entirely platform-internal?
 - When should the first non-local provider be introduced: archives, remote, or virtual folders?
-- Where should the plugin-boundary serialization schema live: `engine-core` or a separate API crate?
+
+### Resolved by the MOR-5 review (2026-11-17)
+
+- **Async runtime and trait mechanism.** `async-trait`, because the trait must
+  stay object-safe (`Box<dyn Vfs>`). Boxing the futures is the price of dyn
+  compatibility and is accepted.
+- **`EntryId`.** Provider-namespaced hex of the canonical path
+  (`<provider>:<native path>`, both hex). Native file IDs, which would survive
+  renames and hard links, are deferred; the encoding lives in one function so it
+  can be versioned later.
+- **Serialisation schema placement.** Stays in `engine-core` behind a
+  `serde` feature flag, one type per definition. Two copies of `Entry` would
+  drift, and drift at a plugin boundary loses data silently.
+- **`as_path()`.** Stays public and documented as an internal seam: only
+  `EntryId::from_canonical_path` and the providers need it. It is a convention,
+  not a guarantee — once public, a caller can use it.
+- **`WatchStream`.** Documented in §5.4 as part of the public contract, because
+  providers implement it and the `Option`/`Result` nesting is easy to invert.
+- **`stat`.** Kept in the trait. The MOR-5 story listed roots/list/read/watch;
+  the shell needs `stat` for the selected entry, so the story text was the
+  narrower document.
+- **`Cancelled` and capability discovery.** `Cancelled` is reserved for
+  cancellation in E7 and currently has no producer. Capability discovery (so the
+  shell can say "watching unavailable" without attempting a watch) is added in
+  E2 as `fn capabilities(&self) -> Capabilities`; it is not in v0.1 rather than
+  being invented twice.
 
 ## 13. Related documents
 
