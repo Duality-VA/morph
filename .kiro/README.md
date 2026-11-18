@@ -57,6 +57,27 @@ how Kiro spawns the process. Adds a tool, not a permission: nothing is
 auto-approved.
 
 
+## Workflows
+
+| Recipe | Repeats the job of |
+|---|---|
+| `workflows/ship-slice.workflow.json` | Taking one engine slice: implement with `engine-dev`, gate it, review with `reviewer`, then loop fix/re-review up to twice before pausing |
+
+Run it with the slice named, for example:
+
+```
+Run the saved recipe ship-slice for: E2 fake provider and contract tests
+```
+
+Workflows are opt-in per client (`kiroAgent.workflows.enabled`; in the IDE:
+**Workspace Configuration → Workflows → enable**), and each chat has a **Use
+workflows** control deciding how eagerly Kiro reaches for one. Recipes in
+`.kiro/workflows/` only load in a trusted workspace.
+
+A workflow costs more than a single session because every step runs in its own
+context. That is the trade: independent review, and a review loop that does not
+depend on remembering to ask.
+
 ## Specs
 
 | Spec | Status | Scope |
