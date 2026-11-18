@@ -78,6 +78,20 @@ A workflow costs more than a single session because every step runs in its own
 context. That is the trade: independent review, and a review loop that does not
 depend on remembering to ask.
 
+Validate a recipe without Kiro:
+
+```
+node scripts/check-workflow.mjs .kiro/workflows/ship-slice.workflow.json
+```
+
+Kiro's documented `validate_workflow` tool is absent from IDE 1.1.1010 (checked
+against the installed build: zero occurrences, while `run_workflow` and
+`inspect_workflow` are present). This script implements the load-time rules that
+can be checked offline — unique ids, node shape, repeat caps, `stopWhen` syntax,
+agent resolution, template ordering — and exits non-zero on an error. Launching
+still performs the runtime validation, which is the only check that knows about
+watch handlers.
+
 ## Specs
 
 | Spec | Status | Scope |
