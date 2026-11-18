@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "No unwrap or panic in written Rust",
+      "description": "Blocks write-tool calls that introduce unwrap, expect or panic outside a test module, per the engine contract.",
+      "trigger": "PreToolUse",
+      "matcher": "write",
+      "action": {
+        "type": "command",
+        "command": "node scripts/hooks/check-unwrap.mjs"
+      },
+      "timeout": 30
+    }
+  ]
+}

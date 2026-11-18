@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "New module needs a test plan",
+      "description": "After a new Rust source file appears under crates/, asks for a #[cfg(test)] module or a one-line reason there is nothing testable yet.",
+      "trigger": "PostFileCreate",
+      "matcher": "crates[/\\\\].*\\.rs$",
+      "action": {
+        "type": "agent",
+        "prompt": "A new Rust module was just created. Before continuing, add a #[cfg(test)] module covering its public behaviour, or state in one line why it has no testable behaviour yet."
+      },
+      "timeout": 10
+    }
+  ]
+}

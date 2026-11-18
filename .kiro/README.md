@@ -21,10 +21,41 @@ This directory is part of the deliverable for **Kiroween 2026**, where a tracked
 | `hooks/workspace-check-on-stop.json` | `Stop` | `cargo check --workspace --all-targets`; a failure asks the agent to keep working |
 | `hooks/guard-kiro-metadata.json` | `PreToolUse` on write and shell tools | Blocks gitignoring or deleting `.kiro` — a disqualification risk |
 | `hooks/spec-task-verify.json` | `PostTaskExec` | `cargo test --workspace` after a spec task |
+| `hooks/no-unwrap-in-writes.json` | `PreToolUse` on write tools | Blocks `unwrap`/`expect`/`panic!` outside `#[cfg(test)]` |
+| `hooks/new-module-needs-tests.json` | `PostFileCreate` on `crates/**/*.rs` | Asks for a test module, or a stated reason there is nothing testable |
 
-The guard hook runs `scripts/hooks/guard-kiro-metadata.mjs` and is deliberately conservative: it only blocks operations that clearly target `.kiro` destructively or hide it from git.
+The guard hook runs `scripts/hooks/guard-kiro-metadata.mjs` and is deliberately conservative: it only blocks operations that clearly target `.kiro` destructively or hide it from git. The unwrap guard runs `scripts/hooks/check-unwrap.mjs`.
 
 Disable any hook by setting `"enabled": false` in its JSON file; nothing else depends on them.
+
+## Agents
+
+| File | Tools | Use it for |
+|---|---|---|
+| `agents/engine-dev.json` | read, write, shell, spec | Implementing one engine slice. Writes limited to `crates/**`, `docs/**`, `Cargo.toml`; `.kiro/**` and `.git/**` denied; destructive git commands denied |
+| `agents/reviewer.json` | read, shell | Reviewing a diff. Cannot write at all; runs the gates and reports blocking issues separately from nits |
+
+Both load the steering files and the skills. `engine-dev` also loads
+`docs/specs/engine.md`; `reviewer` loads the collaboration guide.
+
+## Skills
+
+| Skill | Activates when |
+|---|---|
+| `skills/engine-slice/` | Starting, continuing or verifying an engine slice (E1–E7) |
+| `skills/morph-view-plugin/` | Writing or changing a Lua view plugin |
+
+Skills load progressively: only name and description are read at startup, the
+body loads when the request matches. Invoke one directly with `/engine-slice`.
+
+## MCP
+
+`settings/mcp.json` registers **Context7** (`@upstash/context7-mcp@4.7.3`) for
+library documentation. It runs through `npx.cmd`; if the server fails to start,
+switch `command` to `npx` — on Windows only one of the two resolves depending on
+how Kiro spawns the process. Adds a tool, not a permission: nothing is
+auto-approved.
+
 
 ## Specs
 
@@ -36,6 +67,11 @@ Disable any hook by setting `"enabled": false` in its JSON file; nothing else de
 
 ## Working in Kiro
 
+- Pick the agent first: `engine-dev` to implement, `reviewer` to critique. The
+  default agent has no scoped permissions.
 - Start a session with `#spec/plugin-runtime` or open the spec from the Specs panel.
 - Reference a steering file directly with `#plugin-boundary` when working on Lua.
 - The `Stop` hook means a turn is not finished while the workspace does not compile — expect a continued turn instead of a "done" summary when a change is broken.
+- `docs/kiro-usage.md` records what Kiro was actually used for. Add an entry
+  after a session, not from memory at the end.
+
