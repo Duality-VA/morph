@@ -1,7 +1,7 @@
 //! Mapping from platform errors to `EngineError` with operation and path
 //! context.
 
-// MOR-5: `EngineError`, `VfsPath`, and `Result` come from engine-core.
+// `EngineError`, `VfsPath`, and `Result` come from engine-core.
 use engine_core::{EngineError, IoKind, VfsPath};
 
 use crate::spi::PlatformError;
@@ -13,7 +13,7 @@ use crate::spi::PlatformError;
 /// requested path. `Io` becomes `"{op} {path}: {message}"`. `InvalidPath` and
 /// `Unsupported` keep their detail and prefix it with `"{op}: "`. The function
 /// is total and never panics.
-// MOR-5: builds `EngineError` variants and reads `VfsPath::display`.
+// Builds `EngineError` variants and reads `VfsPath::display`.
 pub(crate) fn to_engine(err: PlatformError, op: &str, path: &VfsPath) -> EngineError {
     match err {
         PlatformError::NotFound => EngineError::NotFound { path: path.clone() },
@@ -26,10 +26,9 @@ pub(crate) fn to_engine(err: PlatformError, op: &str, path: &VfsPath) -> EngineE
         PlatformError::Unsupported { operation } => {
             EngineError::unsupported(format!("{op}: {operation}"))
         }
-        PlatformError::Io { message } => EngineError::Io {
-            kind: IoKind::Other,
-            message: format!("{op} {}: {message}", path.display()),
-        },
+        PlatformError::Io { kind, message } => {
+            EngineError::io(kind, format!("{op} {}: {message}", path.display()))
+        }
     }
 }
 
@@ -37,18 +36,21 @@ pub(crate) fn to_engine(err: PlatformError, op: &str, path: &VfsPath) -> EngineE
 ///
 /// Every variant becomes `EngineError::Io` with a message that starts with
 /// `roots:`, because the path-carrying variants have no path to report.
-// MOR-5: builds `EngineError::Io`.
+// Builds `EngineError::Io`.
 pub(crate) fn roots_to_engine(err: PlatformError) -> EngineError {
-    EngineError::Io {
-        kind: IoKind::Other,
-        message: format!("roots: {err}"),
-    }
+    // A `roots` failure has no path, but it can still be classified: a
+    // permission denial on a mount table is `Other`, not silently flattened.
+    let kind = match err {
+        PlatformError::Io { kind, .. } => kind,
+        _ => IoKind::Other,
+    };
+    EngineError::io(kind, format!("roots: {err}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    // MOR-5: `ProviderId` comes from engine-core.
+    // `ProviderId` comes from engine-core.
     use engine_core::ProviderId;
 
     fn path() -> VfsPath {
@@ -136,29 +138,58 @@ mod tests {
         let p = path();
         let got = to_engine(
             PlatformError::Io {
+                kind: IoKind::DiskFull,
                 message: "disk on fire".into(),
             },
             "list",
             &p,
         );
+        // The platform's classification survives the mapping: this is the
+        // property that makes `IoKind` worth having.
         assert_eq!(
             got,
             EngineError::Io {
-                kind: IoKind::Other,
+                kind: IoKind::DiskFull,
                 message: format!("list {}: disk on fire", p.display())
             }
         );
     }
 
     #[test]
+    fn io_kind_is_forwarded_unchanged_for_every_kind() {
+        let p = path();
+        for kind in [
+            IoKind::DiskFull,
+            IoKind::ReadOnly,
+            IoKind::TimedOut,
+            IoKind::Busy,
+            IoKind::Other,
+        ] {
+            let got = to_engine(
+                PlatformError::Io {
+                    kind,
+                    message: "m".into(),
+                },
+                "stat",
+                &p,
+            );
+            match got {
+                EngineError::Io { kind: got, .. } => assert_eq!(got, kind),
+                other => panic!("expected Io, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn roots_io_starts_with_roots_prefix() {
         let got = roots_to_engine(PlatformError::Io {
+            kind: IoKind::ReadOnly,
             message: "no mounts".into(),
         });
         assert_eq!(
             got,
             EngineError::Io {
-                kind: IoKind::Other,
+                kind: IoKind::ReadOnly,
                 message: "roots: I/O error: no mounts".into()
             }
         );
@@ -176,6 +207,7 @@ mod tests {
                 operation: "o".into(),
             },
             PlatformError::Io {
+                kind: IoKind::Other,
                 message: "m".into(),
             },
         ];
@@ -240,6 +272,18 @@ mod proptests {
         ErrorKind::Other,
     ];
 
+    /// Every `IoKind`, listed explicitly because the enum is
+    /// `#[non_exhaustive]` and a new kind should be a deliberate edit here.
+    fn io_kind() -> impl Strategy<Value = IoKind> {
+        prop::sample::select(vec![
+            IoKind::DiskFull,
+            IoKind::ReadOnly,
+            IoKind::TimedOut,
+            IoKind::Busy,
+            IoKind::Other,
+        ])
+    }
+
     fn platform_error() -> impl Strategy<Value = PlatformError> {
         prop_oneof![
             Just(PlatformError::NotFound),
@@ -248,7 +292,8 @@ mod proptests {
             Just(PlatformError::IsDirectory),
             any::<String>().prop_map(|reason| PlatformError::InvalidPath { reason }),
             any::<String>().prop_map(|operation| PlatformError::Unsupported { operation }),
-            any::<String>().prop_map(|message| PlatformError::Io { message }),
+            (io_kind(), any::<String>())
+                .prop_map(|(kind, message)| PlatformError::Io { kind, message }),
         ]
     }
 
@@ -292,7 +337,9 @@ mod proptests {
                     prop_assert!(o.contains(&op));
                     prop_assert!(o.contains(&operation));
                 }
-                (PlatformError::Io { message }, EngineError::Io { message: m, .. }) => {
+                (PlatformError::Io { kind, message }, EngineError::Io { kind: k, message: m }) => {
+                    // The classification is forwarded, never re-derived.
+                    prop_assert_eq!(k, kind);
                     prop_assert!(m.contains(&op));
                     prop_assert!(m.contains(&path.display()));
                     prop_assert!(m.contains(&message));
@@ -334,6 +381,20 @@ mod proptests {
                     matches!(got, PlatformError::InvalidPath { .. })
                 }
                 ErrorKind::Unsupported => matches!(got, PlatformError::Unsupported { .. }),
+                // The kind-carrying arms: the classification must land in the
+                // right `IoKind`, not merely in `Io`.
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                    matches!(got, PlatformError::Io { kind: IoKind::DiskFull, .. })
+                }
+                ErrorKind::ReadOnlyFilesystem => {
+                    matches!(got, PlatformError::Io { kind: IoKind::ReadOnly, .. })
+                }
+                ErrorKind::TimedOut => {
+                    matches!(got, PlatformError::Io { kind: IoKind::TimedOut, .. })
+                }
+                ErrorKind::ResourceBusy => {
+                    matches!(got, PlatformError::Io { kind: IoKind::Busy, .. })
+                }
                 _ => matches!(got, PlatformError::Io { .. }),
             };
             prop_assert!(ok, "{kind:?} classified as {got:?}");

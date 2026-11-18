@@ -7,7 +7,7 @@
 use tokio::runtime::Handle;
 use tokio::task::JoinError;
 
-// MOR-5: `EngineError`, `Result`, and `VfsPath` come from engine-core.
+// `EngineError`, `Result`, and `VfsPath` come from engine-core.
 use engine_core::{EngineError, Result, VfsPath};
 
 /// Runs `f` on a tokio blocking thread and returns its result.

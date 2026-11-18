@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-// MOR-5: `EntryId`, `ProviderId`, `VfsPath`, `EngineError`, and `Result` come
+// `EntryId`, `ProviderId`, `VfsPath`, `EngineError`, and `Result` come
 // from engine-core.
 use engine_core::{EngineError, EntryId, ProviderId, Result, VfsPath};
 
@@ -33,11 +33,11 @@ pub(crate) fn entry_id(
 pub(crate) fn entry_id_for_path(provider: &ProviderId, canonical_path: &Path) -> Result<EntryId> {
     let path = VfsPath::new(provider.clone(), canonical_path)
         .map_err(|err| internal_from_path_error(&err))?;
-    // MOR-5: the doc on `EntryId::from_canonical_path` says the caller passes a
-    // "symlink-resolved" path. EFL passes a path whose parent is resolved and
-    // whose final component is the entry's own name, so a symlink keeps its own
-    // id. The function only hex-encodes the path bytes, so behaviour matches;
-    // only the doc wording differs. Recheck the wording after MOR-5 merges.
+    // `EntryId::from_canonical_path` requires a canonical *parent* and an
+    // unresolved final component, which is exactly what the callers here pass:
+    // `entry_id` resolves the parent and appends the entry's own name, and
+    // `entry_id_for_path` receives an already-canonical root. That is what keeps
+    // a symlink's id tied to the link rather than to its target.
     Ok(EntryId::from_canonical_path(&path))
 }
 

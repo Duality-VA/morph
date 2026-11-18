@@ -50,7 +50,6 @@ items against the merged code and update EFL if any name or signature moved.
 | engine-core item | Used for | EFL location |
 |---|---|---|
 | `Vfs` trait: `provider_id`, `roots`, `list`, `stat`, `read`, `watch` (async-trait, object-safe) | `impl Vfs for LocalFs<P>` | `provider.rs` |
-| `FileSystemProvider` / `ReadResult` aliases | Not used; EFL uses `Vfs` / `FileReadResult` | — |
 | `VfsPath::new`, `join`, `parent`, `file_name`, `as_path`, `display`, `provider`, `is_root` | Building and inspecting paths, native path access | `provider.rs`, `convert.rs` |
 | `EntryId::from_canonical_path` | Entry identity | `identity.rs` |
 | `ProviderId::new`, `RootId::new`, `as_str` | Ids | `provider.rs`, `convert.rs` |

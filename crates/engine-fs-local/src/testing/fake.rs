@@ -56,7 +56,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use engine_core::{EntryKind, RootKind};
+use engine_core::{EntryKind, IoKind, RootKind};
 
 use crate::spi::{
     DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
@@ -278,6 +278,7 @@ impl FakePlatform {
                             hops += 1;
                             if hops > MAX_SYMLINK_HOPS {
                                 return Err(PlatformError::Io {
+                                    kind: IoKind::Other,
                                     message: "too many levels of symbolic links".to_owned(),
                                 });
                             }
@@ -1214,7 +1215,7 @@ mod tests {
 
     #[test]
     fn non_utf8_names_are_preserved_through_listing_and_lookup() {
-        let raw = FakePlatform::non_utf8_name("caf");
+        let raw = FakePlatform::non_utf8_name("cafe");
         assert!(raw.to_str().is_none(), "the name must not be valid Unicode");
         let path = Path::new("d").join(&raw);
         let fs = FakePlatform::builder().file(&path, b"raw").build();

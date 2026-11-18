@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use engine_core::IoKind;
+
 use crate::spi::{
     DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
     PlatformResult, PlatformRoot,
@@ -361,6 +363,7 @@ impl DirCursor for GatedCursor {
     fn next_batch(&mut self, max: usize) -> PlatformResult<Vec<PlatformEntry>> {
         if !self.gate.pass() {
             return Err(PlatformError::Io {
+                kind: IoKind::TimedOut,
                 message: "gate was not released within its time limit".to_owned(),
             });
         }

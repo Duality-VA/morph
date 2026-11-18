@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-// MOR-5: `Entry`, `EngineError`, `Result`, and `VfsPath` come from engine-core.
+// `Entry`, `EngineError`, `Result`, and `VfsPath` come from engine-core.
 use engine_core::{EngineError, Entry, Result, VfsPath};
 
 use crate::spi::DirCursor;

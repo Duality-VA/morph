@@ -151,6 +151,7 @@
 //!   `CountingPlatform` and `GatedPlatform` decorators, the fixture API, and
 //!   `run_contract_suite`.
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod blocking;

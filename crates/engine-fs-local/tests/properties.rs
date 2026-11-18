@@ -228,7 +228,7 @@ fn spell(components: &[String], decorations: &[(u8, bool)], trailing: bool) -> S
 /// The `VfsPath` for a spelled path. `VfsPath` normalises lexically, so every
 /// spelling of one path yields one handle; this checks that along the way.
 fn spelled_vfs_path(spelling: &str) -> VfsPath {
-    // MOR-5: `VfsPath::join` now rejects an absolute argument (containment), so
+    // `VfsPath::join` rejects an absolute argument (containment), so
     // re-root the spelling through the fake and let `VfsPath::new` normalise it.
     VfsPath::new(local(), FakePlatform::path(spelling))
         .expect("a spelling that never climbs above the root is valid")

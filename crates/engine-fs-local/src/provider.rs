@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
-// MOR-5: every engine-core item below (`Vfs`, the DTOs, `EngineError`,
-// `Result`, `VfsPath`, `WatchHandle`) is a MOR-5 contract.
+// Every engine-core item below (`Vfs`, the DTOs, `EngineError`,
+// `Result`, `VfsPath`, `WatchHandle`) is part of that contract.
 use engine_core::{
     DirectoryPage, EngineError, Entry, FileReadResult, ListOptions, ProviderId, ReadOptions,
     Result, Root, RootId, Vfs, VfsPath, WatchHandle, WatchOptions,
@@ -70,7 +70,7 @@ impl Default for LocalFsConfig {
 /// a boxed or shared platform. A `LocalFs` is `Send + Sync`; concurrent calls
 /// are independent.
 pub struct LocalFs<P: PlatformFs + ?Sized = dyn PlatformFs> {
-    // MOR-5: `ProviderId` is an engine-core type.
+    // `ProviderId` is an engine-core type.
     id: ProviderId,
     platform: Arc<P>,
     config: LocalFsConfig,
@@ -120,7 +120,7 @@ impl<P: PlatformFs + ?Sized> LocalFs<P> {
     ///
     /// Runs before any platform call or blocking dispatch, so a foreign path
     /// never reaches the platform. The error names both provider ids.
-    // MOR-5: reads `VfsPath::provider`, `VfsPath::display`, and
+    // Reads `VfsPath::provider`, `VfsPath::display`, and
     // `ProviderId::as_str`, and builds `EngineError::InvalidPath`.
     fn check_scope(&self, path: &VfsPath) -> Result<()> {
         if path.provider() == &self.id {
@@ -137,7 +137,7 @@ impl<P: PlatformFs + ?Sized> LocalFs<P> {
     }
 }
 
-// MOR-5: implements the engine-core `Vfs` trait (async-trait, object-safe).
+// Implements the engine-core `Vfs` trait (async-trait, object-safe).
 #[async_trait]
 impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
     fn provider_id(&self) -> &ProviderId {
@@ -155,7 +155,7 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
     /// - A non-absolute root path is a platform bug and gives
     ///   `EngineError::Internal`. A platform failure gives `EngineError::Io`
     ///   with a message starting `roots:`.
-    // MOR-5: builds `Root` and `RootId` and reads `Vfs::roots`.
+    // Builds `Root` and `RootId` and reads `Vfs::roots`.
     async fn roots(&self) -> Result<Vec<Root>> {
         let platform = Arc::clone(&self.platform);
         let provider = self.id.clone();
@@ -178,7 +178,7 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
     ///   platform cursor.
     /// - `options.follow_symlinks` is unsupported and returns
     ///   `Unsupported("list.follow_symlinks")`.
-    // MOR-5: reads `ListOptions` and builds `DirectoryPage`.
+    // Reads `ListOptions` and builds `DirectoryPage`.
     async fn list(&self, path: &VfsPath, options: ListOptions) -> Result<DirectoryPage> {
         self.check_scope(path)?;
         if options.follow_symlinks {
@@ -274,7 +274,7 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
     /// method. The platform is never called, nothing panics, and no empty
     /// handle is returned. Callers fall back to a manual refresh. See the
     /// crate docs for the planned E6 SPI.
-    // MOR-5: reads `WatchOptions` and returns `WatchHandle` and
+    // Reads `WatchOptions` and returns `WatchHandle` and
     // `EngineError::unsupported`.
     async fn watch(&self, path: &VfsPath, _options: WatchOptions) -> Result<WatchHandle> {
         self.check_scope(path)?;
@@ -290,7 +290,7 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
 /// The first occurrence of a path wins; later duplicates are dropped. The id is
 /// `"root-"` plus the hex identity of the root path, taken from the same
 /// derivation as an entry's id.
-// MOR-5: builds `VfsPath`, `RootId`, `EngineError::Internal`, and (through
+// Builds `VfsPath`, `RootId`, `EngineError::Internal`, and (through
 // `root_from_platform`) `Root`.
 fn roots_blocking<P: PlatformFs + ?Sized>(
     platform: &P,
@@ -344,7 +344,7 @@ struct ListParams {
 /// state is returned for parking only while entries remain; otherwise it is
 /// dropped here, on the blocking thread, which closes the platform cursor. An
 /// error drops the state too, so its token stays invalid.
-// MOR-5: builds `Entry` values and reads `VfsPath` through `dir`.
+// Builds `Entry` values and reads `VfsPath` through `dir`.
 fn list_blocking<P: PlatformFs + ?Sized>(
     platform: &P,
     provider: &ProviderId,
@@ -408,7 +408,7 @@ fn open_listing<P: PlatformFs + ?Sized>(
 /// skipped, a missing `meta` costs one `lstat` (an entry that vanished since
 /// enumeration is skipped), and hidden entries are dropped unless the listing
 /// includes them. Hidden status comes only from `PlatformMeta::hidden`.
-// MOR-5: `VfsPath::join` and `Entry` construction.
+// `VfsPath::join` and `Entry` construction.
 fn fill<P: PlatformFs + ?Sized>(
     platform: &P,
     provider: &ProviderId,
@@ -501,7 +501,7 @@ fn is_single_name(name: &OsStr) -> bool {
 /// parent plus the entry's own name. A provider root has no parent, so its
 /// identity comes from the canonicalised root itself and its `display_name` is
 /// the root path's display string. No call touches the link target.
-// MOR-5: reads `VfsPath::as_path`, `VfsPath::is_root`, and `VfsPath::display`
+// Reads `VfsPath::as_path`, `VfsPath::is_root`, and `VfsPath::display`
 // through `path`, and builds `EngineError::Internal`.
 fn stat_blocking<P: PlatformFs + ?Sized>(
     platform: &P,
@@ -537,7 +537,7 @@ fn stat_blocking<P: PlatformFs + ?Sized>(
 /// platform gets the same end-of-file rule. A zero `max` needs no special
 /// case: the platform still resolves the path, and the formula gives
 /// `offset >= file_size`.
-// MOR-5: builds `FileReadResult` and `EngineError::Internal`, and reads
+// Builds `FileReadResult` and `EngineError::Internal`, and reads
 // `VfsPath::as_path` and `VfsPath::display` through `path`.
 fn read_blocking<P: PlatformFs + ?Sized>(
     platform: &P,
@@ -574,6 +574,7 @@ mod tests {
     use crate::spi::{
         DirCursor, PlatformError, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
     };
+    use engine_core::IoKind;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -587,6 +588,7 @@ mod tests {
         fn hit<T>(&self) -> PlatformResult<T> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Err(PlatformError::Io {
+                kind: IoKind::Other,
                 message: "test platform".into(),
             })
         }
@@ -884,17 +886,25 @@ mod tests {
 
     #[tokio::test]
     async fn roots_platform_failure_is_io_starting_with_roots() {
-        for err in [
-            PlatformError::NotFound,
-            PlatformError::PermissionDenied,
-            PlatformError::Io {
-                message: "no mounts".into(),
-            },
+        // A non-`Io` platform failure has no kind to forward, so it becomes
+        // `Other`; an `Io` failure keeps the kind the platform chose. This is
+        // the end-to-end path `LocalFs::roots` takes.
+        for (err, want) in [
+            (PlatformError::NotFound, IoKind::Other),
+            (PlatformError::PermissionDenied, IoKind::Other),
+            (
+                PlatformError::Io {
+                    kind: IoKind::DiskFull,
+                    message: "no mounts".into(),
+                },
+                IoKind::DiskFull,
+            ),
         ] {
             let fs = roots_fs(Err(err));
             match fs.roots().await {
-                Err(EngineError::Io { message, .. }) => {
+                Err(EngineError::Io { kind, message }) => {
                     assert!(message.starts_with("roots:"), "{message}");
+                    assert_eq!(kind, want, "{message}");
                 }
                 other => panic!("expected Io, got {other:?}"),
             }
@@ -1312,7 +1322,7 @@ mod tests {
             read_of(&fs, &file, 8, 100).await.unwrap(),
             result(b"", true)
         );
-        // MOR-6 AC-5 spells this read as `offset: 8` with no `max_bytes`.
+        // AC-5 spells this read as `offset: 8` with no `max_bytes`.
         assert_eq!(read_of(&fs, &file, 8, 0).await.unwrap(), result(b"", true));
     }
 
@@ -1426,7 +1436,7 @@ mod list_tests {
     use crate::spi::{
         DirCursor, PlatformEntry, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
     };
-    use engine_core::EntryKind;
+    use engine_core::{EntryKind, IoKind};
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -1502,6 +1512,7 @@ mod list_tests {
                 .push(max);
             if self.fail_at == Some(call) {
                 return Err(PlatformError::Io {
+                    kind: IoKind::Other,
                     message: "batch failed".into(),
                 });
             }

@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// MOR-5: engine-core DTOs and the opaque path and id types.
+// engine-core DTOs and the opaque path and id types.
 use engine_core::{Entry, EntryId, EntryKind, Root, RootId, Timestamp, VfsPath};
 
 use crate::spi::{PlatformMeta, PlatformRoot};
@@ -25,7 +25,7 @@ pub(crate) fn system_time_to_millis(time: SystemTime) -> Option<i64> {
 
 /// Converts an optional platform timestamp to an engine [`Timestamp`].
 fn timestamp(time: Option<SystemTime>) -> Option<Timestamp> {
-    // MOR-5: `Timestamp::from_millis`.
+    // `Timestamp::from_millis`.
     time.and_then(system_time_to_millis)
         .map(Timestamp::from_millis)
 }
@@ -43,13 +43,13 @@ fn timestamp(time: Option<SystemTime>) -> Option<Timestamp> {
 /// - Each timestamp becomes signed Unix milliseconds, or `None` when absent or
 ///   out of range (see [`system_time_to_millis`]).
 pub(crate) fn entry_from_meta(
-    // MOR-5: `VfsPath`, `EntryId`, and `Entry`.
+    // `VfsPath`, `EntryId`, and `Entry`.
     path: VfsPath,
     id: EntryId,
     name: &OsStr,
     meta: PlatformMeta,
 ) -> Entry {
-    // MOR-5: `EntryKind`.
+    // `EntryKind`.
     let is_file = meta.kind == EntryKind::File;
     let is_symlink = meta.kind == EntryKind::Symlink;
 
@@ -79,7 +79,7 @@ pub(crate) fn entry_from_meta(
 /// so this function cannot fail. `display_name` is the platform label, or the
 /// path's display string when the platform gave none. `kind` is copied.
 pub(crate) fn root_from_platform(root: PlatformRoot, id: RootId, path: VfsPath) -> Root {
-    // MOR-5: `Root`, `RootId`, and `RootKind`.
+    // `Root`, `RootId`, and `RootKind`.
     let display_name = root.label.unwrap_or_else(|| path.display());
     Root {
         id,

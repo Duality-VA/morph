@@ -6,8 +6,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-// MOR-5: `EntryKind` and `RootKind` come from engine-core.
-use engine_core::{EntryKind, RootKind};
+// `EntryKind`, `IoKind`, and `RootKind` come from engine-core.
+use engine_core::{EntryKind, IoKind, RootKind};
 
 /// Result of a platform call.
 pub type PlatformResult<T> = std::result::Result<T, PlatformError>;
@@ -37,7 +37,14 @@ pub enum PlatformError {
         operation: String,
     },
     /// Any other I/O failure.
+    ///
+    /// `kind` carries the classification the platform worked out, so the engine
+    /// can expose a matchable cause rather than only a message. `engine-core`
+    /// rejects a bare string on purpose: "disk is full" has to be
+    /// distinguishable from "the device went away" without parsing text.
     Io {
+        /// What kind of failure the platform classified it as.
+        kind: IoKind,
         /// Human-readable message from the operating system.
         message: String,
     },
@@ -50,24 +57,43 @@ impl PlatformError {
     /// to the variants of the same meaning. `InvalidInput` and
     /// `InvalidFilename` map to [`PlatformError::InvalidPath`], `Unsupported`
     /// maps to [`PlatformError::Unsupported`], and every other kind maps to
-    /// [`PlatformError::Io`]. The function is total and never panics.
+    /// [`PlatformError::Io`] carrying an [`IoKind`].
+    ///
+    /// The `IoKind` arms exist so that a caller can tell "the volume is full"
+    /// from "the device went away". Anything with no more specific kind is
+    /// [`IoKind::Other`] — the message still says what happened.
+    ///
+    /// The function is total and never panics.
     pub fn from_io(err: &std::io::Error) -> Self {
         use std::io::ErrorKind;
-        match err.kind() {
-            ErrorKind::NotFound => Self::NotFound,
-            ErrorKind::PermissionDenied => Self::PermissionDenied,
-            ErrorKind::NotADirectory => Self::NotDirectory,
-            ErrorKind::IsADirectory => Self::IsDirectory,
-            ErrorKind::InvalidInput | ErrorKind::InvalidFilename => Self::InvalidPath {
-                reason: err.to_string(),
-            },
-            ErrorKind::Unsupported => Self::Unsupported {
-                operation: err.to_string(),
-            },
-            _ => Self::Io {
-                message: err.to_string(),
-            },
-        }
+        let (kind, message) = match err.kind() {
+            ErrorKind::NotFound => return Self::NotFound,
+            ErrorKind::PermissionDenied => return Self::PermissionDenied,
+            ErrorKind::NotADirectory => return Self::NotDirectory,
+            ErrorKind::IsADirectory => return Self::IsDirectory,
+            ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
+                return Self::InvalidPath {
+                    reason: err.to_string(),
+                };
+            }
+            ErrorKind::Unsupported => {
+                return Self::Unsupported {
+                    operation: err.to_string(),
+                };
+            }
+            // The volume ran out of space, or a quota stopped the write.
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                (IoKind::DiskFull, err.to_string())
+            }
+            // The volume is mounted read-only.
+            ErrorKind::ReadOnlyFilesystem => (IoKind::ReadOnly, err.to_string()),
+            // The request exceeded a timeout.
+            ErrorKind::TimedOut => (IoKind::TimedOut, err.to_string()),
+            // The entry is locked or in use by another process.
+            ErrorKind::ResourceBusy => (IoKind::Busy, err.to_string()),
+            _ => (IoKind::Other, err.to_string()),
+        };
+        Self::Io { kind, message }
     }
 }
 
@@ -80,7 +106,7 @@ impl fmt::Display for PlatformError {
             Self::IsDirectory => f.write_str("is a directory"),
             Self::InvalidPath { reason } => write!(f, "invalid path: {reason}"),
             Self::Unsupported { operation } => write!(f, "unsupported: {operation}"),
-            Self::Io { message } => write!(f, "I/O error: {message}"),
+            Self::Io { message, .. } => write!(f, "I/O error: {message}"),
         }
     }
 }
@@ -94,7 +120,7 @@ impl std::error::Error for PlatformError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformMeta {
     /// What the entry is. A final-component symlink is `Symlink`, not its target.
-    // MOR-5: `EntryKind`.
+    // `EntryKind`.
     pub kind: EntryKind,
     /// Size in bytes, when the platform reports one.
     pub size: Option<u64>,
@@ -138,7 +164,7 @@ pub struct PlatformRoot {
     /// Display label such as a volume name. EFL falls back to the path.
     pub label: Option<String>,
     /// Why the root is offered, for example the home directory or a drive.
-    // MOR-5: `RootKind`.
+    // `RootKind`.
     pub kind: RootKind,
 }
 
@@ -343,12 +369,47 @@ mod tests {
     }
 
     #[test]
-    fn from_io_unclassified_kind_is_io() {
-        let e = Error::new(ErrorKind::TimedOut, "slow disk");
+    fn from_io_classifies_disk_full() {
+        for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            let e = Error::new(kind, "no space");
+            assert_eq!(
+                PlatformError::from_io(&e),
+                PlatformError::Io {
+                    kind: IoKind::DiskFull,
+                    message: "no space".to_owned()
+                },
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_io_classifies_read_only_timeout_and_busy() {
+        for (io_kind, want) in [
+            (ErrorKind::ReadOnlyFilesystem, IoKind::ReadOnly),
+            (ErrorKind::TimedOut, IoKind::TimedOut),
+            (ErrorKind::ResourceBusy, IoKind::Busy),
+        ] {
+            let e = Error::new(io_kind, "m");
+            assert_eq!(
+                PlatformError::from_io(&e),
+                PlatformError::Io {
+                    kind: want,
+                    message: "m".to_owned()
+                },
+                "{io_kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_io_unclassified_kind_is_io_with_other() {
+        let e = Error::new(ErrorKind::BrokenPipe, "pipe");
         assert_eq!(
             PlatformError::from_io(&e),
             PlatformError::Io {
-                message: "slow disk".to_owned()
+                kind: IoKind::Other,
+                message: "pipe".to_owned()
             }
         );
     }
@@ -365,6 +426,7 @@ mod tests {
                 operation: "o".into(),
             },
             PlatformError::Io {
+                kind: IoKind::Other,
                 message: "m".into(),
             },
         ];
