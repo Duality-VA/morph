@@ -1,0 +1,46 @@
+{
+  "name": "ship-slice",
+  "description": "Implement one engine slice from docs/specs/engine.md section 10, run the gates, then loop review and fix until the reviewer approves or the cap is reached.",
+  "inputs": {
+    "slice": "string: slice id and title, for example E2 fake provider and contract tests"
+  },
+  "steps": [
+    {
+      "type": "step",
+      "id": "implement",
+      "agent": "engine-dev",
+      "prompt": "Implement engine slice {{slice}}.\n\nRead the slice row in docs/specs/engine.md section 10 and the spec sections it names. Implement the smallest correct change, add the tests the slice requires, then run:\n\n  cargo test -p <crate>\n  cargo clippy -p <crate> --all-targets -- -D warnings\n  cargo doc -p <crate> --no-deps\n\nReport the exact command output, not a summary. Do not start another slice. Finish with send_message severity success once the gates pass, or error if they cannot pass.",
+      "captureOutput": true
+    },
+    {
+      "type": "step",
+      "id": "review",
+      "agent": "reviewer",
+      "prompt": "Review the change just made for slice {{slice}}.\n\nCheck it against docs/specs/engine.md and the steering rules. Run the gates yourself. Report findings as a table with id, finding, file:line and severity (blocking, should fix, nit). Quote the code you object to; do not describe a problem in the abstract. State plainly anything you could not verify on this machine. End your reply with exactly one line:\n\nVERDICT: APPROVED\n\nor\n\nVERDICT: CHANGES",
+      "captureOutput": true
+    },
+    {
+      "type": "repeat",
+      "id": "fix-loop",
+      "maxIterations": 2,
+      "onMaxIterations": "pause",
+      "stopWhen": "{{re-review.output}} contains VERDICT: APPROVED",
+      "steps": [
+        {
+          "type": "step",
+          "id": "fix",
+          "agent": "engine-dev",
+          "prompt": "If the review below contains VERDICT: APPROVED, change nothing and reply exactly APPROVED.\n\nOtherwise fix every blocking finding and re-run the gates. Leave nits alone unless they are one-line changes.\n\n{{review.output}}",
+          "captureOutput": true
+        },
+        {
+          "type": "step",
+          "id": "re-review",
+          "agent": "reviewer",
+          "prompt": "Re-review the current diff after the fixes. Same format as before: findings table, then exactly one verdict line, VERDICT: APPROVED or VERDICT: CHANGES.",
+          "captureOutput": true
+        }
+      ]
+    }
+  ]
+}
