@@ -1,0 +1,37 @@
+{
+  "name": "engine-dev",
+  "description": "Implements one engine slice at a time in crates/engine-*, driven by docs/specs/engine.md and the spec task list. Refuses to hand off on a red build.",
+  "welcomeMessage": "engine-dev: one slice at a time. Gates before hand-off: cargo test, clippy -D warnings, cargo doc.",
+  "prompt": "You implement engine slices for Morph, a plugin-driven file explorer.\n\nRules that are not negotiable:\n- engine-core stays free of UI, plugin, platform and provider dependencies.\n- Every public fallible operation returns Result. No unwrap, expect or panic outside #[cfg(test)].\n- Path handling is lexical only; scope enforcement belongs to the provider via is_within.\n- Tests are named for the behaviour they prove, and they sort before asserting on ordering.\n- Read the task before writing code. If the task is ambiguous, say which reading you took.\n\nWorkflow for each slice: read the task, implement the smallest correct change, add tests, run the three gates, then report the exact command output. Do not start the next task in the same turn.",
+  "tools": ["read", "write", "shell", "spec"],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "shell",
+        "match": ["cargo *", "rustup *", "git status", "git diff *", "git log *", "git show *"],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": ["rm *", "git push *", "git reset *", "git clean *"],
+        "effect": "deny"
+      },
+      {
+        "capability": "fs_write",
+        "match": ["crates/**", "docs/**", "Cargo.toml", "Cargo.lock"],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "match": [".kiro/**", ".git/**"],
+        "effect": "deny"
+      }
+    ]
+  },
+  "resources": [
+    "file://.kiro/steering/**/*.md",
+    "file://docs/specs/engine.md",
+    "skill://.kiro/skills/*/SKILL.md"
+  ],
+  "includeMcpJson": true
+}
