@@ -48,10 +48,16 @@ opaque_id!(
 );
 
 impl EntryId {
-    /// Derives an identity from a canonical, symlink-resolved path.
+    /// Derives an identity from a canonical path.
     ///
-    /// The provider is responsible for resolving symlinks before calling this,
-    /// so that the same file reached by two different paths yields one identity.
+    /// The provider is responsible for canonicalising the **parent directory**
+    /// before calling this, so that the same entry reached through a symlinked
+    /// directory or a differently spelled path yields one identity.
+    ///
+    /// The **final component is not resolved**. It must be the entry's own
+    /// name, which is what ties a symbolic link's identity to the link rather
+    /// than to its target. A filesystem root has no final component, so its
+    /// already-canonical path is passed unchanged.
     ///
     /// The key is `<provider>-<native path>`, both lossless hex. The separator is
     /// `-` rather than `:` because `:` is illegal in NTFS filenames, so an id can

@@ -5,5 +5,18 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# `tokio/time` is for the contract suite only: it drops a `list` future with
+# `tokio::time::timeout` and builds a runtime with a timer. Normal builds keep
+# tokio at `rt`.
+testing = ["tokio/time"]
+
 [dependencies]
 engine-core.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+engine-fs-local = { path = ".", features = ["testing"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

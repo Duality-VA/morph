@@ -3,14 +3,16 @@
 # Two jobs, because the two things that keep going wrong are the two things this
 # machine cannot check: Unix-only code paths, and the Windows target.
 #
-#  1. Linux: run the whole test suite (this is where #[cfg(unix)] tests execute),
-#     lint and document `engine-core`.
+#  1. Linux: run the whole test suite (this is where `#[cfg(unix)]` tests
+#     execute), lint and document `engine-core`.
 #  2. Windows target: type-check `engine-core` for x86_64-pc-windows-gnu, so the
 #     "compiles on both platforms" claim stops being local folklore.
 #
-# Clippy is scoped to `engine-core` on purpose: the scaffold crates declare
-# dependencies they do not consume yet, so a workspace-wide `-D warnings` fails
-# on "unused dependency" before any real lint. Widen it as each crate gains code.
+# Clippy is scoped to the crates that have real code: `engine-core` and
+# `engine-fs-local` (slice E2). It is not workspace-wide on purpose: the
+# remaining scaffold crates declare dependencies they do not consume yet, so a
+# workspace-wide `-D warnings` fails on "unused dependency" before any real
+# lint. Widen it as each crate gains code.
 
 image: rust:1
 
@@ -29,7 +31,8 @@ pipelines:
           - cargo --version
           - cargo test --workspace
           - rustup component add clippy
-          - cargo clippy -p engine-core --all-targets -- -D warnings
+          - cargo clippy -p engine-core -p engine-fs-local
+            --all-targets -- -D warnings
           - cargo doc -p engine-core --no-deps
 
     - step:
@@ -38,4 +41,5 @@ pipelines:
           - cargo
         script:
           - rustup target add x86_64-pc-windows-gnu
-          - cargo check -p engine-core --all-targets --target x86_64-pc-windows-gnu
+          - cargo check -p engine-core --all-targets
+            --target x86_64-pc-windows-gnu
