@@ -17,9 +17,14 @@ fn contract_suite_passes_against_the_std_double() {
     let capabilities = factory.capabilities();
     for (case, reason) in &report.skipped {
         let expected = match *case {
-            "symlinks_reported_not_followed"
-            | "identity_through_symlinked_dir_matches"
-            | "symlink_identity_uses_link_parent" => !capabilities.symlinks,
+            "symlinks_reported_not_followed" | "symlink_identity_uses_link_parent" => {
+                !capabilities.symlinks
+            }
+            // Windows 11 24H2+ lets an unprivileged process create a symlink
+            // but refuses to traverse it (`ERROR_UNTRUSTED_MOUNT_POINT`,
+            // os error 448), so creation is a weaker property than this
+            // case needs.
+            "identity_through_symlinked_dir_matches" => !capabilities.symlink_traversal,
             "denied_path_is_permission_denied" => !capabilities.permission_denied,
             "non_utf8_names_survive_listing" => !capabilities.non_utf8_names,
             _ => false,

@@ -31,6 +31,9 @@
 //!   When it does not, `LocalFs` makes exactly one `lstat` for that entry. A
 //!   platform that can fill `meta` cheaply (`d_type`, `FindFirstFile` data)
 //!   removes that call without any change in this crate.
+//!   This is a claim about *listing*. A `stat` costs two platform calls —
+//!   one `lstat` plus one `canonicalize` of the parent — because an entry's
+//!   id is the canonical parent plus its own unresolved name.
 //!
 //! # Obligations on a `PlatformFs` implementation
 //!

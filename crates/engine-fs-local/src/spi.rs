@@ -59,6 +59,12 @@ impl PlatformError {
     /// maps to [`PlatformError::Unsupported`], and every other kind maps to
     /// [`PlatformError::Io`] carrying an [`IoKind`].
     ///
+    /// On Windows, `ERROR_UNTRUSTED_MOUNT_POINT` (os error 448) — reported by
+    /// Windows 11 24H2 and later when a process without the symlink
+    /// privilege traverses an unprivileged symlink — maps to
+    /// [`PlatformError::PermissionDenied`]: it is an access denial by policy,
+    /// not a generic I/O failure.
+    ///
     /// The `IoKind` arms exist so that a caller can tell "the volume is full"
     /// from "the device went away". Anything with no more specific kind is
     /// [`IoKind::Other`] — the message still says what happened.
@@ -66,6 +72,15 @@ impl PlatformError {
     /// The function is total and never panics.
     pub fn from_io(err: &std::io::Error) -> Self {
         use std::io::ErrorKind;
+        // Windows 11 24H2+ reports ERROR_UNTRUSTED_MOUNT_POINT when a process
+        // without the symlink privilege traverses an unprivileged symlink.
+        // `io::ErrorKind` has no arm for it, so it would otherwise land in
+        // `IoKind::Other` and a caller could not tell a policy denial from a
+        // broken disk.
+        #[cfg(windows)]
+        if err.raw_os_error() == Some(448) {
+            return Self::PermissionDenied;
+        }
         let (kind, message) = match err.kind() {
             ErrorKind::NotFound => return Self::NotFound,
             ErrorKind::PermissionDenied => return Self::PermissionDenied,
@@ -329,6 +344,17 @@ mod tests {
     #[test]
     fn from_io_permission_denied() {
         let e = Error::from(ErrorKind::PermissionDenied);
+        assert_eq!(PlatformError::from_io(&e), PlatformError::PermissionDenied);
+    }
+
+    /// Windows 11 24H2+ reports ERROR_UNTRUSTED_MOUNT_POINT when a process
+    /// without the symlink privilege traverses an unprivileged symlink. It is
+    /// a policy denial, so it maps to `PermissionDenied` rather than the
+    /// unclassified `IoKind::Other` bucket.
+    #[cfg(windows)]
+    #[test]
+    fn from_io_untrusted_mount_point_is_permission_denied() {
+        let e = Error::from_raw_os_error(448);
         assert_eq!(PlatformError::from_io(&e), PlatformError::PermissionDenied);
     }
 

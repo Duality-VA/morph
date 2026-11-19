@@ -1015,7 +1015,12 @@ mod tests {
     }
 
     fn root_dir() -> PathBuf {
-        PathBuf::from(if cfg!(windows) { r"C:" } else { "/" })
+        // The one definition of the fixture root for the whole crate. The
+        // fake asserts the root is absolute (its own history: `C:` without a
+        // separator is drive-relative, and `VfsPath` correctly rejected every
+        // fixture path built on it), so a future edit fails loudly, on any
+        // platform, at the source rather than in sixteen tests.
+        crate::testing::FakePlatform::root()
     }
 
     fn meta(kind: engine_core::EntryKind) -> PlatformMeta {

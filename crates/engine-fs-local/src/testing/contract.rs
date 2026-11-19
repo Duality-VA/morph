@@ -22,7 +22,7 @@
 //! | `missing_path_is_not_found` | |
 //! | `denied_path_is_permission_denied` | `permission_denied` |
 //! | `identity_ignores_spelling` | |
-//! | `identity_through_symlinked_dir_matches` | `symlinks` |
+//! | `identity_through_symlinked_dir_matches` | `symlinks`, `symlink_traversal` |
 //! | `symlink_identity_uses_link_parent` | `symlinks` |
 //! | `non_utf8_names_survive_listing` | `non_utf8_names` |
 //! | `dropped_list_closes_cursor_and_invalidates_token` | |
@@ -48,6 +48,11 @@ use support::CaseResult;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Need {
     Symlinks,
+    /// The factory can create a symlink *and traverse it*. Windows 11 24H2
+    /// and later let an unprivileged process create a symlink but refuse to
+    /// traverse it (`ERROR_UNTRUSTED_MOUNT_POINT`, os error 448), so creation
+    /// alone is a weaker property than the traversal cases depend on.
+    SymlinkTraversal,
     PermissionDenied,
     NonUtf8Names,
 }
@@ -56,6 +61,7 @@ impl Need {
     fn name(self) -> &'static str {
         match self {
             Self::Symlinks => "symlinks",
+            Self::SymlinkTraversal => "symlink_traversal",
             Self::PermissionDenied => "permission_denied",
             Self::NonUtf8Names => "non_utf8_names",
         }
@@ -64,6 +70,7 @@ impl Need {
     fn is_met_by(self, capabilities: &Capabilities) -> bool {
         match self {
             Self::Symlinks => capabilities.symlinks,
+            Self::SymlinkTraversal => capabilities.symlink_traversal,
             Self::PermissionDenied => capabilities.permission_denied,
             Self::NonUtf8Names => capabilities.non_utf8_names,
         }
@@ -216,7 +223,7 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
     case!(
         runner,
         factory,
-        [Need::Symlinks],
+        [Need::Symlinks, Need::SymlinkTraversal],
         identity_through_symlinked_dir_matches
     );
     case!(
@@ -355,6 +362,29 @@ mod tests {
         }
         assert_eq!(report.passed.len(), ALL.len() - NEEDS_CAPABILITY.len());
         assert!(!report.is_complete());
+    }
+
+    /// Creating a symlink is not the same as traversing one: Windows 11 24H2+
+    /// lets an unprivileged process create a symlink but refuses to traverse
+    /// it. A factory that can create but not traverse skips only the case
+    /// that travels *through* a symlink; the two cases that only stat the
+    /// link still run.
+    #[test]
+    fn missing_symlink_traversal_skips_only_the_traversal_case() {
+        let caps = Capabilities {
+            symlinks: true,
+            symlink_traversal: false,
+            ..Capabilities::none()
+        };
+        let report = run_contract_suite(&factory(caps));
+
+        assert!(report.did_pass("symlinks_reported_not_followed"));
+        assert!(report.did_pass("symlink_identity_uses_link_parent"));
+        assert!(report.was_skipped("identity_through_symlinked_dir_matches"));
+        assert!(
+            !report.did_pass("identity_through_symlinked_dir_matches"),
+            "a skipped case is not counted as passed"
+        );
     }
 
     #[test]

@@ -24,7 +24,11 @@
 //!
 //! Builder methods take paths relative to [`FakePlatform::root`]. They are
 //! resolved lexically: `.` is dropped, `..` removes the previous component
-//! (and stops at the root), and a root or drive prefix resets to the root.
+//! (and stops at the root), and the fake's own root or drive prefix resets to
+//! the root. A path that names a root the fake does not have — another drive,
+//! or a UNC (`\\server\share`) prefix — is not a spelling of anything in
+//! the tree, so the builder ignores it and platform lookups report it
+//! missing.
 //! Builder methods never fail:
 //!
 //! - Missing parent directories are created.
@@ -70,12 +74,20 @@ const MODIFIED_SECS: u64 = 1_700_000_000;
 const MAX_SYMLINK_HOPS: usize = 40;
 
 /// The root path of every fake tree: `/` on Unix, `C:\` on Windows.
+///
+/// The assertion is the tripwire that keeps every fixture in this crate
+/// absolute: `C:` without the separator is *drive-relative* — "the current
+/// directory on drive C" — and every path joined to it would be rejected by
+/// `VfsPath` as relative. A future edit that breaks this fails here, on any
+/// platform, without a Windows run.
 fn root_path() -> PathBuf {
-    if cfg!(windows) {
+    let root = if cfg!(windows) {
         PathBuf::from(r"C:\")
     } else {
         PathBuf::from("/")
-    }
+    };
+    assert!(root.is_absolute(), "the fake's root must be absolute");
+    root
 }
 
 /// Joins `names` under the root.
@@ -93,24 +105,38 @@ fn is_fake_drive(prefix: &OsStr) -> bool {
 }
 
 /// Splits `path` into lexically normalised names below the root.
-fn lexical_names(path: &Path) -> Vec<OsString> {
+///
+/// Returns `None` when `path` names a root the fake does not have: another
+/// drive, or a UNC (`\\server\share`) prefix. Such a path is not a
+/// spelling of anything in the tree, so it is never silently re-rooted; the
+/// builder ignores it and platform lookups report it missing, exactly as
+/// [`Part::OtherDrive`] does during resolution.
+fn lexical_names(path: &Path) -> Option<Vec<OsString>> {
     let mut names: Vec<OsString> = Vec::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::Prefix(_) | Component::RootDir => names.clear(),
+            Component::RootDir => names.clear(),
+            Component::Prefix(prefix) if is_fake_drive(prefix.as_os_str()) => names.clear(),
+            Component::Prefix(_) => return None,
             Component::ParentDir => {
                 names.pop();
             }
             Component::Normal(name) => names.push(name.to_owned()),
         }
     }
-    names
+    Some(names)
 }
 
 /// The absolute fake path that `path` names, resolved lexically.
+///
+/// A path that names a foreign root is returned unchanged: it names nothing
+/// in the tree, and the platform layer reports it missing.
 fn abs_path(path: &Path) -> PathBuf {
-    key_of(&lexical_names(path))
+    match lexical_names(path) {
+        Some(names) => key_of(&names),
+        None => path.to_path_buf(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +227,10 @@ impl FakePlatform {
     ///
     /// The path is resolved lexically against [`FakePlatform::root`], so
     /// `FakePlatform::path("a/x.txt")` is the path of the file created by
-    /// `.file("a/x.txt", ..)`.
+    /// `.file("a/x.txt", ..)`. A path that names a root the fake does not
+    /// have — another drive, or a UNC (`\\server\share`) prefix — is
+    /// returned unchanged: it names nothing in the tree, and any platform
+    /// call on it reports the path missing.
     pub fn path(relative: impl AsRef<Path>) -> PathBuf {
         abs_path(relative.as_ref())
     }
@@ -474,14 +503,14 @@ impl FakePlatformBuilder {
     /// Adds a directory, creating missing parents. Does nothing when the
     /// directory already exists.
     pub fn dir(mut self, path: impl AsRef<Path>) -> Self {
-        self.put(&lexical_names(path.as_ref()), Self::dir_node);
+        self.put(lexical_names(path.as_ref()).as_deref(), Self::dir_node);
         self
     }
 
     /// Adds a file with the given content, creating missing parents.
     pub fn file(mut self, path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Self {
         let bytes = bytes.as_ref().to_vec();
-        self.put(&lexical_names(path.as_ref()), |_| {
+        self.put(lexical_names(path.as_ref()).as_deref(), |_| {
             Node::new(NodeKind::File { bytes })
         });
         self
@@ -495,7 +524,7 @@ impl FakePlatformBuilder {
     /// two symlinks may point at each other.
     pub fn symlink(mut self, path: impl AsRef<Path>, target: impl AsRef<Path>) -> Self {
         let target = abs_path(target.as_ref());
-        self.put(&lexical_names(path.as_ref()), |_| {
+        self.put(lexical_names(path.as_ref()).as_deref(), |_| {
             Node::new(NodeKind::Symlink { target })
         });
         self
@@ -532,12 +561,16 @@ impl FakePlatformBuilder {
         N: AsRef<OsStr>,
         I: IntoIterator<Item = (N, bool)>,
     {
-        let dir = lexical_names(dir.as_ref());
-        self.put(&dir, Self::dir_node);
+        let Some(dir) = lexical_names(dir.as_ref()) else {
+            return self;
+        };
+        self.put(Some(&dir), Self::dir_node);
         for (name, hidden) in entries {
             let mut names = dir.clone();
             names.push(name.as_ref().to_owned());
-            self.put(&names, |_| Node::new(NodeKind::File { bytes: Vec::new() }));
+            self.put(Some(&names), |_| {
+                Node::new(NodeKind::File { bytes: Vec::new() })
+            });
             if hidden {
                 self.hidden.push(key_of(&names));
             }
@@ -559,13 +592,14 @@ impl FakePlatformBuilder {
     /// [`RootKind::Filesystem`]). Reporting the same path twice is allowed,
     /// so tests can check de-duplication.
     pub fn add_root(mut self, path: impl AsRef<Path>, label: Option<&str>, kind: RootKind) -> Self {
-        let names = lexical_names(path.as_ref());
-        self.put(&names, Self::dir_node);
-        self.roots.push(PlatformRoot {
-            path: key_of(&names),
-            label: label.map(str::to_owned),
-            kind,
-        });
+        if let Some(names) = lexical_names(path.as_ref()) {
+            self.put(Some(&names), Self::dir_node);
+            self.roots.push(PlatformRoot {
+                path: key_of(&names),
+                label: label.map(str::to_owned),
+                kind,
+            });
+        }
         self
     }
 
@@ -638,9 +672,11 @@ impl FakePlatformBuilder {
         }
         if !self.nodes.contains_key(key) {
             if denied {
-                self.put(&names, Self::dir_node);
+                self.put(Some(&names), Self::dir_node);
             } else {
-                self.put(&names, |_| Node::new(NodeKind::File { bytes: Vec::new() }));
+                self.put(Some(&names), |_| {
+                    Node::new(NodeKind::File { bytes: Vec::new() })
+                });
             }
         }
         if let Some(node) = self.nodes.get_mut(key) {
@@ -650,8 +686,12 @@ impl FakePlatformBuilder {
     }
 
     /// Inserts the node made by `make` at `names`, creating or replacing
-    /// parents as the module documentation describes.
-    fn put(&mut self, names: &[OsString], make: impl FnOnce(Option<&Node>) -> Node) {
+    /// parents as the module documentation describes. `None` names a root the
+    /// fake does not have, so nothing is inserted.
+    fn put(&mut self, names: Option<&[OsString]>, make: impl FnOnce(Option<&Node>) -> Node) {
+        let Some(names) = names else {
+            return;
+        };
         let Some((leaf, parents)) = names.split_last() else {
             return;
         };
@@ -784,6 +824,37 @@ mod tests {
         assert_eq!(FakePlatform::path(""), root);
         assert_eq!(FakePlatform::path("a/./b/../c"), root.join("a").join("c"));
         assert_eq!(FakePlatform::path("../../a"), root.join("a"));
+    }
+
+    /// A path that names a root the fake does not have is never silently
+    /// re-rooted: on Windows a doubled leading separator parses as a UNC
+    /// (`\\server\share`) prefix, which is a different root and not a
+    /// spelling of anything in the tree.
+    #[cfg(windows)]
+    #[test]
+    fn foreign_roots_name_nothing_and_are_not_re_rooted() {
+        let foreign = Path::new(r"\\srv\share\x");
+        assert!(foreign.is_absolute());
+
+        // The path helper returns it unchanged instead of folding it into the
+        // fake's own root, so an accidental UNC path is visible in the error.
+        assert_eq!(FakePlatform::path(foreign), foreign);
+
+        // Lookups report it missing, never a location in the tree.
+        let fs = FakePlatform::builder().dir("a").build();
+        assert_eq!(fs.lstat(foreign), Err(PlatformError::NotFound));
+        assert_eq!(
+            fs.open_dir(foreign).map(|_| ()),
+            Err(PlatformError::NotFound)
+        );
+
+        // The builder ignores it, exactly as it ignores an empty path.
+        let ignored = FakePlatform::builder()
+            .dir("a")
+            .dir(r"\\srv\share\x")
+            .build();
+        assert!(ignored.lstat(&FakePlatform::path("a")).is_ok());
+        assert!(ignored.lstat(foreign).is_err());
     }
 
     #[test]

@@ -203,6 +203,12 @@ impl Fixture {
 pub struct Capabilities {
     /// The environment can create symlinks.
     pub symlinks: bool,
+    /// The environment can traverse a symlink it created: listing and
+    /// statting through it succeed. Creating a symlink is not the same
+    /// property — Windows 11 24H2 and later let an unprivileged process
+    /// create a symlink but refuse to traverse it
+    /// (`ERROR_UNTRUSTED_MOUNT_POINT`, os error 448).
+    pub symlink_traversal: bool,
     /// The environment can make a directory fail with permission denied. A
     /// process running as root usually cannot.
     pub permission_denied: bool,
@@ -218,6 +224,7 @@ impl Capabilities {
     pub const fn all() -> Self {
         Self {
             symlinks: true,
+            symlink_traversal: true,
             permission_denied: true,
             non_utf8_names: true,
             controlled_roots: true,
@@ -228,6 +235,7 @@ impl Capabilities {
     pub const fn none() -> Self {
         Self {
             symlinks: false,
+            symlink_traversal: false,
             permission_denied: false,
             non_utf8_names: false,
             controlled_roots: false,
@@ -483,11 +491,16 @@ mod tests {
     fn capabilities_all_and_none_are_complementary() {
         let all = Capabilities::all();
         assert!(
-            all.symlinks && all.permission_denied && all.non_utf8_names && all.controlled_roots
+            all.symlinks
+                && all.symlink_traversal
+                && all.permission_denied
+                && all.non_utf8_names
+                && all.controlled_roots
         );
         let none = Capabilities::none();
         assert!(
             !(none.symlinks
+                || none.symlink_traversal
                 || none.permission_denied
                 || none.non_utf8_names
                 || none.controlled_roots)

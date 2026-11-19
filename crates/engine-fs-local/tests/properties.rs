@@ -200,17 +200,28 @@ fn real_dir() -> impl Strategy<Value = Vec<String>> {
 /// One decoration per gap before a component: what to insert, and whether to
 /// double the separator. Six gaps cover the longest path (`alias` or three
 /// components, plus an entry name).
+///
+/// The doubling never applies to the *first* gap — the separator between the
+/// root and the first component. On Windows a doubled leading separator
+/// parses as a UNC (`\\server\share`) prefix, which names a different root
+/// rather than another spelling of the same path, so it is not part of the
+/// input space at all.
 fn decorations() -> impl Strategy<Value = Vec<(u8, bool)>> {
     prop::collection::vec((0u8..4, any::<bool>()), 6)
 }
 
 /// Spells `components` as an absolute path with inserted `.`, `x/..`, `./x/..`,
 /// doubled separators and an optional trailing separator.
+///
+/// Doubled separators appear only *between* components. On Windows a doubled
+/// leading separator would parse as a UNC (`\\server\share`) prefix — a
+/// different root, not a spelling — so the gap after the root is always a
+/// single separator.
 fn spell(components: &[String], decorations: &[(u8, bool)], trailing: bool) -> String {
     let mut out = String::new();
     for (index, component) in components.iter().enumerate() {
         let (insert, doubled) = decorations.get(index).copied().unwrap_or((0, false));
-        out.push_str(if doubled { "//" } else { "/" });
+        out.push_str(if doubled && index > 0 { "//" } else { "/" });
         match insert {
             1 => out.push_str("./"),
             2 => out.push_str("x/../"),

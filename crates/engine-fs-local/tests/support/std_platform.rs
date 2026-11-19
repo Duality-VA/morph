@@ -313,6 +313,11 @@ fn probe_capabilities() -> Capabilities {
     let target = scratch.path.join("probe-target");
     let symlinks = fs::create_dir(&target).is_ok()
         && make_symlink(&target, &scratch.path.join("probe-link")).is_ok();
+    // Creating a symlink is not the same as being able to travel through one:
+    // Windows 11 24H2 and later let an unprivileged process create a symlink
+    // but refuse to traverse it (ERROR_UNTRUSTED_MOUNT_POINT, os error 448).
+    // The traversal cases depend on traversal, so probe that property itself.
+    let symlink_traversal = symlinks && fs::read_dir(scratch.path.join("probe-link")).is_ok();
 
     // A process that may read any directory (root) cannot see a denial. The
     // probe therefore checks that opening the denied directory really fails.
@@ -327,6 +332,7 @@ fn probe_capabilities() -> Capabilities {
 
     Capabilities {
         symlinks,
+        symlink_traversal,
         permission_denied,
         non_utf8_names,
         // `StdPlatform::roots` returns exactly the fixture root.
