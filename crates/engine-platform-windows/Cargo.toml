@@ -16,6 +16,7 @@ engine-fs-local.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
+engine-fs-local = { path = "../engine-fs-local", features = ["testing"] }
 proptest.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

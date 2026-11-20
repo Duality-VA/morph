@@ -31,7 +31,7 @@ pipelines:
           - cargo --version
           - cargo test --workspace
           - rustup component add clippy
-          - cargo clippy -p engine-core -p engine-fs-local
+          - cargo clippy -p engine-core -p engine-fs-local -p engine-platform-windows
             --all-targets -- -D warnings
           - cargo doc -p engine-core --no-deps
 
@@ -41,5 +41,7 @@ pipelines:
           - cargo
         script:
           - rustup target add x86_64-pc-windows-gnu
-          - cargo check -p engine-core --all-targets
+          - cargo check -p engine-core -p engine-platform-windows --all-targets
             --target x86_64-pc-windows-gnu
+          - cargo clippy -p engine-platform-windows --all-targets
+            --target x86_64-pc-windows-gnu -- -D warnings
