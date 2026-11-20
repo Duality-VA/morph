@@ -8,3 +8,9 @@ rust-version.workspace = true
 [dependencies]
 engine-core.workspace = true
 engine-fs-local.workspace = true
+
+# Only for drive enumeration: `GetLogicalDrives`, `GetDriveTypeW` and
+# `GetVolumeInformationW` have no `std` equivalent. Everything else this crate
+# needs, `std` already provides.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
