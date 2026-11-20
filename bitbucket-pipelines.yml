@@ -41,6 +41,9 @@ pipelines:
           - cargo
         script:
           - rustup target add x86_64-pc-windows-gnu
+          # Each step starts in a fresh container and only ~/.cargo is cached,
+          # so components installed in the previous step are not present here.
+          - rustup component add clippy
           - cargo check -p engine-core -p engine-platform-windows --all-targets
             --target x86_64-pc-windows-gnu
           - cargo clippy -p engine-platform-windows --all-targets
