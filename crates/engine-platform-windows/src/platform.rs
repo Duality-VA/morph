@@ -1,31 +1,40 @@
 //! `WindowsPlatform`: the [`PlatformFs`] implementation for NTFS and Win32
 //! volumes.
 //!
-//! The implementation is built one responsibility at a time; see the story's
-//! implementation plan. Until a method lands it returns
-//! [`PlatformError::Unsupported`], so `LocalFs` reports a typed error instead
-//! of panicking.
+//! The implementation is built one responsibility at a time; `roots` still
+//! returns [`PlatformError::Unsupported`] until the drive-enumeration step lands.
 
+use std::fs::File;
+use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use engine_fs_local::spi::{
     DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
 };
 
+use crate::cursor::WindowsDirCursor;
+use crate::error::platform_error;
 use crate::meta::to_platform_meta;
+use crate::path::strip_verbatim;
+
+/// Upper bound on one `read_at` allocation.
+///
+/// `LocalFs` clamps a caller's request to its own maximum (16 MiB), and the
+/// platform is only ever asked for at most that. The cap exists so a direct
+/// caller cannot ask the platform for a gigabyte through one call.
+const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The Windows filesystem platform.
 ///
-/// Holds no state yet. The final shape will carry nothing that cannot be shared
-/// across threads: `PlatformFs` requires `Send + Sync + 'static`.
+/// Holds no state: no handles are opened until a method is called, so
+/// constructing it during application start cannot fail or block.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsPlatform;
 
 impl WindowsPlatform {
     /// Creates a platform handle.
     ///
-    /// Cheap and infallible: no handles are opened until a method is called, so
-    /// constructing this during application start cannot fail or block.
+    /// Cheap and infallible: no handles are opened until a method is called.
     pub fn new() -> Self {
         Self
     }
@@ -45,32 +54,91 @@ impl PlatformFs for WindowsPlatform {
     }
 
     fn open_dir(&self, path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
-        // `read_dir` follows a directory symlink, which is the intended
-        // behaviour: opening a directory is navigation. A file yields
-        // `NotADirectory` from the OS and maps to `PlatformError::NotDirectory`.
-        let entries = std::fs::read_dir(path).map_err(|err| PlatformError::from_io(&err))?;
-        Ok(Box::new(crate::cursor::WindowsDirCursor::new(entries)))
+        // `read_dir` follows a directory symlink, which is intended: opening a
+        // directory is navigation. A file yields `NotADirectory` from the OS and
+        // maps to `PlatformError::NotDirectory`.
+        let entries = std::fs::read_dir(path).map_err(|err| platform_error(&err))?;
+        Ok(Box::new(WindowsDirCursor::new(entries)))
     }
 
     fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta> {
-        // `symlink_metadata` is the Windows equivalent of `lstat`: it reports the
-        // reparse point itself rather than its target.
-        let meta = std::fs::symlink_metadata(path).map_err(|err| PlatformError::from_io(&err))?;
+        // `symlink_metadata` reports the reparse point itself, not its target.
+        let meta = std::fs::symlink_metadata(path).map_err(|err| platform_error(&err))?;
         Ok(to_platform_meta(path, &meta))
     }
 
-    fn read_at(&self, _path: &Path, _offset: u64, _max_bytes: u64) -> PlatformResult<PlatformRead> {
-        Err(not_implemented("read_at"))
+    fn read_at(&self, path: &Path, offset: u64, max_bytes: u64) -> PlatformResult<PlatformRead> {
+        // The kind check comes first on purpose. `File::open` on a directory
+        // fails with `ERROR_ACCESS_DENIED` on Windows, which would reach the UI
+        // as `PermissionDenied` when the truthful answer is `IsDirectory`.
+        let followed = std::fs::metadata(path).map_err(|err| platform_error(&err))?;
+        if followed.is_dir() {
+            return Err(PlatformError::IsDirectory);
+        }
+        if !followed.is_file() {
+            return Err(PlatformError::Unsupported {
+                operation: format!("read_at {}: not a regular file", path.display()),
+            });
+        }
+
+        let file = File::open(path).map_err(|err| platform_error(&err))?;
+        let file_size = file.metadata().map_err(|err| platform_error(&err))?.len();
+
+        let want = max_bytes
+            .min(file_size.saturating_sub(offset))
+            .min(MAX_READ_BYTES);
+        let Ok(want) = usize::try_from(want) else {
+            return Err(PlatformError::Unsupported {
+                operation: "read_at: requested length does not fit in memory".to_owned(),
+            });
+        };
+        if want == 0 {
+            return Ok(PlatformRead {
+                bytes: Vec::new(),
+                file_size,
+            });
+        }
+
+        let mut buffer = vec![0u8; want];
+        let mut filled = 0usize;
+        while filled < want {
+            let position =
+                offset
+                    .checked_add(filled as u64)
+                    .ok_or_else(|| PlatformError::InvalidPath {
+                        reason: "read offset overflowed".to_owned(),
+                    })?;
+            match file.seek_read(&mut buffer[filled..], position) {
+                // End of file reached before `want` bytes: the file shrank or
+                // the size reported above was stale. Return what exists.
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(platform_error(&err)),
+            }
+        }
+        buffer.truncate(filled);
+
+        Ok(PlatformRead {
+            bytes: buffer,
+            file_size,
+        })
     }
 
-    fn canonicalize(&self, _path: &Path) -> PlatformResult<PathBuf> {
-        Err(not_implemented("canonicalize"))
+    fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
+        // `std::fs::canonicalize` resolves symlinks and returns the verbatim
+        // `\\?\` form. The plain form is preferred when it still fits, so ids
+        // match the drive roots `roots()` reports.
+        let resolved = std::fs::canonicalize(path).map_err(|err| platform_error(&err))?;
+        Ok(strip_verbatim(resolved))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
     fn platform_is_send_and_sync() {
@@ -100,7 +168,7 @@ mod tests {
     #[test]
     fn lstat_of_a_missing_path_is_not_found() {
         let platform = WindowsPlatform::new();
-        let missing = std::path::Path::new(r"C:\__morph_absent__\nope.txt");
+        let missing = Path::new(r"C:\__morph_absent__\nope.txt");
         let error = platform.lstat(missing).expect_err("path does not exist");
         assert_eq!(error, PlatformError::NotFound);
     }
@@ -109,7 +177,7 @@ mod tests {
     fn open_dir_lists_a_real_directory() {
         let platform = WindowsPlatform::new();
         let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::write(dir.path().join("one.txt"), b"x").expect("write");
+        fs::write(dir.path().join("one.txt"), b"x").expect("write");
 
         let mut cursor = platform.open_dir(dir.path()).expect("open_dir");
         let batch = cursor.next_batch(10).expect("first batch");
@@ -122,7 +190,7 @@ mod tests {
         let platform = WindowsPlatform::new();
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("file.txt");
-        std::fs::write(&file, b"x").expect("write");
+        fs::write(&file, b"x").expect("write");
 
         let error = platform
             .open_dir(&file)
@@ -135,9 +203,143 @@ mod tests {
     fn open_dir_of_a_missing_path_is_not_found() {
         let platform = WindowsPlatform::new();
         let error = platform
-            .open_dir(std::path::Path::new(r"C:\__morph_absent__"))
+            .open_dir(Path::new(r"C:\__morph_absent__"))
             .err()
             .expect("path does not exist");
         assert_eq!(error, PlatformError::NotFound);
+    }
+
+    fn eight_byte_file(dir: &Path) -> PathBuf {
+        let path = dir.join("eight.bin");
+        fs::write(&path, b"01234567").expect("write");
+        path
+    }
+
+    #[test]
+    fn read_middle_reports_the_requested_slice() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = eight_byte_file(dir.path());
+
+        let read = platform.read_at(&path, 4, 2).expect("read");
+        assert_eq!(read.bytes, b"45");
+        assert_eq!(read.file_size, 8);
+    }
+
+    #[test]
+    fn read_near_the_end_returns_only_what_exists() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = eight_byte_file(dir.path());
+
+        let read = platform.read_at(&path, 6, 100).expect("read");
+        assert_eq!(read.bytes, b"67");
+        assert_eq!(read.file_size, 8);
+    }
+
+    #[test]
+    fn read_at_the_end_is_empty_not_an_error() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = eight_byte_file(dir.path());
+
+        let read = platform.read_at(&path, 8, 10).expect("read");
+        assert!(read.bytes.is_empty());
+        assert_eq!(read.file_size, 8);
+    }
+
+    #[test]
+    fn read_at_an_overflowing_offset_is_empty_not_a_panic() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = eight_byte_file(dir.path());
+
+        let read = platform.read_at(&path, u64::MAX, 10).expect("read");
+        assert!(read.bytes.is_empty());
+    }
+
+    #[test]
+    fn read_of_a_directory_is_is_directory() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+
+        assert_eq!(
+            platform.read_at(dir.path(), 0, 8).err(),
+            Some(PlatformError::IsDirectory)
+        );
+    }
+
+    #[test]
+    fn read_of_a_missing_path_is_not_found() {
+        let platform = WindowsPlatform::new();
+
+        assert_eq!(
+            platform
+                .read_at(Path::new(r"C:\__morph_absent__\f"), 0, 8)
+                .err(),
+            Some(PlatformError::NotFound)
+        );
+    }
+
+    #[test]
+    fn read_of_a_file_locked_by_another_handle_is_busy() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("locked.bin");
+        fs::write(&path, b"01234567").expect("write");
+
+        // Share mode 0 means "nobody else may open this while I hold it", which
+        // is what another program does to a file it is writing.
+        let _holder = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("open with no sharing");
+
+        match platform.read_at(&path, 0, 8) {
+            Err(PlatformError::Io { kind, .. }) => {
+                assert_eq!(kind, engine_core::IoKind::Busy);
+            }
+            other => panic!("expected Busy, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reader_does_not_block_a_rename() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("before.bin");
+        let moved = dir.path().join("after.bin");
+        fs::write(&path, b"01234567").expect("write");
+
+        // std opens with read/write/delete sharing, so another program can
+        // rename a file Morph is previewing.
+        let reader = File::open(&path).expect("open for reading");
+        fs::rename(&path, &moved).expect("rename while a reader is open");
+        drop(reader);
+        assert!(moved.exists());
+    }
+
+    #[test]
+    fn canonicalize_returns_a_plain_absolute_path() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+
+        let resolved = platform.canonicalize(dir.path()).expect("canonicalize");
+        assert!(resolved.is_absolute());
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "the plain form is preferred when it fits: {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn canonicalize_of_a_missing_path_is_not_found() {
+        let platform = WindowsPlatform::new();
+        assert_eq!(
+            platform
+                .canonicalize(Path::new(r"C:\__morph_absent__\nope"))
+                .err(),
+            Some(PlatformError::NotFound)
+        );
     }
 }

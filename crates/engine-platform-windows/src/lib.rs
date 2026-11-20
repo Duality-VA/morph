@@ -44,6 +44,8 @@
 #[cfg(windows)]
 mod cursor;
 #[cfg(windows)]
+mod error;
+#[cfg(windows)]
 mod meta;
 #[cfg(windows)]
 mod path;

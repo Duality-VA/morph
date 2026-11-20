@@ -22,6 +22,8 @@ use std::path::Path;
 use engine_core::EntryKind;
 use engine_fs_local::spi::PlatformMeta;
 
+use crate::path::is_volume_root;
+
 /// `FILE_ATTRIBUTE_READONLY`
 const ATTRIBUTE_READONLY: u32 = 0x0000_0001;
 /// `FILE_ATTRIBUTE_HIDDEN`
@@ -35,13 +37,6 @@ const ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
 /// Information` carry it without `HIDDEN`, and both are noise in a browser.
 fn is_hidden(attributes: u32) -> bool {
     attributes & (ATTRIBUTE_HIDDEN | ATTRIBUTE_SYSTEM) != 0
-}
-
-/// Whether a path is a volume root, which is exempt from the hidden rule.
-///
-/// `C:\` has no parent, so a path with no final name is a root.
-fn is_volume_root(path: &Path) -> bool {
-    path.parent().is_none()
 }
 
 /// Converts metadata into the platform-neutral shape.
