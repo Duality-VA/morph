@@ -4,12 +4,14 @@
 # machine cannot check: Unix-only code paths, and the Windows target.
 #
 #  1. Linux: run the whole test suite (this is where `#[cfg(unix)]` tests
-#     execute), lint and document `engine-core`.
-#  2. Windows target: type-check `engine-core` for x86_64-pc-windows-gnu, so the
-#     "compiles on both platforms" claim stops being local folklore.
+#     execute), lint every crate that has real code, and document `engine-core`.
+#  2. Windows target: type-check `engine-core`, `engine-platform-linux` and
+#     `engine-platform-windows` for x86_64-pc-windows-gnu, and lint the platform
+#     crate that only compiles there.
 #
-# Clippy is scoped to the crates that have real code: `engine-core` and
-# `engine-fs-local` (slice E2). It is not workspace-wide on purpose: the
+# Clippy is scoped to the crates that have real code: `engine-core`,
+# `engine-fs-local` (slice E2), `engine-platform-linux` (E3) and
+# `engine-platform-windows` (E4). It is not workspace-wide on purpose: the
 # remaining scaffold crates declare dependencies they do not consume yet, so a
 # workspace-wide `-D warnings` fails on "unused dependency" before any real
 # lint. Widen it as each crate gains code.
@@ -31,7 +33,8 @@ pipelines:
           - cargo --version
           - cargo test --workspace
           - rustup component add clippy
-          - cargo clippy -p engine-core -p engine-fs-local -p engine-platform-windows
+          - cargo clippy -p engine-core -p engine-fs-local
+            -p engine-platform-linux -p engine-platform-windows
             --all-targets -- -D warnings
           - cargo doc -p engine-core --no-deps
 
@@ -44,7 +47,8 @@ pipelines:
           # Each step starts in a fresh container and only ~/.cargo is cached,
           # so components installed in the previous step are not present here.
           - rustup component add clippy
-          - cargo check -p engine-core -p engine-platform-windows --all-targets
+          - cargo check -p engine-core -p engine-platform-linux
+            -p engine-platform-windows --all-targets
             --target x86_64-pc-windows-gnu
           - cargo clippy -p engine-platform-windows --all-targets
             --target x86_64-pc-windows-gnu -- -D warnings

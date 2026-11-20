@@ -163,6 +163,9 @@ version = "0.1.0"
 dependencies = [
  "engine-core",
  "engine-fs-local",
+ "proptest",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
