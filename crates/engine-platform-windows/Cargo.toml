@@ -18,3 +18,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win
 [dev-dependencies]
 proptest.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

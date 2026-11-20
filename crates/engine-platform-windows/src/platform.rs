@@ -40,17 +40,34 @@ impl WindowsPlatform {
     }
 }
 
-/// A typed "not implemented yet" error, so a half-built platform degrades into
-/// an error rather than a panic.
-fn not_implemented(operation: &str) -> PlatformError {
-    PlatformError::Unsupported {
-        operation: format!("engine-platform-windows: {operation} is not implemented yet"),
+/// The user's profile directory, offered first so a new session starts
+/// somewhere meaningful.
+///
+/// Read from `USERPROFILE` rather than guessed from the drive list, and skipped
+/// when the variable is missing or empty.
+fn home_root() -> Option<PlatformRoot> {
+    let home = std::env::var_os("USERPROFILE")?;
+    if home.is_empty() {
+        return None;
     }
+    Some(PlatformRoot {
+        path: PathBuf::from(home),
+        // EFL falls back to the path when no label is supplied.
+        label: None,
+        kind: engine_core::RootKind::Home,
+    })
 }
 
 impl PlatformFs for WindowsPlatform {
     fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
-        Err(not_implemented("roots"))
+        // Home first, then drives A-Z. Only fixed and removable drives are asked
+        // for a label, so a disconnected network share cannot stall this call.
+        let mut roots = Vec::with_capacity(8);
+        if let Some(home) = home_root() {
+            roots.push(home);
+        }
+        roots.extend(crate::volumes::drive_roots());
+        Ok(roots)
     }
 
     fn open_dir(&self, path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
@@ -147,12 +164,35 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_methods_return_unsupported_rather_than_panicking() {
+    fn roots_start_with_the_home_directory_then_drives() {
         let platform = WindowsPlatform::new();
-        let error = platform.roots().expect_err("roots is not implemented yet");
+        let started = std::time::Instant::now();
+        let roots = platform.roots().expect("roots");
+        let elapsed = started.elapsed();
+
         assert!(
-            matches!(error, PlatformError::Unsupported { .. }),
-            "got {error:?}"
+            elapsed < std::time::Duration::from_secs(1),
+            "roots() must stay responsive; took {elapsed:?}"
+        );
+        assert!(!roots.is_empty(), "a Windows host always has roots");
+
+        let first = &roots[0];
+        assert_eq!(first.kind, engine_core::RootKind::Home);
+        assert!(first.path.is_absolute(), "{:?}", first.path);
+        assert_eq!(
+            first.path,
+            PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"))
+        );
+
+        assert!(
+            roots
+                .iter()
+                .any(|root| root.kind == engine_core::RootKind::Drive),
+            "the boot drive must be offered"
+        );
+        assert!(
+            roots.iter().all(|root| root.path.is_absolute()),
+            "every root path must be absolute"
         );
     }
 

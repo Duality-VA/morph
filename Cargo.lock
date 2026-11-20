@@ -173,6 +173,7 @@ dependencies = [
  "engine-fs-local",
  "proptest",
  "tempfile",
+ "tokio",
  "windows-sys",
 ]
 
