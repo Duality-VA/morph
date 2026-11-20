@@ -116,7 +116,10 @@ impl VfsPath {
             return Err(EngineError::invalid_path(input.display(), "path is empty"));
         }
 
-        Ok(Self { provider, inner: out })
+        Ok(Self {
+            provider,
+            inner: out,
+        })
     }
 
     /// The provider this path belongs to.

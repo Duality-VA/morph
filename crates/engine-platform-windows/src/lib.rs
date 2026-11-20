@@ -3,7 +3,10 @@
 // Scaffolding: every piece here is consumed by the step that follows it
 // (roots, open_dir, lstat). Remove this line once the platform is complete, so
 // genuinely dead code is caught again.
-#![allow(dead_code, reason = "scaffolding for the following implementation steps")]
+#![allow(
+    dead_code,
+    reason = "scaffolding for the following implementation steps"
+)]
 
 //! Windows implementation of the `PlatformFs` SPI.
 //!

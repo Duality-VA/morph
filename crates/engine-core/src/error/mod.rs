@@ -156,10 +156,7 @@ mod tests {
     #[test]
     fn every_variant_renders_a_useful_message() {
         let cases: Vec<(EngineError, &str)> = vec![
-            (
-                EngineError::NotFound { path: path() },
-                "path not found: ",
-            ),
+            (EngineError::NotFound { path: path() }, "path not found: "),
             (
                 EngineError::PermissionDenied { path: path() },
                 "permission denied: ",

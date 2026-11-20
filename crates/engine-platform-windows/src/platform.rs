@@ -12,6 +12,8 @@ use engine_fs_local::spi::{
     DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
 };
 
+use crate::meta::to_platform_meta;
+
 /// The Windows filesystem platform.
 ///
 /// Holds no state yet. The final shape will carry nothing that cannot be shared
@@ -46,8 +48,11 @@ impl PlatformFs for WindowsPlatform {
         Err(not_implemented("open_dir"))
     }
 
-    fn lstat(&self, _path: &Path) -> PlatformResult<PlatformMeta> {
-        Err(not_implemented("lstat"))
+    fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta> {
+        // `symlink_metadata` is the Windows equivalent of `lstat`: it reports the
+        // reparse point itself rather than its target.
+        let meta = std::fs::symlink_metadata(path).map_err(|err| PlatformError::from_io(&err))?;
+        Ok(to_platform_meta(path, &meta))
     }
 
     fn read_at(&self, _path: &Path, _offset: u64, _max_bytes: u64) -> PlatformResult<PlatformRead> {
@@ -77,5 +82,22 @@ mod tests {
             matches!(error, PlatformError::Unsupported { .. }),
             "got {error:?}"
         );
+    }
+
+    #[test]
+    fn lstat_reports_a_directory() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let meta = platform.lstat(dir.path()).expect("lstat of a directory");
+        assert_eq!(meta.kind, engine_core::EntryKind::Directory);
+        assert_eq!(meta.size, None);
+    }
+
+    #[test]
+    fn lstat_of_a_missing_path_is_not_found() {
+        let platform = WindowsPlatform::new();
+        let missing = std::path::Path::new(r"C:\__morph_absent__\nope.txt");
+        let error = platform.lstat(missing).expect_err("path does not exist");
+        assert_eq!(error, PlatformError::NotFound);
     }
 }
