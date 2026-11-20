@@ -8,3 +8,9 @@ rust-version.workspace = true
 [dependencies]
 engine-core.workspace = true
 engine-fs-local.workspace = true
+
+[dev-dependencies]
+engine-fs-local = { workspace = true, features = ["testing"] }
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
