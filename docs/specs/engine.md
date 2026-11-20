@@ -484,7 +484,7 @@ The engine core is accepted for v0.1 when:
 |---|---|---|
 | E1 | Core DTOs, path model, errors, `Vfs` trait | — |
 | E2 | Fake provider and contract test suite (done) | E1 |
-| E3 | Linux `PlatformFs` and read path | E1, E2 |
+| E3 | Linux `PlatformFs` and read path (done) | E1, E2 |
 | E4 | Windows `PlatformFs` and read path | E1, E2 |
 | E5 | Cross-platform CI and integration fixtures | E3, E4 |
 | E6 | Change notifications on both platforms | E3, E4 |
