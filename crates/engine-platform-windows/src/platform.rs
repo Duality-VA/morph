@@ -44,8 +44,12 @@ impl PlatformFs for WindowsPlatform {
         Err(not_implemented("roots"))
     }
 
-    fn open_dir(&self, _path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
-        Err(not_implemented("open_dir"))
+    fn open_dir(&self, path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
+        // `read_dir` follows a directory symlink, which is the intended
+        // behaviour: opening a directory is navigation. A file yields
+        // `NotADirectory` from the OS and maps to `PlatformError::NotDirectory`.
+        let entries = std::fs::read_dir(path).map_err(|err| PlatformError::from_io(&err))?;
+        Ok(Box::new(crate::cursor::WindowsDirCursor::new(entries)))
     }
 
     fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta> {
@@ -98,6 +102,42 @@ mod tests {
         let platform = WindowsPlatform::new();
         let missing = std::path::Path::new(r"C:\__morph_absent__\nope.txt");
         let error = platform.lstat(missing).expect_err("path does not exist");
+        assert_eq!(error, PlatformError::NotFound);
+    }
+
+    #[test]
+    fn open_dir_lists_a_real_directory() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("one.txt"), b"x").expect("write");
+
+        let mut cursor = platform.open_dir(dir.path()).expect("open_dir");
+        let batch = cursor.next_batch(10).expect("first batch");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].name, "one.txt");
+    }
+
+    #[test]
+    fn open_dir_of_a_file_is_not_directory() {
+        let platform = WindowsPlatform::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, b"x").expect("write");
+
+        let error = platform
+            .open_dir(&file)
+            .err()
+            .expect("a file is not a directory");
+        assert_eq!(error, PlatformError::NotDirectory);
+    }
+
+    #[test]
+    fn open_dir_of_a_missing_path_is_not_found() {
+        let platform = WindowsPlatform::new();
+        let error = platform
+            .open_dir(std::path::Path::new(r"C:\__morph_absent__"))
+            .err()
+            .expect("path does not exist");
         assert_eq!(error, PlatformError::NotFound);
     }
 }
