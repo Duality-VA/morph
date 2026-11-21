@@ -403,7 +403,11 @@ call twice.
 
 - Discover drive letters and the user home directory.
 - Support long paths and the `\\?\` prefix where required.
-- Treat hidden and system attributes as hidden metadata.
+- Hidden is `FILE_ATTRIBUTE_HIDDEN` alone. `FILE_ATTRIBUTE_SYSTEM` is metadata,
+  not hiddenness, so `C:\Windows\Fonts` stays visible, as it is in Explorer.
+- `FILE_ATTRIBUTE_READONLY` is a file rule. On a folder it records a
+  `desktop.ini` customisation, not read-only access, so a folder never reports
+  `readonly` from that bit.
 - Handle reparse points, junctions, and symlinks without following them by default.
 - Treat path comparison as case-insensitive where Windows does.
 - Use `ReadDirectoryChangesW` or an equivalent watcher.
@@ -485,7 +489,7 @@ The engine core is accepted for v0.1 when:
 | E1 | Core DTOs, path model, errors, `Vfs` trait | — |
 | E2 | Fake provider and contract test suite (done) | E1 |
 | E3 | Linux `PlatformFs` and read path (done) | E1, E2 |
-| E4 | Windows `PlatformFs` and read path | E1, E2 |
+| E4 | Windows `PlatformFs` and read path (done) | E1, E2 |
 | E5 | Cross-platform CI and integration fixtures | E3, E4 |
 | E6 | Change notifications on both platforms | E3, E4 |
 | E7 | Hardening: non-UTF-8 names, long paths, large directories, cancellation | E5, E6 |

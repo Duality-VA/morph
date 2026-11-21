@@ -1,11 +1,15 @@
-//! `EntryId` derivation from a canonical parent directory and the entry's own
-//! name.
+//! `EntryId` derivation.
 //!
-//! The parent is canonicalised, so the same entry reached through a symlinked
-//! directory or a differently spelled path gets one id. The final component is
-//! never resolved, so a symlink's id comes from the link's own name and never
-//! from its target. `stat` and `list` both call [`entry_id`], which keeps their
-//! ids in agreement.
+//! For a file or a directory the id is derived from the resolved path, so the
+//! on-disk spelling — case included — decides it, and two spellings of one entry
+//! share one id. `list` derives it from the canonical folder plus the enumerated
+//! name; `stat` derives it from the canonical full path. Both end up hashing the
+//! same string, which is what keeps their ids in agreement.
+//!
+//! For a link the final component is never resolved, so a link's id comes from
+//! its own typed name and never from its target. That is why the case guarantee
+//! covers files and directories only: reading a link's on-disk name without
+//! following it needs an SPI addition.
 
 use std::ffi::OsStr;
 use std::path::Path;

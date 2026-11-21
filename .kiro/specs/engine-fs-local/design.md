@@ -299,19 +299,22 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> { /* below */ }  // [MOR-5]
 
 ```text
 check_scope
-(meta, canonical) = blocking("stat", path, |p| {
-    meta = p.lstat(native)
-    canonical = match native.parent() {
-        Some(parent) => p.canonicalize(parent).join(native.file_name()),
-        None         => p.canonicalize(native),          // a root
-    }
-})
-Entry { path: path.clone(), id: identity(canonical), display_name: file_name or path.display(), ..convert(meta) }
+meta = blocking("stat", path, |p| p.lstat(native))
+if meta.kind == Symlink:
+    canonical = p.canonicalize(parent).join(typed_name)  // a link keeps its own name
+else:
+    canonical = p.canonicalize(native)                   // on-disk spelling, case included
+name = canonical.file_name() or the typed name
+Entry { path: path.clone(), id: identity(canonical), display_name: name, ..convert(meta) }
 ```
 
 `lstat` runs first, so a missing entry reports `NotFound` for the requested
-path, not for its parent. `stat` never follows the final component (MOR-6
-decision 5).
+path, not for its parent. For a file or a directory the whole path is
+canonicalised, which gives the on-disk spelling: two spellings of one entry share
+an id, the id matches the one `list` derives from `canonical(folder) + name`, and
+the display name is what is on disk rather than what the caller typed. A link
+keeps the typed final component, because resolving it would hand the link its
+target's identity (MOR-6 decision 5).
 
 ### `read(path, options)`
 
@@ -431,21 +434,29 @@ v0.1 only documents the plan (decision 21).
 ## Identity
 
 ```text
-identity(canonical_parent / name) =
-    EntryId::from_canonical_path(VfsPath::new(id, canonical_parent.join(name)))   // [MOR-5]
+identity(file or directory) = EntryId::from_canonical_path(canonical(path))        // on-disk spelling
+identity(link)              = EntryId::from_canonical_path(canonical(parent) / typed_name)
 ```
 
-- The **parent** is canonicalised, so `/home/u/link-to-a/x` and `/home/u/a/x`
-  share an id.
-- The **final component** is not resolved, so a symlink's id comes from the
-  link's parent plus the link's own name, never from its target (AC-9).
+- For a **file or a directory** the whole path is canonicalised, so the id follows
+  the on-disk spelling: `Report.TXT` and `report.txt` share one id, and a path
+  beyond `MAX_PATH` does not acquire a second one through an extended-length
+  prefix.
+- The **final component of a link is not resolved**, so a symlink's id comes from
+  the link's parent plus the link's own name, never from its target (AC-9). The
+  consequence is honest and documented: case-folding a link's own name needs the
+  on-disk name without following the link, which the SPI cannot express yet.
 - Lexical spellings such as `a/./b/..` are normalised by `VfsPath` before EFL
   sees them [MOR-5].
 - `Entry.path` keeps the caller's spelling (`dir.join(name)`), so navigation
   through a symlinked directory stays where the user went. `Entry.id` carries
-  the canonical identity (decision 17).
+  the canonical identity (decision 17), and `Entry.display_name` carries the
+  on-disk spelling.
 
-`stat` and `list` use the same function, so the two always agree on an id.
+`list` derives the id from `canonical(folder) + enumerated name`; `stat` from
+`canonical(path)`. Both hash the same string, which is what keeps them in
+agreement — asserted for every listed entry by the contract suite, including a
+fixture whose full path exceeds `MAX_PATH`.
 
 ## Conversion
 

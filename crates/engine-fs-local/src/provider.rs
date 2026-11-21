@@ -513,21 +513,43 @@ fn stat_blocking<P: PlatformFs + ?Sized>(
 
     let meta = platform.lstat(native).map_err(fail)?;
 
-    let (id, name): (_, &OsStr) = match native.parent() {
+    let (id, name): (_, std::ffi::OsString) = match native.parent() {
         Some(parent) => {
-            let name = native.file_name().ok_or_else(|| EngineError::Internal {
-                message: format!("stat {}: path has no file name", path.display()),
-            })?;
-            let canonical_parent = platform.canonicalize(parent).map_err(fail)?;
-            (entry_id(provider, &canonical_parent, name)?, name)
+            let typed = native
+                .file_name()
+                .ok_or_else(|| EngineError::Internal {
+                    message: format!("stat {}: path has no file name", path.display()),
+                })?
+                .to_owned();
+            if meta.kind == engine_core::EntryKind::Symlink {
+                // A link's identity belongs to the link, not to its target, so
+                // the final component is deliberately not resolved.
+                let canonical_parent = platform.canonicalize(parent).map_err(fail)?;
+                (entry_id(provider, &canonical_parent, &typed)?, typed)
+            } else {
+                // Resolving the whole path yields the on-disk spelling — case on
+                // NTFS — so two spellings of one file share an identity, the id
+                // matches the one `list` derives from the enumerated name, and
+                // the display name is what is actually on disk rather than what
+                // the caller typed. Safe here precisely because the final
+                // component is not a link.
+                let canonical = platform.canonicalize(native).map_err(fail)?;
+                let on_disk = canonical
+                    .file_name()
+                    .map_or_else(|| typed.clone(), |name| name.to_owned());
+                (entry_id_for_path(provider, &canonical)?, on_disk)
+            }
         }
         None => {
             let canonical = platform.canonicalize(native).map_err(fail)?;
-            (entry_id_for_path(provider, &canonical)?, native.as_os_str())
+            (
+                entry_id_for_path(provider, &canonical)?,
+                native.as_os_str().to_owned(),
+            )
         }
     };
 
-    Ok(entry_from_meta(path.clone(), id, name, meta))
+    Ok(entry_from_meta(path.clone(), id, &name, meta))
 }
 
 /// The synchronous body of `read`, run on a blocking thread.
@@ -1007,6 +1029,13 @@ mod tests {
             if let Some(real) = self.canon.get(path) {
                 return Ok(real.clone());
             }
+            // A real platform resolves a path through a symlinked parent, so the
+            // double does too: an alias directory maps its children as well.
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+                && let Some(real_parent) = self.canon.get(parent)
+            {
+                return Ok(real_parent.join(name));
+            }
             if self.metas.contains_key(path) {
                 return Ok(path.to_path_buf());
             }
@@ -1090,10 +1119,11 @@ mod tests {
             entry.id,
             entry_id(&local(), &dir, OsStr::new("f.txt")).unwrap()
         );
-        // `lstat` runs first, then only the parent is canonicalised.
+        // `lstat` runs first, then the whole path is canonicalised, because a
+        // regular file's identity uses the on-disk spelling of its own name.
         assert_eq!(
             platform.calls(),
-            vec![("lstat", file), ("canonicalize", dir)]
+            vec![("lstat", file.clone()), ("canonicalize", file)]
         );
     }
 

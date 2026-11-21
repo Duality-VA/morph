@@ -494,6 +494,40 @@ pub(super) async fn identity_ignores_spelling<F: FixtureFactory>(factory: &F) ->
     Ok(())
 }
 
+/// `stat` and `list` must agree on one entry's id even when the path is long
+/// enough that a platform may use an extended-length form internally.
+///
+/// This is the case that caught the Windows `\\?\` split: `list` derives the id
+/// from `canonical(folder) + name` while `stat` derives it from
+/// `canonical(path)`, and a length rule inside the platform's canonicalisation
+/// made those disagree for a short folder holding a long name.
+pub(super) async fn stat_agrees_with_list_on_long_paths<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let long_dir = "d".repeat(80);
+    let long_name = format!("{}.txt", "n".repeat(220));
+    let fixture = Fixture::new()
+        .dir("a")
+        .dir(format!("a/{long_dir}"))
+        .file(format!("a/{long_dir}/{long_name}"), b"x");
+    let h = Harness::new(factory, &fixture);
+    let root = h.root_vpath()?;
+    let dir = root
+        .join(format!("a/{long_dir}"))
+        .map_err(|e| e.to_string())?;
+
+    let page = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    let listed = entry_named(&page.entries, &long_name)?;
+    let stat = stat_ok(h.fs(), &listed.path).await?;
+
+    ensure_eq(
+        stat.id,
+        listed.id.clone(),
+        "stat id vs list id on a long path",
+    )?;
+    Ok(())
+}
+
 pub(super) async fn identity_through_symlinked_dir_matches<F: FixtureFactory>(
     factory: &F,
 ) -> CaseResult {

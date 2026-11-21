@@ -220,6 +220,7 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
         denied_path_is_permission_denied
     );
     case!(runner, factory, [], identity_ignores_spelling);
+    case!(runner, factory, [], stat_agrees_with_list_on_long_paths);
     case!(
         runner,
         factory,
@@ -256,7 +257,7 @@ mod tests {
     use crate::testing::{FakePlatform, Fixture, FixtureEnv, FixtureNode};
 
     /// Every case, in the order the suite runs them.
-    const ALL: [&str; 18] = [
+    const ALL: [&str; 19] = [
         "roots_have_ids_kind_and_provider",
         "paging_covers_directory_exactly",
         "paging_exact_multiple_has_no_empty_page",
@@ -269,6 +270,7 @@ mod tests {
         "missing_path_is_not_found",
         "denied_path_is_permission_denied",
         "identity_ignores_spelling",
+        "stat_agrees_with_list_on_long_paths",
         "identity_through_symlinked_dir_matches",
         "symlink_identity_uses_link_parent",
         "non_utf8_names_survive_listing",
