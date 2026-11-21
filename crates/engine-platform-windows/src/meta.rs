@@ -7,10 +7,15 @@
 //!
 //! # Rules
 //!
-//! - **Hidden** is `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM`. A leading
-//!   dot is not hidden on Windows.
+//! - **Hidden** is `FILE_ATTRIBUTE_HIDDEN` alone. `FILE_ATTRIBUTE_SYSTEM` is
+//!   ignored: Explorer shows `C:\Windows\Fonts`, and a name is not a reason to
+//!   hide a folder. A leading dot means nothing on Windows.
 //! - **A volume root is never hidden.** NTFS marks `C:\` itself with both
 //!   attributes; honouring them would let a filter hide an entire drive.
+//! - **`readonly` is a file rule.** Windows sets `FILE_ATTRIBUTE_READONLY` on
+//!   `Documents`, `Desktop` and `Downloads` to mean "this folder has a
+//!   `desktop.ini` customisation", not "cannot write". Reporting it as
+//!   read-only would draw a lock on the user's main folders.
 //! - **Kind** is decided by the file type, not the attributes. A reparse point
 //!   in the final component is [`EntryKind::Symlink`] whether it is a symlink
 //!   or a junction, because both redirect a path.
@@ -28,15 +33,14 @@ use crate::path::is_volume_root;
 const ATTRIBUTE_READONLY: u32 = 0x0000_0001;
 /// `FILE_ATTRIBUTE_HIDDEN`
 const ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
-/// `FILE_ATTRIBUTE_SYSTEM`
-const ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
 
-/// Whether these attributes make an entry hidden by Windows' own rule.
+/// Whether these attributes make an entry hidden by Explorer's rule.
 ///
-/// `SYSTEM` counts as hidden because `$Recycle.Bin` and `System Volume
-/// Information` carry it without `HIDDEN`, and both are noise in a browser.
+/// `SYSTEM` is deliberately ignored. It marks infrastructure (`C:\Windows\Fonts`
+/// is `S R`, `$Recycle.Bin` is `S H`), and treating it as hidden removes folders
+/// a user expects to see.
 fn is_hidden(attributes: u32) -> bool {
-    attributes & (ATTRIBUTE_HIDDEN | ATTRIBUTE_SYSTEM) != 0
+    attributes & ATTRIBUTE_HIDDEN != 0
 }
 
 /// Converts metadata into the platform-neutral shape.
@@ -67,7 +71,7 @@ pub(crate) fn to_platform_meta(path: &Path, meta: &std::fs::Metadata) -> Platfor
         modified: meta.modified().ok(),
         created: meta.created().ok(),
         accessed: meta.accessed().ok(),
-        readonly: attributes & ATTRIBUTE_READONLY != 0,
+        readonly: kind != EntryKind::Directory && attributes & ATTRIBUTE_READONLY != 0,
         hidden: !is_volume_root(path) && is_hidden(attributes),
         // Only a reparse point has a target, and reading it never follows the
         // target. A read failure leaves the hint empty rather than failing the
@@ -85,6 +89,10 @@ mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
+
+    /// `FILE_ATTRIBUTE_SYSTEM`. Not used by the code any more — that is the
+    /// point of `system_alone_is_visible` — so it exists only for the test.
+    const ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
 
     /// Creates a file with the given attribute bits at creation time.
     fn file_with_attributes(dir: &Path, name: &str, attributes: u32) -> std::path::PathBuf {
@@ -113,13 +121,13 @@ mod tests {
     }
 
     #[test]
-    fn system_attribute_is_hidden_too() {
+    fn system_alone_is_visible() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = file_with_attributes(dir.path(), "system.txt", ATTRIBUTE_SYSTEM);
         let meta = fs::symlink_metadata(&path).expect("metadata");
         assert!(
-            to_platform_meta(&path, &meta).hidden,
-            "SYSTEM carries hiddenness for $Recycle.Bin and friends"
+            !to_platform_meta(&path, &meta).hidden,
+            "SYSTEM alone must not hide an entry: Explorer shows C:\\Windows\\Fonts"
         );
     }
 
@@ -150,11 +158,31 @@ mod tests {
     }
 
     #[test]
-    fn readonly_attribute_is_reported() {
+    fn readonly_attribute_is_reported_for_a_file() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = file_with_attributes(dir.path(), "ro.txt", ATTRIBUTE_READONLY);
         let meta = fs::symlink_metadata(&path).expect("metadata");
         assert!(to_platform_meta(&path, &meta).readonly);
+    }
+
+    #[test]
+    fn readonly_on_a_directory_is_not_reported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("customised");
+        // Windows sets READONLY on folders that carry a desktop.ini; it does not
+        // mean the folder cannot be written to.
+        std::fs::create_dir(&path).expect("create dir");
+        let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).expect("set readonly");
+
+        let meta = fs::symlink_metadata(&path).expect("metadata");
+        let converted = to_platform_meta(&path, &meta);
+        assert_eq!(converted.kind, EntryKind::Directory);
+        assert!(
+            !converted.readonly,
+            "READONLY on a folder means desktop.ini, not read-only access"
+        );
     }
 
     #[test]

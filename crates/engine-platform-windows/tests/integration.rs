@@ -7,6 +7,8 @@
 
 #![cfg(windows)]
 
+mod support;
+
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::os::windows::ffi::OsStringExt;
@@ -15,9 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use engine_core::{EntryKind, ListOptions, ProviderId, ReadOptions, Vfs, VfsPath};
+use engine_core::{EngineError, EntryKind, ListOptions, ProviderId, ReadOptions, Vfs, VfsPath};
 use engine_fs_local::provider::LocalFs;
+use engine_fs_local::testing::FixtureFactory;
 use engine_platform_windows::WindowsPlatform;
+use support::windows_fixture::WindowsFixtureFactory;
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
@@ -65,11 +69,45 @@ fn names(entries: &[engine_core::Entry]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// AC 1: roots
+// ---------------------------------------------------------------------------
+
+#[test]
+fn roots_start_with_the_profile_and_include_the_boot_drive() {
+    let (fs, runtime) = provider();
+    let started = std::time::Instant::now();
+    let roots = runtime.block_on(fs.roots()).expect("roots");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "roots() must stay responsive; took {elapsed:?}"
+    );
+    let first = roots.first().expect("a Windows host always has roots");
+    assert_eq!(first.kind, engine_core::RootKind::Home);
+    assert_eq!(
+        first.path.as_path(),
+        Path::new(&std::env::var("USERPROFILE").expect("USERPROFILE"))
+    );
+
+    assert!(
+        roots
+            .iter()
+            .any(|root| root.kind == engine_core::RootKind::Drive),
+        "the boot drive must be offered: {roots:?}"
+    );
+    assert!(
+        roots.iter().all(|root| root.path.as_path().is_absolute()),
+        "every root path must be absolute: {roots:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // AC 2 and AC 3: hidden and system attributes
 // ---------------------------------------------------------------------------
 
 #[test]
-fn hidden_and_system_entries_are_filtered_and_dotfiles_are_not() {
+fn hidden_entries_are_filtered_and_system_entries_stay_visible() {
     let (fs, runtime) = provider();
     let dir = tempfile::tempdir().expect("temp dir");
 
@@ -84,20 +122,23 @@ fn hidden_and_system_entries_are_filtered_and_dotfiles_are_not() {
     let listed = names(&page.entries);
 
     assert!(!listed.contains(&"hidden.txt".to_owned()), "got {listed:?}");
-    assert!(!listed.contains(&"system.txt".to_owned()), "got {listed:?}");
+    assert!(
+        listed.contains(&"system.txt".to_owned()),
+        "SYSTEM alone must not hide an entry: Explorer shows C:\\Windows\\Fonts. got {listed:?}"
+    );
     assert!(
         listed.contains(&".dotfile".to_owned()),
         "a leading dot is not hidden on Windows: {listed:?}"
     );
 
-    let dotfile = page
+    let system = page
         .entries
         .iter()
-        .find(|entry| entry.display_name == ".dotfile")
-        .expect("dotfile entry");
-    assert!(!dotfile.hidden);
+        .find(|entry| entry.display_name == "system.txt")
+        .expect("system entry");
+    assert!(!system.hidden, "SYSTEM is metadata, not hiddenness");
 
-    // The same listing with hidden entries included sees all four.
+    // The same listing with hidden entries included still sees all four.
     let all = runtime
         .block_on(fs.list(
             &vfs_path(dir.path()),
@@ -168,11 +209,11 @@ fn five_thousand_entries_page_to_exhaustion() {
 }
 
 // ---------------------------------------------------------------------------
-// AC 5: junctions are reported, not followed
+// AC 5 and AC 6: junctions are reported, not followed; traversal follows policy
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_junction_is_reported_as_a_link_and_can_be_entered() {
+fn a_junction_is_reported_as_a_link_and_its_traversal_follows_windows_policy() {
     let (fs, runtime) = provider();
     let dir = tempfile::tempdir().expect("temp dir");
     let target = dir.path().join("target");
@@ -185,7 +226,16 @@ fn a_junction_is_reported_as_a_link_and_can_be_entered() {
         .arg(&target)
         .status()
         .expect("run mklink");
-    assert!(status.success(), "mklink /J does not need elevation");
+    assert!(
+        status.success(),
+        "a standard user can create a junction; traversal is the separate question"
+    );
+
+    // Creating a junction and being allowed to walk through it are different
+    // policies. A standard user on Windows 11 24H2+ can create one and the OS
+    // then refuses traversal with ERROR_UNTRUSTED_MOUNT_POINT (os error 448).
+    // Probe the machine instead of assuming either answer.
+    let traversal_allowed = fs::read_dir(&link).is_ok();
 
     let page = runtime
         .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
@@ -198,21 +248,38 @@ fn a_junction_is_reported_as_a_link_and_can_be_entered() {
     assert_eq!(junction.kind, EntryKind::Symlink);
     assert!(
         junction.symlink_target.is_some(),
-        "a junction reports where it points"
+        "a junction reports where it points, whether or not it can be entered"
     );
 
-    // Opening the junction is navigation, so its contents are visible.
-    let inside = runtime
-        .block_on(fs.list(&vfs_path(&link), default_listing()))
-        .expect("list through the junction");
-    assert!(
-        inside
-            .entries
-            .iter()
-            .any(|entry| entry.display_name == "inside.txt"),
-        "got {:?}",
-        names(&inside.entries)
-    );
+    // Whatever the policy, the engine must agree with the OS: contents when
+    // traversal is allowed, PermissionDenied when it is refused.
+    match runtime.block_on(fs.list(&vfs_path(&link), default_listing())) {
+        Ok(inside) => {
+            assert!(
+                traversal_allowed,
+                "the OS refused traversal but the engine listed through it"
+            );
+            assert!(
+                inside
+                    .entries
+                    .iter()
+                    .any(|entry| entry.display_name == "inside.txt"),
+                "got {:?}",
+                names(&inside.entries)
+            );
+        }
+        Err(EngineError::PermissionDenied { .. }) => {
+            assert!(
+                !traversal_allowed,
+                "the OS allowed traversal but the engine reported PermissionDenied"
+            );
+            eprintln!(
+                "junction traversal refused by Windows policy (ERROR_UNTRUSTED_MOUNT_POINT); \
+                 the engine reported PermissionDenied as required"
+            );
+        }
+        Err(other) => panic!("expected contents or PermissionDenied, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +336,48 @@ fn paths_longer_than_three_hundred_characters_are_usable() {
 }
 
 // ---------------------------------------------------------------------------
+// AC 10: read bounds, eof, and locked files
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_bounds_report_eof_through_the_provider() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("eight.bin");
+    fs::write(&file, b"01234567").expect("write");
+
+    let read = |offset: u64, max_bytes: u64| {
+        runtime
+            .block_on(fs.read(&vfs_path(&file), ReadOptions { offset, max_bytes }))
+            .expect("read")
+    };
+
+    let middle = read(4, 2);
+    assert_eq!(middle.bytes, b"45");
+    assert!(!middle.eof, "two bytes are left after offset 4");
+
+    let tail = read(6, 100);
+    assert_eq!(tail.bytes, b"67");
+    assert!(tail.eof, "the read reached the end");
+
+    let past_end = read(8, 1);
+    assert!(past_end.bytes.is_empty());
+    assert!(past_end.eof, "an offset at the end is eof, not an error");
+
+    // A directory is refused before any open, so it never looks like a denial.
+    match runtime.block_on(fs.read(
+        &vfs_path(dir.path()),
+        ReadOptions {
+            offset: 0,
+            max_bytes: 1,
+        },
+    )) {
+        Err(EngineError::IsDirectory { .. }) => {}
+        other => panic!("expected IsDirectory, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AC 8: identity across case and verbatim spellings
 // ---------------------------------------------------------------------------
 
@@ -296,6 +405,10 @@ fn identity_survives_case_and_verbatim_spellings() {
         .expect("stat verbatim");
 
     assert_eq!(exact.id, lower.id, "case must not change identity on NTFS");
+    assert_eq!(
+        lower.display_name, "Report.TXT",
+        "the display name is the on-disk spelling, not what the caller typed"
+    );
     assert_eq!(
         exact.id, verbatim_entry.id,
         "a verbatim spelling is the same file"
@@ -354,6 +467,17 @@ fn an_unpaired_surrogate_name_survives_listing_stat_and_read() {
 
 #[test]
 fn a_denied_directory_returns_permission_denied() {
+    // Ask the same probe the contract suite uses, so a host that cannot express
+    // a denial reports that explicitly instead of passing without testing.
+    let capabilities = WindowsFixtureFactory::new().capabilities();
+    if !capabilities.permission_denied {
+        eprintln!(
+            "SKIP a_denied_directory_returns_permission_denied: this host cannot deny access \
+             (an elevated shell can read any directory), so the ACL case has nothing to assert"
+        );
+        return;
+    }
+
     let (fs, runtime) = provider();
     let dir = tempfile::tempdir().expect("temp dir");
     let locked = dir.path().join("locked");
@@ -366,10 +490,11 @@ fn a_denied_directory_returns_permission_denied() {
         .arg(format!("{user}:(OI)(CI)(F)"))
         .output()
         .expect("run icacls");
-    if !denied.status.success() {
-        eprintln!("cannot deny access in this environment; skipping the ACL case");
-        return;
-    }
+    assert!(
+        denied.status.success(),
+        "the probe says this host can deny access, so icacls must succeed: {}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
 
     let result = runtime.block_on(fs.list(&vfs_path(&locked), default_listing()));
 
@@ -381,7 +506,48 @@ fn a_denied_directory_returns_permission_denied() {
         .output();
 
     match result {
-        Err(engine_core::EngineError::PermissionDenied { .. }) => {}
+        Err(EngineError::PermissionDenied { .. }) => {}
         other => panic!("expected PermissionDenied, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// AC 8 and 1.2: one file, one identity, including over MAX_PATH
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stat_and_list_agree_on_an_entry_whose_path_exceeds_max_path() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    // The folder fits comfortably in MAX_PATH; the file name does not. This is
+    // the shape that used to produce two ids, because `list` and `stat`
+    // canonicalised different prefixes.
+    let name = format!("{}.bin", "n".repeat(220));
+    let file = dir.path().join(&name);
+    fs::write(&file, b"x").expect("write");
+    assert!(
+        file.as_os_str().len() > 260,
+        "fixture is only {} characters",
+        file.as_os_str().len()
+    );
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == name)
+        .expect("the long entry is listed");
+
+    let stat = runtime
+        .block_on(fs.stat(&listed.path))
+        .expect("stat the long path");
+
+    assert_eq!(
+        stat.id, listed.id,
+        "one file must have one EntryId, whatever the path length"
+    );
+    assert_eq!(stat.display_name, name);
 }

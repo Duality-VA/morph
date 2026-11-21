@@ -1,0 +1,178 @@
+# Design Document
+
+Feature: engine-platform-windows, Jira MOR-8.
+
+## Overview
+
+`engine-platform-windows` supplies the syscall-level `PlatformFs` implementation
+for Windows. Everything portable — paging, hidden filtering, scope checks,
+identity, async dispatch — stays in `engine-fs-local`. The crate owns five
+operations and the Windows rules they need.
+
+```text
+engine-core
+    ↑
+engine-fs-local  (LocalFs, SPI, identity, contract suite)
+    ↑
+engine-platform-windows  (WindowsPlatform, WindowsDirCursor)
+    ↓
+std::fs + windows-sys (drive enumeration only)
+```
+
+The crate is `#![cfg(windows)]`-gated module by module and compiles to an empty
+library elsewhere, so the Linux workspace build is unaffected.
+
+## Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `platform` | `WindowsPlatform`; `lstat`, `read_at`, `canonicalize`, `roots`, `open_dir`; home-root rule |
+| `cursor` | `WindowsDirCursor` over `std::fs::ReadDir` |
+| `meta` | Attribute bits → `PlatformMeta`; hidden, read-only, kind, link target |
+| `path` | `strip_verbatim` and `is_volume_root`, both pure |
+| `error` | `platform_error`; errors 32 and 33 → `IoKind::Busy` |
+| `volumes` | The only `unsafe`: `GetLogicalDrives`, `GetDriveTypeW`, `GetVolumeInformationW` |
+
+`WindowsPlatform` is a unit struct. It holds no state, so one value can serve any
+number of `LocalFs` values and is trivially `Send + Sync`.
+
+## Decisions
+
+1. **`std` first, `windows-sys` only for volumes.** `std::fs` provides attributes
+   (`MetadataExt::file_attributes`), `seek_read`, long-path handling, and treats
+   junctions as symlinks. Only drive enumeration has no `std` equivalent, so
+   `windows-sys` is target-specific and limited to
+   `Win32_Storage_FileSystem` + `Win32_System_WindowsProgramming`.
+
+2. **Hidden is `FILE_ATTRIBUTE_HIDDEN` alone.** `FILE_ATTRIBUTE_SYSTEM` marks
+   infrastructure (`C:\Windows\Fonts` is `S R`, `$Recycle.Bin` is `S H`). Treating
+   SYSTEM as hidden makes folders Explorer shows disappear. A leading dot means
+   nothing on Windows. A volume root is never hidden: NTFS marks `C:\` itself
+   `HIDDEN | SYSTEM`, and honouring that would let a filter hide a whole drive.
+
+3. **`readonly` is a file rule.** Windows sets `FILE_ATTRIBUTE_READONLY` on
+   `Documents`, `Desktop`, and `Downloads` to mean "this folder has a
+   `desktop.ini` customisation", not "cannot write". A view that drew a lock from
+   that bit would mark the user's main folders locked. The conversion is
+   `readonly = kind != Directory && attributes & READONLY != 0`.
+
+4. **Link kind comes from the file type, not the attributes.** Any name-surrogate
+   reparse point in the final component is `EntryKind::Symlink`, whether it is a
+   symlink or a junction, because both redirect a path. `link_target` is read only
+   for a reparse point, and `read_link` never follows it.
+
+5. **Verbatim prefixes are a syscall detail, never identity.** `std::fs::canonicalize`
+   returns `\\?\C:\…`. The platform strips that prefix unconditionally, including
+   for paths whose plain form exceeds `MAX_PATH`; `std` re-adds it at the syscall
+   when needed. An earlier length-conditional strip gave one file two ids:
+   `list` hashed `canonical(folder) + name`, `stat` hashed the whole canonical
+   path, and a short folder holding a long file produced two different
+   `EntryId`s. UNC and volume-GUID verbatim forms are left unchanged because they
+   have no plain equivalent. Plain paths stay inside the engine.
+
+6. **Identity.** For a file or a directory, `stat` canonicalises the whole path and
+   hashes the result, then reports the on-disk name as `display_name`. `list`
+   hashes `canonical(folder) + enumerated name`. Both hash the same string, so
+   `stat(entry.path).id == entry.id`, including over `MAX_PATH`. A link is
+   different: the final component is not resolved, so its id is
+   `canonical(parent) + typed name`, and case-folding a link's own name is not
+   covered yet (Requirement 8.6).
+
+7. **Junction traversal is policy, not a guarantee.** A standard user on Windows 11
+   24H2+ can create a junction and the OS may then refuse traversal with
+   `ERROR_UNTRUSTED_MOUNT_POINT` (os error 448). The engine reports what the OS
+   does: contents when traversal is allowed, `PermissionDenied` when it is not.
+   The integration test probes `std::fs::read_dir` on the link and asserts the
+   engine agrees, so the test is green on both policies and never skips silently.
+
+8. **Errors 32 and 33 are `Busy`.** `ERROR_SHARING_VIOLATION` and
+   `ERROR_LOCK_VIOLATION` mean another process holds the file. Every path in the
+   crate, including directory enumeration, goes through `platform_error`, so a
+   sharing violation during paging cannot degrade to `IoKind::Other`.
+
+9. **`read_at` checks the kind first.** `File::open` on a directory fails with
+   access denied, which would surface as `PermissionDenied` instead of
+   `IsDirectory`. The platform reads the followed metadata, refuses a directory
+   and a broken link before opening, opens with `std`'s read/write/delete sharing
+   so another program can still save or rename the previewed file, and reports
+   `file_size` from the handle.
+
+10. **Roots never stall.** Home is first and only when `USERPROFILE` is absolute;
+    `LocalFs::roots` fails the whole call for one relative root, so one odd
+    variable must not empty the sidebar. Drives follow in letter order. Labels are
+    queried only for fixed and removable drives; mapped network drives get no
+    query, because a disconnected share can block for seconds.
+
+11. **`unsafe` lives in one module.** Win32 drive enumeration needs it. Every block
+    in `volumes.rs` carries a `// SAFETY:` comment naming the buffer length and
+    the null-termination rule. The rest of the crate is safe `std`.
+
+12. **Paging state stays in `engine-fs-local`.** The cursor only answers
+    `next_batch(max)`. `next_batch(0)` is `Unsupported`, not an empty batch: a
+    zero-sized batch cannot make progress and an empty batch would falsely claim
+    exhaustion. `LocalFs::fill` clamps to `MIN_BATCH`, so the case is defensive
+    only.
+
+## `stat(path)` through the Provider
+
+```text
+check_scope
+meta = blocking("stat", path, |p| p.lstat(native))
+if meta.kind == Symlink:
+    canonical = p.canonicalize(parent) / typed_name   // a link keeps its own name
+    name      = typed_name
+else:
+    canonical = p.canonicalize(native)                 // on-disk spelling, case included
+    name      = canonical.file_name() or typed_name
+Entry { path, id: identity(canonical), display_name: name, ..convert(meta) }
+```
+
+`lstat` runs first, so a missing entry reports `NotFound` for the requested path,
+not for its parent.
+
+## `roots()`
+
+```text
+roots = []
+home = home_root_from(USERPROFILE)          // absolute and non-empty, else None
+push home as Home
+for letter in 'A'..='Z':
+    if drive is fixed/removable/cdrom/remote:
+        kind = Drive | Removable | Network
+        label = query_label(letter) only for fixed/removable
+        push letter:\ with kind and optional label
+```
+
+`home_root_from` is a pure function so the relative-variable rule is unit-tested
+without a seam in `std::env`.
+
+## Concurrency
+
+- One `LocalFs` call runs its platform work on a blocking thread; the platform
+  itself holds no locks and no state.
+- A cursor is owned by one `list` chain. Dropping it closes the `ReadDir`.
+- No lock is held across an `.await`; the crate has no async code of its own.
+
+## Testing
+
+| Layer | Coverage |
+| --- | --- |
+| Unit | attribute → meta (hidden, SYSTEM, read-only file and folder, volume root, directory size), error 32/33, verbatim strip and round trip, drive-type mapping, `home_root_from` |
+| Property | verbatim strip round-trips, stays absolute, and preserves the tail for short and long components |
+| Contract | `run_contract_suite(&WindowsFixtureFactory)` on real NTFS; 19 cases |
+| Integration | ACs 1–11 through `LocalFs`, including long paths, case identity, unpaired surrogates, junction policy, ACL denial, and read `eof` |
+| Example | `examples/ls.rs` against a real directory |
+| CI | Cross-check and clippy for `x86_64-pc-windows-gnu`; a real Windows test job is tracked in Requirement 13 |
+
+## Follow-ups recorded, not implemented
+
+- **Link on-disk name** (Requirement 14.1): needs `FindFirstFileW` or an SPI
+  addition; until then link ids use the typed name.
+- **Verbatim at every syscall** (Requirement 14.2): names ending in a dot or space
+  and reserved names list but do not stat, because Win32 rewrites plain paths.
+- **Drive error mode** (Requirement 14.3): `SetThreadErrorMode` and lazy labels for
+  removable media. Unverified because the VM has no optical or card reader.
+- **Real-NTFS fixtures** (Requirement 14.4): broken junction, Unicode names with
+  spaces, and read boundaries through the Provider.
+- **Cloud placeholders** (Requirement 14.5): `RECALL_ON_DATA_ACCESS` and `OFFLINE`
+  need an SPI and DTO decision.

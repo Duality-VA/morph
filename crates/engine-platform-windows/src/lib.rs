@@ -12,17 +12,23 @@
 //!
 //! # Windows rules this crate owns
 //!
-//! - **Hidden** is the `FILE_ATTRIBUTE_HIDDEN` or `FILE_ATTRIBUTE_SYSTEM`
-//!   attribute. A leading dot means nothing on Windows. A volume root is never
-//!   hidden, because NTFS marks `C:\` itself with both attributes.
+//! - **Hidden** is `FILE_ATTRIBUTE_HIDDEN` alone. `FILE_ATTRIBUTE_SYSTEM` is
+//!   ignored, because Explorer shows `C:\Windows\Fonts` and infra bits are not a
+//!   reason to hide a folder. A leading dot means nothing on Windows. A volume
+//!   root is never hidden, because NTFS marks `C:\` itself with both
+//!   attributes.
+//! - **`readonly` is a file rule.** On a folder the bit means "has a
+//!   `desktop.ini` customisation", not "cannot write".
 //! - **Junctions and symlinks** are reparse points. They are reported as
 //!   [`engine_core::EntryKind::Symlink`] and never followed, except that
 //!   opening a directory is navigation.
 //! - **`\\?\` verbatim paths** are the long-path escape hatch. The OS reads
 //!   their `.` and `..` literally, so they are never folded lexically.
-//! - **Identity crosses case and spelling.** `C:\Fixture\Report.TXT` and
-//!   `c:\fixture\report.txt` are one file and must yield one
-//!   [`engine_core::EntryId`].
+//! - **Identity crosses case and spelling for files and directories.**
+//!   `C:\Fixture\Report.TXT` and `c:\fixture\report.txt` are one file and yield
+//!   one [`engine_core::EntryId`]. Links are not covered yet: a link's id uses
+//!   the name as typed, because reading the on-disk name of a link without
+//!   following it needs an SPI addition (tracked separately).
 //! - **Sharing violations are `Busy`.** OS errors 32 and 33 mean another
 //!   process holds the file, which the UI shows as "in use".
 //!

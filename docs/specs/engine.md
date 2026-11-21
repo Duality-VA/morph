@@ -403,7 +403,11 @@ call twice.
 
 - Discover drive letters and the user home directory.
 - Support long paths and the `\\?\` prefix where required.
-- Treat hidden and system attributes as hidden metadata.
+- Hidden is `FILE_ATTRIBUTE_HIDDEN` alone. `FILE_ATTRIBUTE_SYSTEM` is metadata,
+  not hiddenness, so `C:\Windows\Fonts` stays visible, as it is in Explorer.
+- `FILE_ATTRIBUTE_READONLY` is a file rule. On a folder it records a
+  `desktop.ini` customisation, not read-only access, so a folder never reports
+  `readonly` from that bit.
 - Handle reparse points, junctions, and symlinks without following them by default.
 - Treat path comparison as case-insensitive where Windows does.
 - Use `ReadDirectoryChangesW` or an equivalent watcher.

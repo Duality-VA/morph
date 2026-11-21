@@ -1,8 +1,10 @@
 //! `WindowsPlatform`: the [`PlatformFs`] implementation for NTFS and Win32
 //! volumes.
 //!
-//! The implementation is built one responsibility at a time; `roots` still
-//! returns [`PlatformError::Unsupported`] until the drive-enumeration step lands.
+//! The five SPI methods, and nothing else: drive and profile discovery, directory
+//! enumeration, metadata, bounded reads, and path resolution. Everything portable
+//! — paging, hidden filtering, scope checks, identity, async dispatch — lives in
+//! `engine-fs-local`.
 
 use std::fs::File;
 use std::os::windows::fs::FileExt;
@@ -43,19 +45,27 @@ impl WindowsPlatform {
 /// The user's profile directory, offered first so a new session starts
 /// somewhere meaningful.
 ///
-/// Read from `USERPROFILE` rather than guessed from the drive list, and skipped
-/// when the variable is missing or empty.
-fn home_root() -> Option<PlatformRoot> {
-    let home = std::env::var_os("USERPROFILE")?;
-    if home.is_empty() {
+/// `USERPROFILE` is not trusted blindly: `LocalFs::roots` rejects a single
+/// non-absolute root by failing the whole call, so one odd variable would empty
+/// the sidebar and hide every drive with it. Split from the environment read so
+/// the rule is unit-testable.
+fn home_root_from(profile: Option<std::ffi::OsString>) -> Option<PlatformRoot> {
+    let home = profile.filter(|value| !value.is_empty())?;
+    let path = PathBuf::from(home);
+    if !path.is_absolute() {
         return None;
     }
     Some(PlatformRoot {
-        path: PathBuf::from(home),
+        path,
         // EFL falls back to the path when no label is supplied.
         label: None,
         kind: engine_core::RootKind::Home,
     })
+}
+
+/// The user's profile directory as offered by `USERPROFILE`.
+fn home_root() -> Option<PlatformRoot> {
+    home_root_from(std::env::var_os("USERPROFILE"))
 }
 
 impl PlatformFs for WindowsPlatform {
@@ -161,6 +171,30 @@ mod tests {
     fn platform_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync + 'static>() {}
         assert_send_sync::<WindowsPlatform>();
+    }
+
+    #[test]
+    fn home_root_from_accepts_an_absolute_profile() {
+        let root = home_root_from(Some(std::ffi::OsString::from(r"C:\Users\someone")))
+            .expect("an absolute USERPROFILE is a usable root");
+        assert_eq!(root.kind, engine_core::RootKind::Home);
+        assert_eq!(root.path, PathBuf::from(r"C:\Users\someone"));
+    }
+
+    #[test]
+    fn home_root_from_skips_a_relative_profile() {
+        // One bad variable must not empty the sidebar: `LocalFs::roots` fails the
+        // whole call for a single non-absolute root.
+        assert!(
+            home_root_from(Some(std::ffi::OsString::from(r"Users\someone"))).is_none(),
+            "a relative USERPROFILE would fail roots() and hide every drive"
+        );
+    }
+
+    #[test]
+    fn home_root_from_skips_a_missing_or_empty_profile() {
+        assert!(home_root_from(None).is_none());
+        assert!(home_root_from(Some(std::ffi::OsString::new())).is_none());
     }
 
     #[test]

@@ -112,6 +112,11 @@ mod windows_impl {
                                 entry.display_name
                             );
                         }
+                        if page.next_cursor.is_some() {
+                            println!(
+                                "… more entries in this directory: the listing is paged at 500"
+                            );
+                        }
                         ExitCode::SUCCESS
                     }
                     Err(error) => {

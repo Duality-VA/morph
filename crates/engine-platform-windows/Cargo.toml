@@ -18,5 +18,5 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win
 [dev-dependencies]
 engine-fs-local = { path = "../engine-fs-local", features = ["testing"] }
 proptest.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

@@ -4,38 +4,29 @@
 //! touching a disk:
 //!
 //! - **Verbatim stripping.** `std::fs::canonicalize` returns `\\?\C:\…`. The
-//!   platform strips that prefix when the remaining path is a valid ordinary
-//!   path within `MAX_PATH`, and keeps it otherwise. Stripping keeps an entry's
-//!   identity equal to the drive root that `roots()` reports, and keeps error
-//!   messages readable.
+//!   platform strips that prefix unconditionally, so one file has one spelling
+//!   and therefore one [`engine_core::EntryId`]. `std` re-adds the prefix at the
+//!   syscall boundary when a path is too long, so nothing is lost by keeping the
+//!   plain form inside the engine.
 //! - **Drive-root detection.** A path with no parent is a volume root, which is
 //!   what exempts `C:\` from the hidden-attribute rule.
 //!
 //! The `.` and `..` inside a verbatim path are *literal* to the OS. Nothing here
 //! folds them.
 
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-/// The classic Windows path limit, in UTF-16 units including the terminating NUL.
-const MAX_PATH: usize = 260;
-
-/// Length of a path in UTF-16 units, which is the unit `MAX_PATH` counts in.
-fn wide_len(path: &OsStr) -> usize {
-    path.encode_wide().count()
-}
-
-/// Removes a `\\?\C:\…` verbatim prefix when the plain form still fits.
+/// Removes a `\\?\C:\…` verbatim prefix.
 ///
-/// Returns the input unchanged when:
+/// The strip is unconditional. An earlier version kept the prefix when the plain
+/// form exceeded `MAX_PATH`, which gave one file two identities: `list` derived
+/// the id from `canonical(folder) + name` while `stat` canonicalised the whole
+/// path, so a short folder holding a long file produced two different ids. The
+/// prefix is a syscall detail, not part of an entry's identity.
 ///
-/// - it has no verbatim disk prefix (UNC and volume-GUID forms keep theirs,
-///   because they have no plain equivalent);
-/// - stripping would push the path outside `MAX_PATH`, where the prefix is the
-///   thing that makes the path usable.
-///
-/// The result is never relative: a verbatim disk path is rewritten as
+/// Returns the input unchanged when it has no verbatim disk prefix: UNC and
+/// volume-GUID forms have no plain equivalent, and inventing one would change
+/// meaning. The result is never relative: a verbatim disk path is rewritten as
 /// `C:\…`, not `<current dir>\…`.
 pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let mut components = path.components();
@@ -49,12 +40,7 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let tail: PathBuf = components.collect();
     let mut plain = PathBuf::from(format!("{}:\\", drive as char));
     plain.push(&tail);
-
-    if wide_len(plain.as_os_str()) <= MAX_PATH {
-        plain
-    } else {
-        path
-    }
+    plain
 }
 
 /// Whether a path is a volume root, such as `C:\`.
@@ -100,13 +86,15 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_prefix_when_the_plain_form_would_be_too_long() {
-        let long_tail = "a".repeat(MAX_PATH);
+    fn strips_a_path_longer_than_max_path() {
+        // The reason this rule exists: a long folder must not give its file a
+        // second identity. `std` re-adds the prefix at the syscall.
+        let long_tail = "a".repeat(400);
         let verbatim = PathBuf::from(format!(r"\\?\C:\{long_tail}"));
         assert_eq!(
             strip_verbatim(verbatim.clone()),
-            verbatim,
-            "a path over MAX_PATH needs the prefix"
+            PathBuf::from(format!(r"C:\{long_tail}")),
+            "the prefix is a syscall detail, not part of identity"
         );
     }
 
@@ -117,13 +105,21 @@ mod tests {
     }
 
     proptest! {
-        /// Stripping a short verbatim disk path always yields an absolute path
-        /// with the same tail, and re-prefixing it gives back the original.
+        /// Stripping a verbatim disk path always yields an absolute path with
+        /// the same tail, and re-prefixing it gives back the original — for
+        /// short tails and for tails beyond `MAX_PATH` alike.
         #[test]
-        fn stripping_round_trips(components in prop::collection::vec("[a-z]{1,8}", 0..4)) {
+        fn stripping_round_trips(
+            components in prop::collection::vec("[a-z]{1,20}", 0..16),
+            long_component in prop::option::of("[a-z]{200,300}"),
+        ) {
             let mut original = PathBuf::from(r"\\?\C:\");
             let mut plain = PathBuf::from(r"C:\");
             for component in &components {
+                original.push(component);
+                plain.push(component);
+            }
+            if let Some(component) = &long_component {
                 original.push(component);
                 plain.push(component);
             }

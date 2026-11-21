@@ -15,6 +15,7 @@ use std::fs::ReadDir;
 
 use engine_fs_local::spi::{DirCursor, PlatformEntry, PlatformError, PlatformResult};
 
+use crate::error::platform_error;
 use crate::meta::to_platform_meta;
 
 /// A live directory enumeration.
@@ -49,7 +50,7 @@ impl DirCursor for WindowsDirCursor {
             let Some(entry) = self.entries.next() else {
                 break;
             };
-            let entry = entry.map_err(|err| PlatformError::from_io(&err))?;
+            let entry = entry.map_err(|err| platform_error(&err))?;
 
             // `DirEntry::metadata` does not follow a symlink, and on Windows it
             // costs nothing extra: the data arrived with the directory batch.

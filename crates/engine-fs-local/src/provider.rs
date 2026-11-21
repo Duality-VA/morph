@@ -513,32 +513,43 @@ fn stat_blocking<P: PlatformFs + ?Sized>(
 
     let meta = platform.lstat(native).map_err(fail)?;
 
-    let (id, name): (_, &OsStr) = match native.parent() {
+    let (id, name): (_, std::ffi::OsString) = match native.parent() {
         Some(parent) => {
-            let name = native.file_name().ok_or_else(|| EngineError::Internal {
-                message: format!("stat {}: path has no file name", path.display()),
-            })?;
+            let typed = native
+                .file_name()
+                .ok_or_else(|| EngineError::Internal {
+                    message: format!("stat {}: path has no file name", path.display()),
+                })?
+                .to_owned();
             if meta.kind == engine_core::EntryKind::Symlink {
                 // A link's identity belongs to the link, not to its target, so
                 // the final component is deliberately not resolved.
                 let canonical_parent = platform.canonicalize(parent).map_err(fail)?;
-                (entry_id(provider, &canonical_parent, name)?, name)
+                (entry_id(provider, &canonical_parent, &typed)?, typed)
             } else {
                 // Resolving the whole path yields the on-disk spelling — case on
-                // NTFS — so two spellings of one file share an identity, and the
-                // id matches the one `list` derives from the enumerated name.
-                // Safe here precisely because the final component is not a link.
+                // NTFS — so two spellings of one file share an identity, the id
+                // matches the one `list` derives from the enumerated name, and
+                // the display name is what is actually on disk rather than what
+                // the caller typed. Safe here precisely because the final
+                // component is not a link.
                 let canonical = platform.canonicalize(native).map_err(fail)?;
-                (entry_id_for_path(provider, &canonical)?, name)
+                let on_disk = canonical
+                    .file_name()
+                    .map_or_else(|| typed.clone(), |name| name.to_owned());
+                (entry_id_for_path(provider, &canonical)?, on_disk)
             }
         }
         None => {
             let canonical = platform.canonicalize(native).map_err(fail)?;
-            (entry_id_for_path(provider, &canonical)?, native.as_os_str())
+            (
+                entry_id_for_path(provider, &canonical)?,
+                native.as_os_str().to_owned(),
+            )
         }
     };
 
-    Ok(entry_from_meta(path.clone(), id, name, meta))
+    Ok(entry_from_meta(path.clone(), id, &name, meta))
 }
 
 /// The synchronous body of `read`, run on a blocking thread.
