@@ -165,9 +165,11 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 ## Follow-ups
 
 - [ ] 16. Run the Windows suite in CI (Requirement 13)
-  - Choose a self-hosted runner calling `tests/vm/windows/vm.sh test`, or a
-    GitHub Actions `windows-latest` job on the judging mirror
-  - Paste the summary in the PR until the job exists
+  - `windows-tests` custom pipeline step targeting a self-hosted runner with the
+    `windows` label; fmt, scoped clippy, and `cargo test --workspace --locked`
+  - **Runner not registered yet.** Register one on a Windows machine, run the
+    custom pipeline, then promote the step into `default` so every PR is gated.
+    Check this task only once that run is green, and paste its link in the PR
 
 - [x] 17. Final-component spelling for links (Requirement 14.1)
   - Design note: [`link-on-disk-name.md`](link-on-disk-name.md); approved as

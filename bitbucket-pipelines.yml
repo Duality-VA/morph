@@ -9,6 +9,10 @@
 #     `engine-platform-windows` for x86_64-pc-windows-gnu, and lint the platform
 #     crate that only compiles there.
 #
+# Windows tests need a real Windows host, which Bitbucket Cloud does not offer.
+# They run in the `windows-tests` custom pipeline on a self-hosted runner. A
+# cross-compile must never stand in for executing the suite (E-FS-013).
+#
 # Clippy is scoped to the crates that have real code: `engine-core`,
 # `engine-fs-local` (slice E2), `engine-platform-linux` (E3) and
 # `engine-platform-windows` (E4). It is not workspace-wide on purpose: the
@@ -52,3 +56,27 @@ pipelines:
             --target x86_64-pc-windows-gnu
           - cargo clippy -p engine-platform-windows --all-targets
             --target x86_64-pc-windows-gnu -- -D warnings
+
+  custom:
+    # Run from Pipelines > Run pipeline > Custom: windows-tests.
+    #
+    # Needs a self-hosted runner on a Windows machine, registered with the
+    # `windows` label and running as a user whose environment has `cargo`,
+    # `rustfmt`, and `clippy`. The runner host executes the tests directly; no
+    # container image is used, so the `image:` above does not apply.
+    #
+    # Once the runner is online and this pipeline is green, promote the step to
+    # `default` (or `pull-requests`) so every PR is gated by it.
+    windows-tests:
+      - step:
+          name: Test on Windows (self-hosted)
+          runs-on:
+            - self.hosted
+            - windows
+          script:
+            - cargo --version
+            - cargo fmt --all --check
+            - cargo clippy -p engine-core -p engine-fs-local
+              -p engine-platform-linux -p engine-platform-windows
+              --all-targets -- -D warnings
+            - cargo test --workspace --locked
