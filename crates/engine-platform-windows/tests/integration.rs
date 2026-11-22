@@ -551,3 +551,106 @@ fn stat_and_list_agree_on_an_entry_whose_path_exceeds_max_path() {
     );
     assert_eq!(stat.display_name, name);
 }
+
+// ---------------------------------------------------------------------------
+// MOR-14 C: names Win32 rewrites before the filesystem sees them
+// ---------------------------------------------------------------------------
+
+/// The verbatim spelling of `path`, built from native components so nothing is
+/// converted lossily.
+fn verbatim(path: &Path) -> PathBuf {
+    let mut prefixed = OsString::from(r"\\?\");
+    prefixed.push(path.as_os_str());
+    PathBuf::from(prefixed)
+}
+
+#[test]
+fn names_win32_rewrites_are_listed_stat_ed_and_read() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    // Win32 strips a trailing dot or space, and parses `nul.txt` as the NUL
+    // device, before the filesystem is consulted. Only a verbatim path creates
+    // the real entry, so the fixture must be built that way.
+    let fixtures: [(&str, &[u8]); 3] = [
+        ("trail.", b"trailing dot"),
+        ("name ", b"trailing space"),
+        ("nul.txt", b"device name"),
+    ];
+    for (name, contents) in fixtures {
+        fs::write(verbatim(&dir.path().join(name)), contents).expect("create fixture");
+    }
+
+    // Prove the fixtures are only reachable through the verbatim spelling. Win32
+    // rewrites a trailing dot or space before the filesystem sees it, so a plain
+    // read must not return the contents. (`nul.txt` is excluded: whether a
+    // directory-qualified device name reaches the device is build-dependent, so
+    // the test asserts only that the provider can reach the real file.)
+    for (name, contents) in &fixtures[..2] {
+        let plain = fs::read(dir.path().join(name));
+        assert!(
+            !matches!(&plain, Ok(bytes) if bytes == *contents),
+            "plain {name:?} already returns the fixture; the test proves nothing"
+        );
+    }
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed: Vec<String> = names(&page.entries);
+
+    for (name, contents) in fixtures {
+        let entry = page
+            .entries
+            .iter()
+            .find(|entry| entry.display_name == name)
+            .unwrap_or_else(|| panic!("{name:?} missing from the listing: {listed:?}"));
+        assert_eq!(entry.kind, EntryKind::File);
+        assert_eq!(entry.size, Some(contents.len() as u64));
+
+        let stat = runtime
+            .block_on(fs.stat(&entry.path))
+            .expect("stat the rewritten name");
+        assert_eq!(stat.display_name, name, "the on-disk spelling is preserved");
+        assert_eq!(
+            stat.id, entry.id,
+            "list and stat must agree on the id of {name:?}"
+        );
+
+        let read = runtime
+            .block_on(fs.read(
+                &entry.path,
+                ReadOptions {
+                    offset: 0,
+                    max_bytes: 1024,
+                },
+            ))
+            .expect("read the rewritten name");
+        assert_eq!(read.bytes, contents);
+        assert!(read.eof);
+    }
+
+    // A directory name is rewritten the same way, and `open_dir` and
+    // `canonicalize` must both reach it.
+    let awkward_dir = dir.path().join("folder.");
+    fs::create_dir(verbatim(&awkward_dir)).expect("create folder.");
+    fs::write(verbatim(&awkward_dir.join("inside.txt")), b"inside").expect("write inside");
+
+    let inside = runtime
+        .block_on(fs.list(&vfs_path(&awkward_dir), default_listing()))
+        .expect("list folder.");
+    assert!(
+        inside
+            .entries
+            .iter()
+            .any(|entry| entry.display_name == "inside.txt"),
+        "got {:?}",
+        names(&inside.entries)
+    );
+
+    let stat = runtime
+        .block_on(fs.stat(&vfs_path(&awkward_dir)))
+        .expect("stat folder.");
+    assert_eq!(stat.kind, EntryKind::Directory);
+    assert_eq!(stat.display_name, "folder.");
+}

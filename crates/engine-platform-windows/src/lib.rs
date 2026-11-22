@@ -23,7 +23,10 @@
 //!   [`engine_core::EntryKind::Symlink`] and never followed, except that
 //!   opening a directory is navigation.
 //! - **`\\?\` verbatim paths** are the long-path escape hatch. The OS reads
-//!   their `.` and `..` literally, so they are never folded lexically.
+//!   their `.` and `..` literally, so they are never folded lexically. Plain
+//!   paths stay plain inside the engine and are rewritten at each syscall
+//!   (`path::to_verbatim`), so a name Win32 would otherwise rewrite — `trail.`,
+//!   `name `, `nul.txt` — stays reachable.
 //! - **Identity crosses case and spelling for files and directories.**
 //!   `C:\Fixture\Report.TXT` and `c:\fixture\report.txt` are one file and yield
 //!   one [`engine_core::EntryId`]. Links are not covered yet: a link's id uses

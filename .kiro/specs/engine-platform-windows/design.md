@@ -113,6 +113,29 @@ number of `LocalFs` values and is trivially `Send + Sync`.
     exhaustion. `LocalFs::fill` clamps to `MIN_BATCH`, so the case is defensive
     only.
 
+13. **Verbatim conversion at the syscall boundary.** Win32 rewrites a plain path
+    before NTFS sees it: a trailing dot or space is stripped, and a component
+    such as `nul.txt` can name a device. Names of those shapes exist on NTFS
+    because WSL, Git and Cygwin create them. `path::to_verbatim` rewrites an
+    absolute disk or UNC path to `\\?\C:\…` or `\\?\UNC\…` immediately before
+    every OS call that takes a path — `lstat`, `open_dir`, `read_at`,
+    `canonicalize`, and the `read_link` in `meta` — so all of them reach the
+    real entry. The engine keeps the plain form for identity and display; the
+    prefix never crosses the SPI.
+
+    Conversion is skipped when it would change meaning: a path that already
+    carries a namespace prefix is already what the OS needs, a relative or
+    drive-relative path cannot take a verbatim prefix, and a path still
+    containing `..` must stay plain because the verbatim namespace reads `..`
+    literally. `VfsPath` normalises `..` before the platform is called, so the
+    guard protects a direct SPI caller rather than the engine.
+
+    A directory named `folder.` and files named `trail.`, `name ` and `nul.txt`
+    are listed, stat'ed and read through `LocalFs`, and `list` and `stat` agree
+    on their ids. The property test asserts the conversion always yields an
+    absolute path, never double-prefixes, and round-trips through
+    `strip_verbatim`.
+
 ## `stat(path)` through the Provider
 
 ```text
@@ -168,8 +191,6 @@ without a seam in `std::env`.
 
 - **Link on-disk name** (Requirement 14.1): needs `FindFirstFileW` or an SPI
   addition; until then link ids use the typed name.
-- **Verbatim at every syscall** (Requirement 14.2): names ending in a dot or space
-  and reserved names list but do not stat, because Win32 rewrites plain paths.
 - **Drive error mode** (Requirement 14.3): `SetThreadErrorMode` and lazy labels for
   removable media. Unverified because the VM has no optical or card reader.
 - **Real-NTFS fixtures** (Requirement 14.4): broken junction, Unicode names with

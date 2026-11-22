@@ -27,7 +27,7 @@ use std::path::Path;
 use engine_core::EntryKind;
 use engine_fs_local::spi::PlatformMeta;
 
-use crate::path::is_volume_root;
+use crate::path::{is_volume_root, to_verbatim};
 
 /// `FILE_ATTRIBUTE_READONLY`
 const ATTRIBUTE_READONLY: u32 = 0x0000_0001;
@@ -75,9 +75,11 @@ pub(crate) fn to_platform_meta(path: &Path, meta: &std::fs::Metadata) -> Platfor
         hidden: !is_volume_root(path) && is_hidden(attributes),
         // Only a reparse point has a target, and reading it never follows the
         // target. A read failure leaves the hint empty rather than failing the
-        // whole stat: the entry is still usable.
+        // whole stat: the entry is still usable. The verbatim form matters here
+        // too: a link named `link.` is only reachable through it.
         link_target: if kind == EntryKind::Symlink {
-            std::fs::read_link(path).ok()
+            let native = to_verbatim(path);
+            std::fs::read_link(native.as_ref()).ok()
         } else {
             None
         },

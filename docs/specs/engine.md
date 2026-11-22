@@ -403,6 +403,11 @@ call twice.
 
 - Discover drive letters and the user home directory.
 - Support long paths and the `\\?\` prefix where required.
+- Keep plain paths inside the engine and rewrite an absolute disk or UNC path to
+  its `\\?\` form immediately before each OS call, so names Win32 rewrites (a
+  trailing dot or space, device names such as `nul.txt`) remain reachable. A path
+  still containing `..` is not converted, because the verbatim namespace reads it
+  literally.
 - Hidden is `FILE_ATTRIBUTE_HIDDEN` alone. `FILE_ATTRIBUTE_SYSTEM` is metadata,
   not hiddenness, so `C:\Windows\Fonts` stays visible, as it is in Explorer.
 - `FILE_ATTRIBUTE_READONLY` is a file rule. On a folder it records a

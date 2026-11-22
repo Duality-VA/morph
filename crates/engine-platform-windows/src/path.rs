@@ -10,10 +10,17 @@
 //!   plain form inside the engine.
 //! - **Drive-root detection.** A path with no parent is a volume root, which is
 //!   what exempts `C:\` from the hidden-attribute rule.
+//! - **Verbatim conversion.** Plain paths are rewritten to their `\\?\` form
+//!   immediately before an OS call, so names Win32 would otherwise rewrite —
+//!   `trail.`, `name ` (trailing space), `nul.txt` — stay reachable. The engine
+//!   keeps the plain form for identity and display.
 //!
 //! The `.` and `..` inside a verbatim path are *literal* to the OS. Nothing here
-//! folds them.
+//! folds them, and [`to_verbatim`] refuses to convert a path that still
+//! contains `..`, because the conversion would change what it means.
 
+use std::borrow::Cow;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Removes a `\\?\C:\…` verbatim prefix.
@@ -41,6 +48,68 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let mut plain = PathBuf::from(format!("{}:\\", drive as char));
     plain.push(&tail);
     plain
+}
+
+/// Rewrites an absolute disk or UNC path into its verbatim (`\\?\`) form.
+///
+/// Win32 interprets a *plain* path before the filesystem ever sees it: trailing
+/// dots and spaces are stripped, and a final component such as `NUL` or
+/// `nul.txt` names a device rather than a file. Names with those shapes exist on
+/// NTFS — WSL, Git, and Cygwin create them — so the only way to reach them is
+/// the verbatim namespace, which disables both rules. The engine keeps plain
+/// paths for identity and display; this conversion happens at the syscall edge.
+///
+/// - `C:\dir\trail.` → `\\?\C:\dir\trail.`
+/// - `\\server\share\dir` → `\\?\UNC\server\share\dir`
+/// - An already-verbatim, device-namespace (`\\.\`), or volume-GUID path is
+///   returned unchanged: it is already what the OS needs, and inventing a
+///   rewrite would change its meaning.
+/// - A relative or drive-relative path (`C:foo`) is returned unchanged: a
+///   verbatim prefix requires an absolute path.
+/// - A path that still contains `..` is returned unchanged. That component is
+///   literal in the verbatim namespace, so converting would point at a
+///   different entry. `VfsPath` normalises it before the platform is called;
+///   the guard protects a direct caller. (`Path` folds `.` away when it parses
+///   components, so no `CurDir` reaches the loop.)
+///
+/// The conversion is component-based, so forward slashes are rewritten to
+/// backslashes and a trailing separator is dropped. Neither changes which entry
+/// the path names.
+pub(crate) fn to_verbatim(path: &Path) -> Cow<'_, Path> {
+    if !path.is_absolute() {
+        return Cow::Borrowed(path);
+    }
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Cow::Borrowed(path);
+    };
+
+    let mut verbatim = match prefix.kind() {
+        Prefix::Disk(drive) => PathBuf::from(format!(r"\\?\{}:\", drive as char)),
+        Prefix::UNC(server, share) => {
+            let mut head = OsString::from(r"\\?\UNC\");
+            head.push(server);
+            head.push("\\");
+            head.push(share);
+            head.push("\\");
+            PathBuf::from(head)
+        }
+        _ => return Cow::Borrowed(path),
+    };
+
+    for component in components {
+        match component {
+            // The verbatim head already ends in a separator.
+            Component::RootDir => {}
+            Component::Normal(part) => verbatim.push(part),
+            Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
+                return Cow::Borrowed(path);
+            }
+        }
+    }
+
+    Cow::Owned(verbatim)
 }
 
 /// Whether a path is a volume root, such as `C:\`.
@@ -102,6 +171,119 @@ mod tests {
     fn volume_roots_have_no_parent() {
         assert!(is_volume_root(Path::new(r"C:\")));
         assert!(!is_volume_root(Path::new(r"C:\Users")));
+    }
+
+    #[test]
+    fn converts_a_disk_path_to_verbatim() {
+        assert_eq!(
+            to_verbatim(Path::new(r"C:\Users\varad\trail.")).as_ref(),
+            Path::new(r"\\?\C:\Users\varad\trail.")
+        );
+    }
+
+    #[test]
+    fn converts_a_drive_root_to_verbatim() {
+        assert_eq!(
+            to_verbatim(Path::new(r"D:\")).as_ref(),
+            Path::new(r"\\?\D:\")
+        );
+    }
+
+    #[test]
+    fn converts_a_unc_path_to_verbatim_unc() {
+        assert_eq!(
+            to_verbatim(Path::new(r"\\server\share\dir\nul.txt")).as_ref(),
+            Path::new(r"\\?\UNC\server\share\dir\nul.txt")
+        );
+    }
+
+    #[test]
+    fn leaves_an_already_verbatim_path_alone() {
+        for path in [
+            r"\\?\C:\Users\varad",
+            r"\\?\UNC\server\share\dir",
+            r"\\.\C:\Users\varad",
+        ] {
+            let original = Path::new(path);
+            let converted = to_verbatim(original);
+            assert!(
+                matches!(converted, Cow::Borrowed(_)),
+                "{path} was rewritten to {:?}",
+                converted.as_ref()
+            );
+            assert_eq!(converted.as_ref(), original);
+        }
+    }
+
+    #[test]
+    fn leaves_relative_and_drive_relative_paths_alone() {
+        // A verbatim prefix requires an absolute path; `C:foo` is resolved
+        // against process state, so it must keep plain-path semantics.
+        for path in ["Users\\varad", r"C:foo", r"..\up"] {
+            let original = Path::new(path);
+            assert_eq!(to_verbatim(original).as_ref(), original);
+        }
+    }
+
+    #[test]
+    fn refuses_to_make_dotdot_literal() {
+        // `Path` folds `.` away when it parses components, but `..` survives,
+        // and inside `\\?\` it names a literal directory instead of the parent.
+        let original = Path::new(r"C:\a\..\b");
+        assert!(
+            matches!(to_verbatim(original), Cow::Borrowed(_)),
+            "converting would change which entry the path names"
+        );
+    }
+
+    #[test]
+    fn conversion_and_strip_round_trip() {
+        for path in [
+            r"C:\Users\varad",
+            r"C:\Users\varad\trail.",
+            r"C:\dir\name ",
+            r"C:\dir\nul.txt",
+            r"C:\",
+        ] {
+            let plain = PathBuf::from(path);
+            let verbatim = to_verbatim(&plain).into_owned();
+            assert_eq!(
+                strip_verbatim(verbatim.clone()),
+                plain,
+                "{path} round trip through {verbatim:?}"
+            );
+        }
+    }
+
+    proptest! {
+        /// Converting an absolute disk path produces an absolute verbatim path
+        /// with the same components, never produces a relative path, and never
+        /// double-prefixes.
+        #[test]
+        fn verbatim_conversion_round_trips(
+            components in prop::collection::vec(
+                prop::sample::select(vec![
+                    "a", "name ", "trail.", "nul.txt", "naïve", "d1", "d2",
+                ]),
+                0..12,
+            ),
+        ) {
+            let mut plain = PathBuf::from(r"C:\");
+            for component in &components {
+                plain.push(component);
+            }
+
+            let verbatim = to_verbatim(&plain).into_owned();
+
+            prop_assert!(verbatim.is_absolute(), "conversion produced a relative path");
+            prop_assert_eq!(strip_verbatim(verbatim.clone()), plain.clone());
+
+            // Re-converting the verbatim form must be a no-op: a second prefix
+            // would name a different path.
+            let again = to_verbatim(&verbatim);
+            prop_assert!(matches!(again, Cow::Borrowed(_)), "double-prefixed: {:?}", again.as_ref());
+            prop_assert_eq!(again.as_ref(), verbatim.as_path());
+        }
     }
 
     proptest! {

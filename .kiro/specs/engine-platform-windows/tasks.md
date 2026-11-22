@@ -174,10 +174,15 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
     `PlatformMeta`
   - Then remove the link exception from Requirement 8.6
 
-- [ ] 18. Verbatim paths at the syscall boundary (Requirement 14.2)
-  - Convert absolute disk paths to `\\?\` just before each OS call; keep plain
-    paths inside the engine
-  - Fixtures: `trail.`, `name ` (trailing space), `nul.txt`
+- [x] 18. Verbatim paths at the syscall boundary (Requirement 14.2)
+  - `path::to_verbatim` rewrites absolute disk and UNC paths for every OS call
+    in `WindowsPlatform`; the engine keeps plain paths for identity and display
+  - Conversion is skipped for an existing namespace prefix, a relative or
+    drive-relative path, and a path still containing `..`
+  - Unit and property tests: always absolute, never double-prefixed, round trip
+    through `strip_verbatim`
+  - Integration: `trail.`, `name `, `nul.txt` and a `folder.` directory are
+    listed, stat'ed, read, and `list`/`stat` agree on their ids
 
 - [ ] 19. Drive enumeration hardening (Requirement 14.3)
   - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` around volume labels
