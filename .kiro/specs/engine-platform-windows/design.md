@@ -28,10 +28,10 @@ library elsewhere, so the Linux workspace build is unaffected.
 | --- | --- |
 | `platform` | `WindowsPlatform`; `lstat`, `read_at`, `canonicalize`, `roots`, `open_dir`; home-root rule |
 | `cursor` | `WindowsDirCursor` over `std::fs::ReadDir` |
-| `meta` | Attribute bits → `PlatformMeta`; hidden, read-only, kind, link target |
-| `path` | `strip_verbatim` and `is_volume_root`, both pure |
+| `meta` | Attribute bits → `PlatformMeta`; hidden, read-only, kind, link target, stored name |
+| `path` | `strip_verbatim`, `to_verbatim`, and `is_volume_root`, all pure |
 | `error` | `platform_error`; errors 32 and 33 → `IoKind::Busy` |
-| `volumes` | The only `unsafe`: `GetLogicalDrives`, `GetDriveTypeW`, `GetVolumeInformationW` |
+| `volumes` | The only `unsafe`: drive enumeration, and `FindFirstFileW` for a stored final component |
 
 `WindowsPlatform` is a unit struct. It holds no state, so one value can serve any
 number of `LocalFs` values and is trivially `Send + Sync`.
@@ -74,9 +74,11 @@ number of `LocalFs` values and is trivially `Send + Sync`.
    hashes the result, then reports the on-disk name as `display_name`. `list`
    hashes `canonical(folder) + enumerated name`. Both hash the same string, so
    `stat(entry.path).id == entry.id`, including over `MAX_PATH`. A link is
-   different: the final component is not resolved, so its id is
-   `canonical(parent) + typed name`, and case-folding a link's own name is not
-   covered yet (Requirement 8.6).
+   different: the final component is not resolved, because resolving it would
+   hand the link its target's identity, so its id is
+   `canonical(parent) + on-disk name`. `lstat` supplies the stored spelling
+   through `PlatformMeta::on_disk_name` (decision 14); a platform that makes no
+   claim falls back to the caller's spelling.
 
 7. **Junction traversal is policy, not a guarantee.** A standard user on Windows 11
    24H2+ can create a junction and the OS may then refuse traversal with
@@ -136,14 +138,37 @@ number of `LocalFs` values and is trivially `Send + Sync`.
     absolute path, never double-prefixes, and round-trips through
     `strip_verbatim`.
 
+14. **A link's stored name comes from the find API.** Windows name lookup is
+    case-insensitive, so `MyLink` and `mylink` open one entry, but the engine
+    hashes the path it is given. Resolving a link would return its target, so
+    the final component is never resolved; the stored spelling therefore has to
+    come from somewhere else.
+
+    `lstat` keeps `symlink_metadata` for kind, size and timestamps, because
+    `file_type().is_symlink()` separates a name-surrogate reparse point from a
+    non-name reparse point such as a cloud placeholder, and the find API cannot.
+    For a link only, one additional `FindFirstFileW` on the exact path returns
+    `cFileName`, the stored final component, and that becomes
+    `PlatformMeta::on_disk_name`. The path is converted to verbatim form first
+    (decision 13), so awkward names are expressed correctly. A component
+    containing `*` or `?` gets no claim, because the find API would read it as a
+    pattern; Windows itself will not create such a link, though the POSIX
+    namespace can.
+
+    `list` needs no lookup: the enumerated name is already the stored spelling,
+    so the cursor fills the field from the batch. `LocalFs` uses the field for a
+    link's id and `display_name`, and falls back to the caller's spelling when
+    it is `None`. Linux reports `None`, because the SPI cannot prove the typed
+    name is the stored one; files and directories keep using `canonicalize`.
+
 ## `stat(path)` through the Provider
 
 ```text
 check_scope
 meta = blocking("stat", path, |p| p.lstat(native))
 if meta.kind == Symlink:
-    canonical = p.canonicalize(parent) / typed_name   // a link keeps its own name
-    name      = typed_name
+    name      = meta.on_disk_name or typed_name        // stored spelling when known
+    canonical = p.canonicalize(parent) / name          // a link keeps its own name
 else:
     canonical = p.canonicalize(native)                 // on-disk spelling, case included
     name      = canonical.file_name() or typed_name
@@ -189,8 +214,6 @@ without a seam in `std::env`.
 
 ## Follow-ups recorded, not implemented
 
-- **Link on-disk name** (Requirement 14.1): needs `FindFirstFileW` or an SPI
-  addition; until then link ids use the typed name.
 - **Drive error mode** (Requirement 14.3): `SetThreadErrorMode` and lazy labels for
   removable media. Unverified because the VM has no optical or card reader.
 - **Real-NTFS fixtures** (Requirement 14.4): broken junction, Unicode names with

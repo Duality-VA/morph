@@ -101,6 +101,10 @@ not draw a lock on a normal folder or hide an infrastructure folder.
    report `link_target` as `None` and the call SHALL still succeed.
 10. WHEN an entry is not a reparse point, THE Windows_Platform SHALL report
     `link_target` as `None`.
+11. WHEN `lstat` is called on a reparse point, THE Windows_Platform SHALL report
+    the stored final component in `on_disk_name`, read without following the
+    link. It SHALL report `None` when the lookup fails or the component contains
+    `*` or `?`, and SHALL never report the link's target.
 
 ### Requirement 3: lstat and canonicalize
 
@@ -250,18 +254,19 @@ spelled, so that selection and navigation do not split one entry in two.
 1. WHEN `stat` is called on a file or a directory, THE Provider SHALL derive the
    id from the canonical full path, so case and `\\?\` spellings share one
    `EntryId`.
-2. WHEN `stat` is called on a file or a directory, THE Provider SHALL report the
-   on-disk name in `display_name`, not the caller's spelling.
+2. WHEN `stat` is called on a file, a directory, or a link, THE Provider SHALL
+   report the on-disk name in `display_name`, not the caller's spelling.
 3. WHEN `stat` is called on a link, THE Provider SHALL derive the id from the
-   canonical parent plus the link's own typed name, never from its target.
+   canonical parent plus the link's on-disk final component when the platform
+   reports one, and from the typed name otherwise, never from its target.
 4. WHEN `list` returns an entry, THE Provider SHALL derive the id from
    `canonical(folder)` plus the enumerated name, so `stat(entry.path).id` equals
    `entry.id`.
 5. THE agreement in criterion 4 SHALL hold for a path whose full length exceeds
    `MAX_PATH`.
-6. THE case guarantee SHALL be documented as covering files and directories only,
-   because a link's on-disk name cannot be read without following it through the
-   current SPI.
+6. THE case guarantee SHALL cover links when the platform reports
+   `on_disk_name`, and SHALL fall back to the caller's spelling on a platform
+   that makes no claim (Linux).
 
 ### Requirement 9: Behaviour through LocalFs on a real disk
 
@@ -382,8 +387,9 @@ that the next story starts from a decision rather than rediscovering them.
 
 #### Acceptance Criteria
 
-1. THE project SHALL track final-component spelling for links as a follow-up,
-   because it needs an SPI or `FindFirstFileW` decision.
+1. THE project SHALL track final-component spelling for links as a follow-up
+   (closed by MOR-14: `lstat` reports `PlatformMeta::on_disk_name`, read with
+   `FindFirstFileW`).
 2. THE project SHALL track verbatim conversion at every syscall, so names ending
    in a dot or space and reserved device names can be stat'ed.
 3. THE project SHALL track `SetThreadErrorMode` around volume-label queries and

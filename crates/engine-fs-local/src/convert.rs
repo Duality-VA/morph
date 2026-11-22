@@ -168,6 +168,7 @@ mod tests {
             readonly: false,
             hidden: false,
             link_target: None,
+            on_disk_name: None,
         }
     }
 

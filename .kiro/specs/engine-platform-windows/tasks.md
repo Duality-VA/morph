@@ -169,10 +169,17 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
     GitHub Actions `windows-latest` job on the judging mirror
   - Paste the summary in the PR until the job exists
 
-- [ ] 17. Final-component spelling for links (Requirement 14.1)
-  - Design note first: `FindFirstFileW` or an optional `on_disk_name` in
-    `PlatformMeta`
-  - Then remove the link exception from Requirement 8.6
+- [x] 17. Final-component spelling for links (Requirement 14.1)
+  - Design note: [`link-on-disk-name.md`](link-on-disk-name.md); approved as
+    option 1, an optional `PlatformMeta::on_disk_name`
+  - `lstat` fills it for a link with `FindFirstFileW`; the cursor uses the
+    enumerated name; Linux reports `None`
+  - EFL `stat` uses it for a link's id and `display_name`
+  - Requirement 8.6 and the "links are not covered" notes are gone
+  - Integration covers a trailing-dot junction name, and a case-sensitive
+    directory holding `MyLink` and `mylink` as two distinct entries
+  - Contract suite: 19/19, 0 skipped when run elevated (the three symlink
+    cases); 16/19 with three explained skips as a standard user
 
 - [x] 18. Verbatim paths at the syscall boundary (Requirement 14.2)
   - `path::to_verbatim` rewrites absolute disk and UNC paths for every OS call

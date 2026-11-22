@@ -29,9 +29,9 @@
 //!   `name `, `nul.txt` — stays reachable.
 //! - **Identity crosses case and spelling for files and directories.**
 //!   `C:\Fixture\Report.TXT` and `c:\fixture\report.txt` are one file and yield
-//!   one [`engine_core::EntryId`]. Links are not covered yet: a link's id uses
-//!   the name as typed, because reading the on-disk name of a link without
-//!   following it needs an SPI addition (tracked separately).
+//!   one [`engine_core::EntryId`]. A link's own final component is read with
+//!   `FindFirstFileW`, which returns the stored spelling without following the
+//!   link, so one link has one id as well.
 //! - **Sharing violations are `Busy`.** OS errors 32 and 33 mean another
 //!   process holds the file, which the UI shows as "in use".
 //!

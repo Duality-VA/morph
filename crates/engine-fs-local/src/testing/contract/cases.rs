@@ -592,7 +592,13 @@ pub(super) async fn symlink_identity_uses_link_parent<F: FixtureFactory>(
     )?;
 
     let stat = stat_ok(h.fs(), &link.path).await?;
-    ensure_eq(stat.id, link.id.clone(), "stat id of the symlink")
+    ensure_eq(stat.id, link.id.clone(), "stat id of the symlink")?;
+    // The link's own spelling, not the target's and not a resolved path.
+    ensure_eq(
+        stat.display_name.clone(),
+        link.display_name.clone(),
+        "stat display name of the symlink",
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -100,7 +100,14 @@ impl PlatformFs for WindowsPlatform {
         let native = to_verbatim(path);
         let meta =
             std::fs::symlink_metadata(native.as_ref()).map_err(|err| platform_error(&err))?;
-        Ok(to_platform_meta(path, &meta))
+        // A link is the one entry whose stored spelling the engine cannot get
+        // from `canonicalize`, so ask the find API for it directly.
+        let on_disk_name = if meta.file_type().is_symlink() {
+            crate::volumes::on_disk_name(path)
+        } else {
+            None
+        };
+        Ok(to_platform_meta(path, &meta, on_disk_name))
     }
 
     fn read_at(&self, path: &Path, offset: u64, max_bytes: u64) -> PlatformResult<PlatformRead> {

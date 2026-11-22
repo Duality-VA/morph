@@ -124,6 +124,11 @@ Rules:
 - Operations use `EntryId` or `VfsPath`, never a display string.
 - The identity key is derived from a symlink-resolved path in v0.1; native file
   IDs, which would also survive renames and hard links, are a future improvement.
+- A link's final component is the one exception: resolving it would give the link
+  its target's identity. The platform reports the link's own stored component
+  when it can read it without following the link; a platform that cannot makes no
+  claim, and the caller's spelling is used. Files and directories stay fully
+  resolved.
 - Non-UTF-8 names on Linux must not be corrupted. The engine keeps the native path internally and exposes a lossy display name. `VfsPath::file_name` returns the native `OsStr`; `display_name` is the lossy form.
 
 ### 4.2 Root

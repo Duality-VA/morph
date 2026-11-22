@@ -523,9 +523,13 @@ fn stat_blocking<P: PlatformFs + ?Sized>(
                 .to_owned();
             if meta.kind == engine_core::EntryKind::Symlink {
                 // A link's identity belongs to the link, not to its target, so
-                // the final component is deliberately not resolved.
+                // the final component is deliberately not resolved. The stored
+                // spelling comes from `lstat` when the platform can read it
+                // without following the link; otherwise the caller's spelling
+                // is all there is.
                 let canonical_parent = platform.canonicalize(parent).map_err(fail)?;
-                (entry_id(provider, &canonical_parent, &typed)?, typed)
+                let name = meta.on_disk_name.clone().unwrap_or(typed);
+                (entry_id(provider, &canonical_parent, &name)?, name)
             } else {
                 // Resolving the whole path yields the on-disk spelling — case on
                 // NTFS — so two spellings of one file share an identity, the id
@@ -1062,6 +1066,7 @@ mod tests {
             readonly: false,
             hidden: false,
             link_target: None,
+            on_disk_name: None,
         }
     }
 
@@ -1191,6 +1196,50 @@ mod tests {
         assert_ne!(
             entry.id,
             entry_id(&local(), &dir, OsStr::new("target.txt")).unwrap()
+        );
+    }
+
+    /// MOR-14 B: when the platform reports the link's stored final component,
+    /// `stat` uses it for both identity and display, so a link reached through
+    /// another spelling still matches the id `list` derived.
+    #[tokio::test]
+    async fn stat_of_a_link_prefers_the_stored_name() {
+        let dir = root_dir().join("d");
+        let typed = dir.join("mylink");
+        let mut platform = MapPlatform::default();
+        platform
+            .metas
+            .insert(dir.clone(), meta(EntryKind::Directory));
+        platform.metas.insert(
+            typed.clone(),
+            PlatformMeta {
+                link_target: Some(PathBuf::from("target.txt")),
+                on_disk_name: Some(std::ffi::OsString::from("MyLink")),
+                ..meta(EntryKind::Symlink)
+            },
+        );
+        let (fs, platform) = fs_over(platform);
+
+        let entry = fs.stat(&vfs_path(&typed)).await.unwrap();
+
+        assert_eq!(entry.display_name, "MyLink");
+        assert_eq!(
+            entry.id,
+            entry_id(&local(), &dir, OsStr::new("MyLink")).unwrap(),
+            "identity must use the stored spelling"
+        );
+        assert_ne!(
+            entry.id,
+            entry_id(&local(), &dir, OsStr::new("mylink")).unwrap(),
+            "the typed spelling must not decide identity when the stored one is known"
+        );
+        // The link's own path is never canonicalised, only its parent.
+        assert!(
+            !platform
+                .calls()
+                .iter()
+                .any(|(op, path)| *op == "canonicalize" && *path == typed),
+            "canonicalizing the link would follow it"
         );
     }
 
@@ -1633,6 +1682,7 @@ mod list_tests {
             readonly: false,
             hidden,
             link_target: None,
+            on_disk_name: None,
         }
     }
 

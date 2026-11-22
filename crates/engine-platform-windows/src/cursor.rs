@@ -54,15 +54,15 @@ impl DirCursor for WindowsDirCursor {
 
             // `DirEntry::metadata` does not follow a symlink, and on Windows it
             // costs nothing extra: the data arrived with the directory batch.
-            let meta = entry
-                .metadata()
-                .ok()
-                .map(|meta| to_platform_meta(&entry.path(), &meta));
-
-            batch.push(PlatformEntry {
-                name: entry.file_name(),
-                meta,
+            // The enumerated name is already the stored spelling, so a link
+            // needs no extra lookup here.
+            let name = entry.file_name();
+            let meta = entry.metadata().ok().map(|meta| {
+                let on_disk_name = meta.file_type().is_symlink().then(|| name.clone());
+                to_platform_meta(&entry.path(), &meta, on_disk_name)
             });
+
+            batch.push(PlatformEntry { name, meta });
         }
         Ok(batch)
     }

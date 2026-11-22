@@ -151,6 +151,14 @@ pub struct PlatformMeta {
     pub hidden: bool,
     /// The target read from a symlink, never followed.
     pub link_target: Option<PathBuf>,
+    /// The final component as stored on disk, when the platform can read it
+    /// without following the entry.
+    ///
+    /// This exists for links. Resolving a link's path reports its *target*, so
+    /// the engine derives a link's identity from the canonical parent plus this
+    /// name instead. `None` means the platform makes no claim and the engine
+    /// falls back to the caller's spelling. Never the link target.
+    pub on_disk_name: Option<OsString>,
 }
 
 /// One enumerated directory entry.
@@ -228,6 +236,11 @@ pub trait PlatformFs: Send + Sync + 'static {
     /// components may be resolved. [`PlatformMeta::hidden`] follows the
     /// platform's rule. A missing path returns [`PlatformError::NotFound`].
     /// The method must not panic.
+    ///
+    /// When the platform can read a link's own final component without
+    /// following it, it reports that spelling in
+    /// [`on_disk_name`](PlatformMeta::on_disk_name). `None` is always a valid
+    /// answer and means "no claim"; the engine then uses the caller's spelling.
     fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta>;
 
     /// Up to `max_bytes` bytes starting at `offset`. Follows symlinks.

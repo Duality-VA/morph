@@ -20,7 +20,11 @@
 //!   in the final component is [`EntryKind::Symlink`] whether it is a symlink
 //!   or a junction, because both redirect a path.
 //! - **`link_target`** is read only for a reparse point, and never followed.
+//! - **A link's stored name** is reported in `on_disk_name`: the caller passes
+//!   the enumerated name during a listing, and `lstat` asks the find API. It is
+//!   never read from the link's target.
 
+use std::ffi::OsString;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
@@ -48,7 +52,15 @@ fn is_hidden(attributes: u32) -> bool {
 /// `path` is needed for one decision only: whether the entry is a volume root.
 /// A directory reports no size; the length of a directory record is filesystem
 /// bookkeeping, not something a user reads.
-pub(crate) fn to_platform_meta(path: &Path, meta: &std::fs::Metadata) -> PlatformMeta {
+///
+/// `on_disk_name` is the candidate final component supplied by the caller: the
+/// enumerated name during a listing, or the stored name from
+/// [`crate::volumes::on_disk_name`] for an `lstat`. It is kept only for a link.
+pub(crate) fn to_platform_meta(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    on_disk_name: Option<OsString>,
+) -> PlatformMeta {
     let file_type = meta.file_type();
 
     let kind = if file_type.is_symlink() {
@@ -80,6 +92,11 @@ pub(crate) fn to_platform_meta(path: &Path, meta: &std::fs::Metadata) -> Platfor
         link_target: if kind == EntryKind::Symlink {
             let native = to_verbatim(path);
             std::fs::read_link(native.as_ref()).ok()
+        } else {
+            None
+        },
+        on_disk_name: if kind == EntryKind::Symlink {
+            on_disk_name
         } else {
             None
         },
@@ -119,7 +136,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = file_with_attributes(dir.path(), "hidden.txt", ATTRIBUTE_HIDDEN);
         let meta = fs::symlink_metadata(&path).expect("metadata");
-        assert!(to_platform_meta(&path, &meta).hidden);
+        assert!(to_platform_meta(&path, &meta, None).hidden);
     }
 
     #[test]
@@ -128,7 +145,7 @@ mod tests {
         let path = file_with_attributes(dir.path(), "system.txt", ATTRIBUTE_SYSTEM);
         let meta = fs::symlink_metadata(&path).expect("metadata");
         assert!(
-            !to_platform_meta(&path, &meta).hidden,
+            !to_platform_meta(&path, &meta, None).hidden,
             "SYSTEM alone must not hide an entry: Explorer shows C:\\Windows\\Fonts"
         );
     }
@@ -139,7 +156,7 @@ mod tests {
         let path = plain_file(dir.path(), ".dotfile");
         let meta = fs::symlink_metadata(&path).expect("metadata");
         assert!(
-            !to_platform_meta(&path, &meta).hidden,
+            !to_platform_meta(&path, &meta, None).hidden,
             "a leading dot means nothing on Windows"
         );
     }
@@ -151,7 +168,7 @@ mod tests {
             Ok(meta) => meta,
             Err(err) => panic!("C:\\ must exist on a Windows host: {err}"),
         };
-        let converted = to_platform_meta(path, &meta);
+        let converted = to_platform_meta(path, &meta, None);
         assert_eq!(converted.kind, EntryKind::Directory);
         assert!(
             !converted.hidden,
@@ -164,7 +181,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = file_with_attributes(dir.path(), "ro.txt", ATTRIBUTE_READONLY);
         let meta = fs::symlink_metadata(&path).expect("metadata");
-        assert!(to_platform_meta(&path, &meta).readonly);
+        assert!(to_platform_meta(&path, &meta, None).readonly);
     }
 
     #[test]
@@ -179,7 +196,7 @@ mod tests {
         fs::set_permissions(&path, permissions).expect("set readonly");
 
         let meta = fs::symlink_metadata(&path).expect("metadata");
-        let converted = to_platform_meta(&path, &meta);
+        let converted = to_platform_meta(&path, &meta, None);
         assert_eq!(converted.kind, EntryKind::Directory);
         assert!(
             !converted.readonly,
@@ -191,7 +208,7 @@ mod tests {
     fn directory_reports_no_size() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = fs::symlink_metadata(dir.path()).expect("metadata");
-        assert_eq!(to_platform_meta(dir.path(), &path).size, None);
+        assert_eq!(to_platform_meta(dir.path(), &path, None).size, None);
     }
 
     #[test]
@@ -200,7 +217,7 @@ mod tests {
         let path = dir.path().join("sized.bin");
         fs::write(&path, b"12345").expect("write");
         let meta = fs::symlink_metadata(&path).expect("metadata");
-        assert_eq!(to_platform_meta(&path, &meta).size, Some(5));
+        assert_eq!(to_platform_meta(&path, &meta, None).size, Some(5));
     }
 
     #[test]
@@ -218,11 +235,16 @@ mod tests {
         assert!(status.success(), "mklink /J does not need elevation");
 
         let meta = fs::symlink_metadata(&link).expect("metadata");
-        let converted = to_platform_meta(&link, &meta);
+        let converted = to_platform_meta(&link, &meta, crate::volumes::on_disk_name(&link));
         assert_eq!(converted.kind, EntryKind::Symlink);
         assert!(
             converted.link_target.is_some(),
             "a junction must report its target without being followed"
+        );
+        assert_eq!(
+            converted.on_disk_name.as_deref(),
+            Some(std::ffi::OsStr::new("link")),
+            "the stored final component is what identity needs"
         );
     }
 }

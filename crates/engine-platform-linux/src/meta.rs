@@ -52,6 +52,10 @@ pub(crate) fn meta_from(md: &Metadata, name: Option<&OsStr>, link_path: &Path) -
         } else {
             None
         },
+        // Linux cannot read a link's own stored name without following it, and
+        // the typed name is the stored name only on a case-sensitive
+        // filesystem. Making no claim keeps the engine's fallback honest.
+        on_disk_name: None,
     }
 }
 

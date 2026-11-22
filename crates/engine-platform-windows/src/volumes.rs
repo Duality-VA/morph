@@ -1,12 +1,15 @@
-//! Win32 volume enumeration, and the only module allowed to contain `unsafe`.
+//! Win32 calls that `std` cannot make, and the only module allowed to contain
+//! `unsafe`.
 //!
-//! `std` covers everything this crate needs except drive discovery: it has
-//! attribute bits, `seek_read`, automatic `\\?\` prefixing for long paths, and
-//! it reports junctions as symlinks. Three calls have no `std` equivalent:
+//! `std` covers everything else this crate needs: it has attribute bits,
+//! `seek_read`, automatic `\\?\` prefixing for long paths, and it reports
+//! junctions as symlinks. These calls have no `std` equivalent:
 //!
 //! - `GetLogicalDrives` — which drive letters exist
 //! - `GetDriveTypeW` — fixed, removable, CD-ROM, remote, unknown
 //! - `GetVolumeInformationW` — the volume label
+//! - `FindFirstFileW` — a final component's stored spelling, without following
+//!   the entry (the engine needs it for a link's identity)
 //!
 //! Everything here is wrapped in safe functions so no `unsafe` leaks outward,
 //! and every block carries a `// SAFETY:` comment explaining the invariant that
@@ -14,14 +17,16 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use engine_core::RootKind;
 use engine_fs_local::spi::PlatformRoot;
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    FindClose, FindFirstFileW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    WIN32_FIND_DATAW,
 };
 // The drive-type constants live in WindowsProgramming while the enumeration
 // functions live in Storage::FileSystem; windows-sys splits them by header.
@@ -112,6 +117,59 @@ fn volume_label(letter: u8) -> Option<String> {
     } else {
         Some(label)
     }
+}
+
+/// Whether a name contains a character the find API would read as a wildcard.
+///
+/// NTFS can store `*` and `?` through the POSIX namespace, but Windows itself
+/// will not create a link with one. Such a name is left without a claim rather
+/// than risk matching a different entry.
+fn is_find_pattern(name: &OsStr) -> bool {
+    name.encode_wide()
+        .any(|unit| unit == u16::from(b'*') || unit == u16::from(b'?'))
+}
+
+/// The final component as stored on disk, read without following the entry.
+///
+/// `FindFirstFileW` on an exact path returns `cFileName`: the spelling NTFS
+/// stored, case included. It reports the entry itself, so for a link this is
+/// the link's own name, never its target's. The path is converted to verbatim
+/// form first, so names Win32 would otherwise rewrite are expressed exactly.
+///
+/// Returns `None` when the call fails or when the final component contains a
+/// wildcard character. The caller then makes no claim, and the engine falls
+/// back to the spelling it was given.
+pub(crate) fn on_disk_name(path: &Path) -> Option<OsString> {
+    let native = crate::path::to_verbatim(path);
+    if is_find_pattern(native.file_name()?) {
+        return None;
+    }
+
+    let mut pattern: Vec<u16> = native.as_os_str().encode_wide().collect();
+    pattern.push(0);
+    // SAFETY: every field of `WIN32_FIND_DATAW` is an integer or an array of
+    // integers, so an all-zero value is valid.
+    let mut data = unsafe { std::mem::zeroed::<WIN32_FIND_DATAW>() };
+
+    // SAFETY: `pattern` is NUL-terminated and outlives the call; `data` is a
+    // valid, writable `WIN32_FIND_DATAW`.
+    let found = unsafe { FindFirstFileW(pattern.as_ptr(), &mut data) };
+    if found == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: `found` is a live search handle returned by `FindFirstFileW` and
+    // this function owns it, so it must be closed exactly once.
+    let _ = unsafe { FindClose(found) };
+
+    let len = data
+        .cFileName
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(data.cFileName.len());
+    if len == 0 {
+        return None;
+    }
+    Some(OsString::from_wide(&data.cFileName[..len]))
 }
 
 /// Every mounted drive that is worth offering as a root, in drive-letter order.
@@ -207,5 +265,41 @@ mod tests {
 
         let unique: std::collections::HashSet<_> = paths.iter().collect();
         assert_eq!(unique.len(), paths.len());
+    }
+
+    #[test]
+    fn on_disk_name_reports_the_stored_spelling() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let stored = dir.path().join("Named.TXT");
+        std::fs::write(&stored, b"x").expect("write");
+
+        let typed = dir.path().join("named.txt");
+        assert_eq!(
+            on_disk_name(&typed).as_deref(),
+            Some(OsStr::new("Named.TXT")),
+            "the find API returns what NTFS stored, not what was typed"
+        );
+    }
+
+    #[test]
+    fn on_disk_name_reaches_a_name_win32_rewrites() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let odd = dir.path().join("trail.");
+        let verbatim = crate::path::to_verbatim(&odd).into_owned();
+        std::fs::write(&verbatim, b"x").expect("create the trailing-dot name");
+
+        assert_eq!(
+            on_disk_name(&odd).as_deref(),
+            Some(OsStr::new("trail.")),
+            "the verbatim conversion and the name lookup must agree"
+        );
+    }
+
+    #[test]
+    fn on_disk_name_makes_no_claim_for_a_wildcard_name() {
+        // `FindFirstFileW` reads `*` and `?` as a pattern, so a name containing
+        // one gets no claim rather than a possible wrong entry.
+        assert_eq!(on_disk_name(Path::new(r"C:\no\such\entry*")), None);
+        assert_eq!(on_disk_name(Path::new(r"C:\no\such\entry?")), None);
     }
 }

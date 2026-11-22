@@ -282,6 +282,180 @@ fn a_junction_is_reported_as_a_link_and_its_traversal_follows_windows_policy() {
     }
 }
 
+/// MOR-14 B: a link's identity uses the stored final component, so the same
+/// link reached through another case spelling still matches `list`.
+#[test]
+fn a_link_id_uses_the_stored_name_not_the_typed_spelling() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target");
+    fs::create_dir(&target).expect("create target");
+
+    let link = dir.path().join("MyLink");
+    let status = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .status()
+        .expect("run mklink");
+    assert!(status.success(), "a standard user can create a junction");
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "MyLink")
+        .expect("the junction is listed under its stored name");
+    assert_eq!(listed.kind, EntryKind::Symlink);
+
+    // `mylink` is the same entry to Windows, but a different string to the
+    // engine unless the platform supplies the stored spelling.
+    let typed = vfs_path(&dir.path().join("mylink"));
+    let stat = runtime
+        .block_on(fs.stat(&typed))
+        .expect("stat the link through another spelling");
+
+    assert_eq!(
+        stat.id, listed.id,
+        "one link must have one id whatever the spelling"
+    );
+    assert_eq!(
+        stat.display_name, "MyLink",
+        "the stored spelling is what stat reports"
+    );
+    assert!(
+        stat.symlink_target.is_some(),
+        "the link still reports its target without being followed"
+    );
+}
+
+/// Creates a junction, returning whether the OS accepted it.
+fn make_junction(link: &Path, target: &Path) -> bool {
+    Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Creates a junction whose own name is kept exactly as written.
+///
+/// `mklink` strips a trailing dot or space from its argument before the
+/// filesystem sees it, so it cannot create such a name. PowerShell passes the
+/// verbatim path through unchanged.
+fn make_junction_exact(link: &Path, target: &Path) -> bool {
+    let script = format!(
+        "New-Item -ItemType Junction -Path '{}' -Target '{}' -ErrorAction Stop | Out-Null",
+        link.display(),
+        target.display()
+    );
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// MOR-14 B + C: a link whose own name is one Win32 would rewrite still has a
+/// stable identity, because the stored name is read through the verbatim form.
+#[test]
+fn a_link_named_with_a_trailing_dot_is_listed_and_stat_ed() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target");
+    fs::create_dir(&target).expect("create target");
+
+    let odd = dir.path().join("Link.");
+    assert!(
+        make_junction_exact(&verbatim(&odd), &target),
+        "the fixture needs the verbatim form to keep the trailing dot"
+    );
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "Link.")
+        .expect("the link is listed under its stored name");
+    assert_eq!(listed.kind, EntryKind::Symlink);
+
+    let stat = runtime
+        .block_on(fs.stat(&vfs_path(&odd)))
+        .expect("stat the trailing-dot link");
+    assert_eq!(stat.id, listed.id, "list and stat must agree");
+    assert_eq!(stat.display_name, "Link.");
+    assert!(stat.symlink_target.is_some());
+}
+
+/// MOR-14 B: in a case-sensitive directory two links may differ only by case.
+/// The stored-name lookup must keep them apart rather than collapse them.
+#[test]
+fn two_links_differing_only_in_case_stay_distinct() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    // Per-directory case sensitivity is opt-in, so enable it on the empty
+    // temp dir. A host that cannot do this reports it instead of passing.
+    let enabled = Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(dir.path())
+        .arg("enable")
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !enabled {
+        eprintln!(
+            "SKIP two_links_differing_only_in_case_stay_distinct: this host cannot enable \
+             per-directory case sensitivity, so the case-sensitive claim has nothing to assert"
+        );
+        return;
+    }
+
+    let target = dir.path().join("target");
+    fs::create_dir(&target).expect("create target");
+    for name in ["MyLink", "mylink"] {
+        assert!(
+            make_junction(&dir.path().join(name), &target),
+            "a case-sensitive directory must accept both spellings"
+        );
+    }
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let my = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "MyLink")
+        .expect("MyLink is listed");
+    let lower = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "mylink")
+        .expect("mylink is listed");
+    assert_ne!(
+        my.id, lower.id,
+        "two real entries that differ only by case must not share an id"
+    );
+
+    for entry in [my, lower] {
+        let stat = runtime
+            .block_on(fs.stat(&entry.path))
+            .expect("stat each link");
+        assert_eq!(stat.id, entry.id, "list and stat must agree");
+        assert_eq!(
+            stat.display_name, entry.display_name,
+            "each link keeps its own spelling"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // AC 7: long paths
 // ---------------------------------------------------------------------------
