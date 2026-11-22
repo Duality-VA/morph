@@ -396,6 +396,6 @@ that the next story starts from a decision rather than rediscovering them.
    lazy labels for removable media, so an empty card reader cannot stall or open a
    system dialog.
 4. THE project SHALL track the real-NTFS fixtures that `engine.md` §9.2 lists but
-   this story does not cover: broken junction, Unicode names with spaces, and read
-   boundaries through the Provider.
+   this story does not cover (closed by MOR-14: broken junction, Unicode names
+   with spaces, and read boundaries are integration tests through `LocalFs`).
 5. THE project SHALL NOT expose cloud-placeholder attributes in this story.

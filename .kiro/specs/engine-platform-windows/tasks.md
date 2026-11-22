@@ -195,9 +195,15 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
   - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` around volume labels
   - Skip or defer labels for `DRIVE_REMOVABLE` and `DRIVE_CDROM`
 
-- [ ] 20. Real-NTFS fixtures the spec lists (Requirement 14.4)
-  - Broken junction; Unicode names with spaces; read boundaries and `eof`
-    through the Provider
+- [x] 20. Real-NTFS fixtures the spec lists (Requirement 14.4)
+  - Broken junction: still listed with its target; `stat` reports the link;
+    `read` and `list` return `NotFound`; the parent keeps listing
+  - Unicode names and spaces: listed, stat'ed and read, with the native name
+    preserved
+  - Read boundaries through `LocalFs`: middle, at the end, past the end, and
+    `max_bytes: 0`
+  - A true symlink cannot be created as a standard user; an elevated contract
+    run covers those cases
 
 ## Notes
 

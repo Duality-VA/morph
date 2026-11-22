@@ -208,7 +208,7 @@ without a seam in `std::env`.
 | Unit | attribute → meta (hidden, SYSTEM, read-only file and folder, volume root, directory size), error 32/33, verbatim strip and round trip, drive-type mapping, `home_root_from` |
 | Property | verbatim strip round-trips, stays absolute, and preserves the tail for short and long components |
 | Contract | `run_contract_suite(&WindowsFixtureFactory)` on real NTFS; 19 cases |
-| Integration | ACs 1–11 through `LocalFs`, including long paths, case identity, unpaired surrogates, junction policy, ACL denial, and read `eof` |
+| Integration | ACs 1–11 through `LocalFs`, including long paths, case identity, unpaired surrogates, junction policy, ACL denial, broken junctions, Unicode names with spaces, trailing-dot link names, case-sensitive directories, and read `eof` |
 | Example | `examples/ls.rs` against a real directory |
 | CI | Cross-check and clippy for `x86_64-pc-windows-gnu`; a real Windows test job is tracked in Requirement 13 |
 
@@ -216,7 +216,5 @@ without a seam in `std::env`.
 
 - **Drive error mode** (Requirement 14.3): `SetThreadErrorMode` and lazy labels for
   removable media. Unverified because the VM has no optical or card reader.
-- **Real-NTFS fixtures** (Requirement 14.4): broken junction, Unicode names with
-  spaces, and read boundaries through the Provider.
 - **Cloud placeholders** (Requirement 14.5): `RECALL_ON_DATA_ACCESS` and `OFFLINE`
   need an SPI and DTO decision.

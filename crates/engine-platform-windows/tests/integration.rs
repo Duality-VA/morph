@@ -9,7 +9,7 @@
 
 mod support;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
@@ -538,6 +538,20 @@ fn read_bounds_report_eof_through_the_provider() {
     assert!(past_end.bytes.is_empty());
     assert!(past_end.eof, "an offset at the end is eof, not an error");
 
+    // A zero-byte request is a probe: it reports the size position without
+    // reading, and still resolves the path.
+    let probe_start = read(0, 0);
+    assert!(probe_start.bytes.is_empty());
+    assert!(!probe_start.eof);
+    let probe_end = read(8, 0);
+    assert!(probe_end.bytes.is_empty());
+    assert!(probe_end.eof, "a probe at the end reports eof");
+
+    // Past the end, with a non-zero request.
+    let beyond_end = read(9, 4);
+    assert!(beyond_end.bytes.is_empty());
+    assert!(beyond_end.eof);
+
     // A directory is refused before any open, so it never looks like a denial.
     match runtime.block_on(fs.read(
         &vfs_path(dir.path()),
@@ -724,6 +738,128 @@ fn stat_and_list_agree_on_an_entry_whose_path_exceeds_max_path() {
         "one file must have one EntryId, whatever the path length"
     );
     assert_eq!(stat.display_name, name);
+}
+
+// ---------------------------------------------------------------------------
+// MOR-14 D: real-NTFS fixtures from engine.md §9.2
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_broken_junction_is_reported_and_its_target_is_missing() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("gone");
+    fs::create_dir(&target).expect("create target");
+    let link = dir.path().join("broken");
+    assert!(make_junction(&link, &target), "create the junction");
+    fs::remove_dir(&target).expect("delete the target");
+
+    // The parent still lists the link, and it still reports where it pointed.
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list the parent");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "broken")
+        .expect("a broken link is still listed");
+    assert_eq!(listed.kind, EntryKind::Symlink);
+    assert!(
+        listed.symlink_target.is_some(),
+        "the target hint survives the target's removal"
+    );
+
+    // `stat` reports the link itself, not an error.
+    let stat = runtime
+        .block_on(fs.stat(&vfs_path(&link)))
+        .expect("stat a broken link");
+    assert_eq!(stat.kind, EntryKind::Symlink);
+    assert_eq!(stat.id, listed.id, "list and stat agree on a broken link");
+
+    // Following it is `NotFound`, never a panic: `read` checks the followed
+    // metadata and `list` canonicalises the link.
+    match runtime.block_on(fs.read(
+        &vfs_path(&link),
+        ReadOptions {
+            offset: 0,
+            max_bytes: 8,
+        },
+    )) {
+        Err(EngineError::NotFound { .. }) => {}
+        other => panic!("expected NotFound from read, got {other:?}"),
+    }
+    match runtime.block_on(fs.list(&vfs_path(&link), default_listing())) {
+        Err(EngineError::NotFound { .. }) => {}
+        other => panic!("expected NotFound from list, got {other:?}"),
+    }
+
+    // The listing of the parent is unaffected.
+    let again = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list the parent again");
+    assert!(
+        again
+            .entries
+            .iter()
+            .any(|entry| entry.display_name == "broken"),
+        "the parent's listing survives a broken link"
+    );
+}
+
+#[test]
+fn unicode_names_with_spaces_survive_listing_stat_and_read() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let file_name = "naïve ünïcode 日本語.txt";
+    let dir_name = "spaced フォルダ";
+    fs::create_dir(dir.path().join(dir_name)).expect("create the unicode directory");
+    fs::write(dir.path().join(file_name), b"unicode bytes").expect("write the unicode file");
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let entry = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == file_name)
+        .expect("the unicode file is listed");
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.size, Some(13));
+    assert_eq!(
+        entry.path.file_name(),
+        Some(OsStr::new(file_name)),
+        "the native name is preserved, not only the display string"
+    );
+
+    let stat = runtime
+        .block_on(fs.stat(&entry.path))
+        .expect("stat the unicode file");
+    assert_eq!(stat.id, entry.id, "list and stat agree");
+    assert_eq!(stat.display_name, file_name);
+
+    let read = runtime
+        .block_on(fs.read(
+            &entry.path,
+            ReadOptions {
+                offset: 0,
+                max_bytes: 100,
+            },
+        ))
+        .expect("read the unicode file");
+    assert_eq!(read.bytes, b"unicode bytes");
+    assert!(read.eof);
+
+    let sub = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == dir_name)
+        .expect("the unicode directory is listed");
+    assert_eq!(sub.kind, EntryKind::Directory);
+    let sub_stat = runtime
+        .block_on(fs.stat(&vfs_path(&dir.path().join(dir_name))))
+        .expect("stat the unicode directory");
+    assert_eq!(sub_stat.display_name, dir_name);
 }
 
 // ---------------------------------------------------------------------------
