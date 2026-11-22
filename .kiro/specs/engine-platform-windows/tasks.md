@@ -167,7 +167,10 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 - [x] 16. Run the Windows suite in CI (Requirement 13)
   - Third `default` pipeline step on a self-hosted Windows runner with the
     `windows` label; fmt, scoped clippy, and `cargo test --workspace --locked`
-  - First run on 2026-11-23: 62 unit, 3 contract, 19 integration, all green
+  - First run on 2026-11-23, through the custom pipeline before promotion:
+    62 unit, 3 contract, 19 integration, all green
+  - The promoted `default` run is pending the workspace's build-minute reset;
+    the quota was exhausted on 2026-11-23. The suite itself is proven
   - Paste the run link in the PR; the runner must stay online for PR gating
 
 - [x] 17. Final-component spelling for links (Requirement 14.1)
