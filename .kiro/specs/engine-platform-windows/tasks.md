@@ -191,9 +191,13 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
   - Integration: `trail.`, `name `, `nul.txt` and a `folder.` directory are
     listed, stat'ed, read, and `list`/`stat` agree on their ids
 
-- [ ] 19. Drive enumeration hardening (Requirement 14.3)
-  - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` around volume labels
-  - Skip or defer labels for `DRIVE_REMOVABLE` and `DRIVE_CDROM`
+- [x] 19. Drive enumeration hardening (Requirement 14.3)
+  - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` wraps every label query and
+    restores the previous mode on drop
+  - Labels are queried only for fixed drives; removable and optical media are
+    offered without one
+  - A scripted `VolumeSource` covers removable, optical, network, unmounted, and
+    failing-label paths without hardware
 
 - [x] 20. Real-NTFS fixtures the spec lists (Requirement 14.4)
   - Broken junction: still listed with its target; `stat` reports the link;

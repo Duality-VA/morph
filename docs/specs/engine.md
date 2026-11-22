@@ -408,6 +408,10 @@ call twice.
 
 - Discover drive letters and the user home directory.
 - Support long paths and the `\\?\` prefix where required.
+- Query a volume label only for a fixed drive. Do not query a mapped network
+  drive, a removable drive, or an optical drive: a disconnected share or empty
+  media can stall startup. Run the query with `SEM_FAILCRITICALERRORS` so it
+  cannot raise a system dialog.
 - Keep plain paths inside the engine and rewrite an absolute disk or UNC path to
   its `\\?\` form immediately before each OS call, so names Win32 rewrites (a
   trailing dot or space, device names such as `nul.txt`) remain reachable. A path

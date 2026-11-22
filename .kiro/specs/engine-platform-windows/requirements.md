@@ -212,15 +212,19 @@ offered as starting points, so that I can reach my files in one click.
    and optical drives as `RootKind::Removable`, and mapped network drives as
    `RootKind::Network`, in drive-letter order after the Home root.
 5. THE Windows_Platform SHALL skip `DRIVE_NO_ROOT_DIR` and `DRIVE_UNKNOWN`.
-6. WHEN a volume label is available for a fixed or removable drive, THE
-   Windows_Platform SHALL report it as the root's label.
+6. WHEN a volume label is available for a fixed drive, THE Windows_Platform SHALL
+   report it as the root's label.
 7. IF a volume label query fails, THEN THE Windows_Platform SHALL still list the
    drive, with no label.
-8. THE Windows_Platform SHALL NOT query a label for a mapped network drive, so a
-   disconnected share cannot stall startup.
+8. THE Windows_Platform SHALL NOT query a label for a mapped network drive, a
+   removable drive, or an optical drive, so a disconnected share or empty media
+   cannot stall startup.
 9. THE Windows_Platform SHALL return only absolute root paths.
 10. WHEN `roots` is called on a normal desktop, THE Windows_Platform SHALL return
     in under one second.
+11. THE Windows_Platform SHALL run every volume-label query with
+    `SEM_FAILCRITICALERRORS` set for the calling thread, so an empty drive cannot
+    raise a system dialog.
 
 ### Requirement 7: Error mapping
 
@@ -393,8 +397,8 @@ that the next story starts from a decision rather than rediscovering them.
 2. THE project SHALL track verbatim conversion at every syscall, so names ending
    in a dot or space and reserved device names can be stat'ed.
 3. THE project SHALL track `SetThreadErrorMode` around volume-label queries and
-   lazy labels for removable media, so an empty card reader cannot stall or open a
-   system dialog.
+   lazy labels for removable media (closed by MOR-14: the query runs under
+   `SEM_FAILCRITICALERRORS`, and removable and optical drives are not queried).
 4. THE project SHALL track the real-NTFS fixtures that `engine.md` §9.2 lists but
    this story does not cover (closed by MOR-14: broken junction, Unicode names
    with spaces, and read boundaries are integration tests through `LocalFs`).

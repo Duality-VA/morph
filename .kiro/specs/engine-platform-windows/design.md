@@ -31,7 +31,7 @@ library elsewhere, so the Linux workspace build is unaffected.
 | `meta` | Attribute bits → `PlatformMeta`; hidden, read-only, kind, link target, stored name |
 | `path` | `strip_verbatim`, `to_verbatim`, and `is_volume_root`, all pure |
 | `error` | `platform_error`; errors 32 and 33 → `IoKind::Busy` |
-| `volumes` | The only `unsafe`: drive enumeration, and `FindFirstFileW` for a stored final component |
+| `volumes` | The only `unsafe`: drive enumeration, the stored-name lookup, and the critical-error guard |
 
 `WindowsPlatform` is a unit struct. It holds no state, so one value can serve any
 number of `LocalFs` values and is trivially `Send + Sync`.
@@ -102,8 +102,11 @@ number of `LocalFs` values and is trivially `Send + Sync`.
 10. **Roots never stall.** Home is first and only when `USERPROFILE` is absolute;
     `LocalFs::roots` fails the whole call for one relative root, so one odd
     variable must not empty the sidebar. Drives follow in letter order. Labels are
-    queried only for fixed and removable drives; mapped network drives get no
-    query, because a disconnected share can block for seconds.
+    queried only for fixed drives. A mapped network drive may be disconnected,
+    and removable or optical media may be empty, so neither is queried at all and
+    both are offered without a label. Every label query also runs under
+    `SEM_FAILCRITICALERRORS`, so even a fixed volume that fails cannot raise a
+    "There is no disk in the drive" dialog on a thread the user cannot see.
 
 11. **`unsafe` lives in one module.** Win32 drive enumeration needs it. Every block
     in `volumes.rs` carries a `// SAFETY:` comment naming the buffer length and
@@ -214,7 +217,7 @@ without a seam in `std::env`.
 
 ## Follow-ups recorded, not implemented
 
-- **Drive error mode** (Requirement 14.3): `SetThreadErrorMode` and lazy labels for
-  removable media. Unverified because the VM has no optical or card reader.
+Nothing outstanding. The cloud-placeholder question (Requirement 14.5) needs an
+SPI and DTO decision, so it is out of scope rather than unverified.
 - **Cloud placeholders** (Requirement 14.5): `RECALL_ON_DATA_ACCESS` and `OFFLINE`
   need an SPI and DTO decision.

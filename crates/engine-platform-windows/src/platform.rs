@@ -70,8 +70,9 @@ fn home_root() -> Option<PlatformRoot> {
 
 impl PlatformFs for WindowsPlatform {
     fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
-        // Home first, then drives A-Z. Only fixed and removable drives are asked
-        // for a label, so a disconnected network share cannot stall this call.
+        // Home first, then drives A-Z. Only fixed drives are asked for a label,
+        // so a disconnected share or an empty card reader cannot stall this
+        // call or raise a system dialog.
         let mut roots = Vec::with_capacity(8);
         if let Some(home) = home_root() {
             roots.push(home);
