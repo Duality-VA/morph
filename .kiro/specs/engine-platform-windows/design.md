@@ -213,7 +213,7 @@ without a seam in `std::env`.
 | Contract | `run_contract_suite(&WindowsFixtureFactory)` on real NTFS; 19 cases |
 | Integration | ACs 1–11 through `LocalFs`, including long paths, case identity, unpaired surrogates, junction policy, ACL denial, broken junctions, Unicode names with spaces, trailing-dot link names, case-sensitive directories, and read `eof` |
 | Example | `examples/ls.rs` against a real directory |
-| CI | Cross-check and clippy for `x86_64-pc-windows-gnu`; a real Windows test job is tracked in Requirement 13 |
+| CI | Cross-check and clippy for `x86_64-pc-windows-gnu` on Bitbucket; the full suite on a self-hosted Windows runner in the default pipeline |
 
 ## Follow-ups recorded, not implemented
 

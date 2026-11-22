@@ -378,11 +378,11 @@ so that a green cross-compile is never mistaken for a working Windows platform.
 #### Acceptance Criteria
 
 1. THE project SHALL run `cargo test --workspace` on a Windows host in CI, as
-   required by E-FS-013, through a self-hosted Bitbucket runner invoked by the
-   `windows-tests` custom pipeline, and promoted to `default` once the runner is
-   online.
-2. UNTIL that job exists, THE PR description for a Windows change SHALL paste the
-   Windows test summary and state that the run was manual.
+   required by E-FS-013, through a self-hosted Bitbucket runner in the `default`
+   pipeline (the `windows` label).
+2. IF the Windows runner is offline or the step cannot run, THEN THE PR
+   description SHALL paste the Windows test summary and state that the run was
+   manual.
 3. THE `docs/specs/engine.md` slice table SHALL mark E4 done only after a recorded
    green Windows run.
 

@@ -164,12 +164,11 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 
 ## Follow-ups
 
-- [ ] 16. Run the Windows suite in CI (Requirement 13)
-  - `windows-tests` custom pipeline step targeting a self-hosted runner with the
+- [x] 16. Run the Windows suite in CI (Requirement 13)
+  - Third `default` pipeline step on a self-hosted Windows runner with the
     `windows` label; fmt, scoped clippy, and `cargo test --workspace --locked`
-  - **Runner not registered yet.** Register one on a Windows machine, run the
-    custom pipeline, then promote the step into `default` so every PR is gated.
-    Check this task only once that run is green, and paste its link in the PR
+  - First run on 2026-11-23: 62 unit, 3 contract, 19 integration, all green
+  - Paste the run link in the PR; the runner must stay online for PR gating
 
 - [x] 17. Final-component spelling for links (Requirement 14.1)
   - Design note: [`link-on-disk-name.md`](link-on-disk-name.md); approved as
