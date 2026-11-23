@@ -1,0 +1,528 @@
+# View Specification — Window Frame, Templates, and Primitives
+
+**Status:** Draft v0.1  
+**Scope:** `view-host`, the new `view-model` crate, design tokens, and the fixed window frame  
+**Platforms:** Linux and Windows  
+**Last updated:** 2026-11-23
+
+---
+
+## 1. Purpose
+
+This spec defines everything Morph draws. The window has two zones:
+
+1. **The frame**: toolbar, path bar, places sidebar, status bar, dialogs. It is
+   fixed, host-owned, and identical whatever view is active. It is what makes
+   Morph recognisably a file explorer.
+2. **The view area**: the region where the active plugin presents the folder.
+   The plugin chooses what goes there, but only from the **templates** and
+   **primitives** defined here, styled with the **tokens** defined here. That is
+   how every view keeps one design language.
+
+What a plugin may do with the view area is in [`plugin.md`](plugin.md). The data
+under it is in [`engine.md`](engine.md). Wiring all three together (the app
+state, the clipboard, settings storage, launching files) belongs to the
+Integration epic.
+
+## 2. Scope
+
+### In scope
+
+- The frame: layout, every region, dialogs, notifications, keyboard shortcuts
+- Design tokens (colour, type, spacing, radius, icons) and user display settings
+- The view-area states the host owns: loading, empty, error, failed view, no views
+- Templates: table, tree, grid
+- Primitives: the building blocks plugins assemble
+- The `ViewNode` schema, shared through the `view-model` crate
+- Rendering performance for large folders
+
+### Out of scope (v1)
+
+- Plugins changing the frame, adding toolbar buttons, or binding keys
+- Raw colours, pixel sizes, or fonts from plugins
+- Drag and drop, tabs, split panes, multiple windows
+- Inline file previews beyond what a plugin builds from primitives
+- Accessibility beyond full keyboard operation and token-level contrast (§12)
+
+## 3. Design language
+
+### 3.1 Tokens
+
+All styling goes through named tokens. The frame uses them directly; plugins
+name them (`tone = "muted"`) and never see the values.
+
+| Group | Tokens | Values |
+|---|---|---|
+| Colour (semantic) | `background`, `surface`, `surface_alt`, `border`, `text`, `text_muted`, `accent`, `on_accent`, `selection`, `on_selection`, `danger`, `warning`, `success` | Light and dark palettes in `assets/themes/light.toml` and `dark.toml` |
+| Tone (for plugins) | `default`, `muted`, `accent`, `danger`, `warning`, `success` | Map to the colours above |
+| Text size | `xs` 11, `sm` 12, `md` 13 (base), `lg` 15, `xl` 18 | Points, multiplied by the font-scale setting |
+| Weight | `regular`, `bold` | |
+| Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 | Pixels, on a 4 px grid |
+| Radius | `sm` 4, `md` 6 | Pixels |
+| Row height | compact 24, comfortable 32 | Pixels, from the density setting |
+
+**Font.** One bundled sans-serif family, so Linux and Windows look the same
+whatever is installed. It must carry an open font licence such as the SIL Open
+Font License; the exact family is chosen in slice V1 and its licence file is
+committed under `assets/fonts/`.
+
+**Icons.** One bundled SVG icon set under `assets/icons/`, with a licence
+compatible with MIT (for example ISC), chosen in V1. The frame and plugins use
+the same icons by name (§5.3).
+
+### 3.2 User display settings
+
+| Setting | Values | Default |
+|---|---|---|
+| Theme | `system`, `light`, `dark` | `system` where the platform theme can be detected, else `light` |
+| Font scale | 90 % – 130 % in steps of 10 | 100 % |
+| Density | `compact`, `comfortable` | `comfortable` |
+| Show hidden files | on / off | off |
+| Sidebar width | 160 – 360 px, by dragging the divider | 220 px |
+
+Settings apply immediately to the frame and the view area without reloading any
+plugin. They are stored by the shell (Integration).
+
+**Theme packages (Should).** A plugin directory may contain a data-only
+`theme.toml` that overrides colour tokens, the default font scale, and density.
+The user picks at most one active theme. The host clamps every value to the
+ranges above; layout and positions do not change. No Lua runs for a theme.
+
+## 4. The frame
+
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│ ← → ↑ ⟳ │ ＋Folder │ ✂ Cut ⧉ Copy 📋 Paste │ ✎ Rename 🗑 Delete │ View ▾ 👁 ⚙ │  toolbar     44 px
+├────────────────────────────────────────────────────────────────────────┤
+│ Home › projects › morph › docs                          [ Filter…   ] │  path bar    36 px
+├──────────────┬─────────────────────────────────────────────────────────┤
+│ PLACES       │                                                         │
+│  ⌂ Home      │                                                         │
+│ DEVICES      │                 VIEW AREA (§5–§7)                       │
+│  🖴 /         │                                                         │
+│  🖴 C:  Data  │                                                         │
+│  🖫 USB       │                                                         │
+├──────────────┴─────────────────────────────────────────────────────────┤
+│ 42 items · 3 selected · 12.4 MB         Copying 3 items 45 % ✕  ● Live │  status bar  28 px
+└────────────────────────────────────────────────────────────────────────┘
+  sidebar 220 px                                    minimum window 900 × 560
+```
+
+### 4.1 Toolbar
+
+| Group | Controls | Enabled when |
+|---|---|---|
+| Navigation | Back, Forward, Up, Refresh | Back/Forward: history exists. Up: not at a root |
+| Create | New folder | The location is writable (not known to be read-only) |
+| Clipboard | Cut, Copy, Paste | Cut/Copy: ≥ 1 selected. Paste: Morph's clipboard is not empty |
+| Organise | Rename, Delete | Rename: exactly 1 selected. Delete: ≥ 1 selected |
+| View | View switcher, Show hidden, Settings | Always |
+
+- The **view switcher** lists the views offered for this folder, highest score
+  first (`plugin.md` §8), each with its icon and title. The active view is checked.
+- Every button has a tooltip naming its keyboard shortcut (§4.7).
+- Disabled buttons stay visible, so the toolbar never shifts.
+
+### 4.2 Path bar
+
+- **Breadcrumbs** from the root of the location to the folder itself. A path
+  under the home directory starts at "Home"
+  (`/home/ana/projects` → `Home › projects`). Each segment navigates when clicked.
+- When segments do not fit, the middle ones collapse into a `…` menu. The first
+  and the last two segments always stay visible.
+- Clicking blank space in the bar, or Ctrl+L, turns it into a text field with
+  the full path. Enter navigates; a path that does not exist or is not a folder
+  shows an inline error and keeps the text; Esc restores the breadcrumbs.
+- The **filter field** at the right narrows the current location by
+  case-insensitive substring match on the name. It is host-owned and applies to
+  every view: the host filters entries before they reach the plugin, without
+  listing the folder again. Navigating clears it.
+
+### 4.3 Places sidebar
+
+| Section | Content | Source |
+|---|---|---|
+| Places | Home | `roots()` entries of kind `Home` |
+| Devices | `/` and mounted filesystems on Linux; drive letters with volume labels on Windows; removable and network roots with their own icons | Every other `roots()` entry, in the engine's order |
+
+- The place containing the current location (longest matching prefix) is highlighted.
+- Clicking a place navigates to it.
+- Roots are re-read when the window regains focus, so a USB drive plugged in
+  meanwhile appears (Should: re-read every 5 s).
+- Pinned folders are out of scope for v1.
+
+### 4.4 Status bar
+
+| Position | Content |
+|---|---|
+| Left | `42 items` (after the hidden and filter rules); with a selection, `3 selected · 12.4 MB`. Size sums the selected **files**; selected folders are counted by name (`· 2 folders`), not sized, because sizing a folder means reading everything inside it |
+| Right | Operation progress with Cancel (§4.5) · scrape progress (`Reading notes 120 / 400`) · plugin issues badge (`2 issues`, opens the diagnostics panel) · watch state (`● Live`, or `Not live` with a tooltip when watching is unsupported for the location) |
+
+**Diagnostics panel.** A drawer that slides up over the bottom of the view area.
+It lists plugin, view, phase, message, and time, newest first, with a Retry
+button per plugin that reloads it (`plugin.md` §13).
+
+### 4.5 File operations in the frame
+
+| Command | Shortcut | Behaviour |
+|---|---|---|
+| New folder | Ctrl+Shift+N | Dialog with a name field, prefilled `New folder` (or `New folder (2)`, …, if taken). Name errors show inline |
+| Rename | F2 | Dialog with the current name, the part before the extension preselected. Errors show inline, using the engine's `NameRule` as the message ("Names can't contain `:` on Windows") |
+| Copy / Cut | Ctrl+C / Ctrl+X | Put the selection on **Morph's own clipboard**. Cut entries are drawn dimmed until pasted or the clipboard changes. The system clipboard is not used in v1 |
+| Paste | Ctrl+V | Copy or move the clipboard into the current location, with "keep both" naming. A cut clipboard is cleared after a successful move. The pasted entries become the selection |
+| Delete | Delete | Move the selection to the Trash with **no confirmation**, then a notification: `Moved 3 items to Trash` |
+| Delete permanently | Shift+Delete | Confirmation dialog naming the count and the first names; the confirm button uses the `danger` tone |
+| Delete where there is no Trash | Delete | The engine returns `Unsupported("trash")`; a confirmation offers a permanent delete instead |
+
+- **One operation at a time.** Further requests queue; the status bar shows
+  `+1 queued`. Progress shows the kind, the item count, a percentage from bytes,
+  and Cancel.
+- **Result notification.** `Copied 12 items`, or `Copied 10 items, 2 failed`
+  with a Details button listing each failed or skipped path and its reason.
+- Notifications stack at the bottom right above the status bar, and close after
+  5 s unless they hold a Details button.
+- While a dialog is open, the frame and the view ignore input except the dialog.
+
+### 4.6 Context menu (Should)
+
+Right-clicking an entry or empty space opens a host menu: Open, Cut, Copy, Paste,
+Rename, Delete, New folder, with the same enablement as the toolbar. Templates
+report the click; plugins cannot add entries in v1.
+
+### 4.7 Keyboard
+
+**Frame shortcuts.** These work whatever has focus, except inside a text field,
+where text editing keys win.
+
+| Keys | Action |
+|---|---|
+| Alt+← / Alt+→ | Back / forward |
+| Alt+↑, Backspace | Up |
+| F5 | Refresh (list the location again) |
+| Ctrl+L | Edit the path |
+| Ctrl+F | Focus the filter |
+| Ctrl+H | Show / hide hidden files |
+| Ctrl+A | Select all entries in the location |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| F2 | Rename |
+| Delete / Shift+Delete | Trash / delete permanently |
+| Ctrl+Shift+N | New folder |
+| Esc | Close the dialog, else clear the filter, else clear the selection |
+| Tab / Shift+Tab | Move focus between sidebar, path bar, and view area |
+
+**Template keys** (§6.1) work inside the view area.
+
+## 5. The view area
+
+### 5.1 Bounds
+
+- Plugin content is clipped to the view area. A plugin cannot draw over the
+  frame, open dialogs, or show notifications.
+- If the definition is taller or wider than the area, the outer element must be
+  a scrollable or a template, which scroll themselves. Otherwise the content is
+  clipped and a diagnostic suggests a scrollable.
+
+### 5.2 Host-owned states
+
+These replace the plugin's content, so they look the same in every view:
+
+| State | When | Shows |
+|---|---|---|
+| Loading | No page of the location has arrived yet, after 150 ms | A spinner. Before 150 ms nothing changes, so fast folders do not flicker |
+| Empty | The location has no entries after the hidden and filter rules | `This folder is empty`, or `No items match "rep"` with a Clear filter button |
+| Cannot open | Listing failed | The reason in plain words: `You don't have permission to open this folder`, `This folder no longer exists` (then navigate to the nearest existing parent), `The device is not ready` |
+| View failed | `init`, `render`, or `update` raised or broke a budget | A card: plugin and view name, a one-line reason, **Retry** (reloads the plugin), **Use default explorer**, **Details** (opens the diagnostics panel) |
+| No views | No view scores above 0, or no plugins loaded | `No views available for this folder`, with a link to the plugin directory's location |
+
+While pages are still arriving (`data.loading`), the plugin's content is shown
+with a thin progress line at the top of the view area.
+
+### 5.3 Icons for entries
+
+The host chooses an entry's icon from its kind and extension, so every view
+agrees on what a PDF looks like:
+
+| Icon name | Used for |
+|---|---|
+| `folder`, `folder-open` | Directories (open: expanded in a tree) |
+| `file` | Anything unrecognised |
+| `link` | Links, as an overlay on the target kind when known |
+| `image`, `video`, `audio`, `archive`, `code`, `document`, `spreadsheet`, `presentation`, `pdf`, `note`, `text` | By extension, from a table in `view-host` |
+| `drive`, `removable`, `network`, `home` | Places |
+
+Plugins can name any of these icons plus the frame's UI icons (`search`,
+`star`, `tag`, `calendar`, `chevron-*`, …). The full list is the icon set's
+manifest in `assets/icons/`.
+
+## 6. Templates
+
+Templates are what make a view feel like a real file explorer: native
+selection, keyboard navigation, sorting, and smooth scrolling over any number of
+entries. A plugin configures one; the host does the work.
+
+### 6.1 Shared behaviour
+
+**Data binding.** A template shows the location's entries (and, for a tree,
+expanded children) straight from host state. The plugin passes configuration,
+never rows, so a 10,000-entry folder costs the plugin nothing per entry.
+
+**Field references.** Strings naming what to show: `name`, `size`, `modified`,
+`created`, `kind`, `ext`, or `fields.<name>` for a scraped field. Values are
+formatted by type: sizes like `fmt.size`, times like `fmt.date`, lists as tags,
+booleans as a check mark. A missing scraped value shows nothing, not an error.
+
+**Sorting.**
+
+- Folders come first unless the plugin sets `folders_first = false`.
+- Names sort in natural order, case-insensitively: `file2` before `file10`,
+  `Apple` next to `apple`.
+- Ties break by name, then by id, so the order is deterministic and never
+  depends on the order the OS listed entries in (engine D5).
+- The table and tree sort by clicking a column header; clicking again reverses.
+  The plugin sets the initial `sort = { by = "modified", dir = "desc" }`.
+- Sorting a scraped field puts unscraped entries last.
+
+**Selection.**
+
+| Gesture | Effect |
+|---|---|
+| Click | Select only this entry |
+| Ctrl+click | Toggle this entry |
+| Shift+click | Select the range from the anchor, in display order |
+| Click empty space | Clear the selection |
+| Double-click, Enter | `host.open` on the focused entry |
+| ↑ ↓ (and ← → in a grid) | Move focus and select |
+| Shift+arrow | Extend the range |
+| Ctrl+arrow, then Ctrl+Space | Move focus without selecting, then toggle |
+| Home / End, PgUp / PgDn | Jump |
+| Typing letters | Type-ahead: focus the next entry whose name starts with the typed text; the text resets after 1 s without typing |
+
+The template reports every change to the host, which owns the selection
+(`plugin.md` §4). When a watch event removes an entry, it leaves the selection;
+a renamed entry stays selected (engine `Renamed`).
+
+**Virtualisation.** Rows (or tiles) have a fixed height from the density
+setting. Only the visible rows plus 10 above and below are built, with spacers
+standing in for the rest, so scrolling cost depends on the window size, not the
+folder size.
+
+**State the host keeps per view instance:** sort, scroll offset, focused entry,
+anchor, and expanded folders. It survives re-renders and plugin reloads, and is
+discarded when the user navigates away.
+
+### 6.2 Table
+
+```lua
+ui.table {
+    columns = {
+        { field = "name" },                                  -- always first; shows the icon
+        { field = "fields.title", label = "Title", width = 3 },
+        { field = "size", align = "end" },
+        { field = "modified" },
+    },
+    sort = { by = "name", dir = "asc" },
+    groups = nil,                                            -- §6.4
+}
+```
+
+- `columns` defaults to name, size, kind, modified. `width` is a relative
+  weight (default 1; name defaults to 3). `label` defaults to the field's name.
+- The header stays visible while scrolling.
+- Column resizing by dragging is a Should.
+
+### 6.3 Tree
+
+`ui.tree` takes the same properties as a table. The first column is indented by
+depth and has an expand chevron on folders.
+
+- → expands, ← collapses or moves to the parent; clicking the chevron toggles.
+- Expanding lists the child folder through the host, paged, with the hidden and
+  filter rules applied. The children appear in `data.children` for the plugin and
+  are scraped like other entries.
+- Up to 16 levels deep.
+- v1 watches only the location itself. Expanded subfolders refresh on F5 or when
+  collapsed and expanded again. Watching expanded folders, up to 16, is a Should.
+
+### 6.4 Grid
+
+```lua
+ui.grid {
+    title = "name",                  -- field reference
+    subtitle = "fields.excerpt",     -- optional
+    badges = "fields.tags",          -- optional list field
+    tile = "md",                     -- sm | md | lg
+    sort = { by = "name", dir = "asc" },
+    groups = {
+        { id = "rust", title = "rust", ids = { "e1", "e7" } },
+        { id = "lua",  title = "lua",  ids = { "e2" } },
+    },
+}
+```
+
+- Tiles show the entry icon, the title, and optional subtitle and badges.
+- **Thumbnails (Should).** For image files, a thumbnail replaces the icon. The
+  host decodes files up to 20 MiB off the UI thread, scales them to 256 px, and
+  caches them in memory.
+
+**Groups** apply to the table, tree (top level only), and grid:
+
+- Groups render in the order given, each with a header showing its title and count.
+- Within a group, the template's sort applies.
+- Ids the host does not know are ignored. An id in two groups appears in the
+  first only, with a diagnostic.
+- **Every entry appears.** Entries that are in no group are collected into a
+  trailing `Other` group. A plugin bug can misplace an entry, but it cannot make
+  it invisible.
+- Empty groups are not shown.
+
+## 7. Primitives
+
+Primitives let a plugin build its own layout around, or instead of, a template.
+
+| Category | Primitive | Key properties |
+|---|---|---|
+| Layout | `column`, `row` | `gap`, `align`, `padding`, children |
+| | `container` | `padding`, `tone` (`surface`, `raised`, `none`), `border` (bool), one child |
+| | `scrollable` | `id`, `direction` (`vertical`, `horizontal`), one child |
+| | `spacer` | `grow` (bool) |
+| | `divider` | — |
+| Content | `text` | `value`, `size`, `tone`, `weight`, `wrap` |
+| | `icon` | `name`, `tone`, `size` |
+| | `badge` | `label`, `tone` |
+| | `progress` | `value` 0–1, `tone`. Doubles as a bar in charts such as `timeline`'s density bars |
+| | `image` (Should) | `entry` (id), `size`: an image file shown through the thumbnail path |
+| Input | `button` | `label`, `icon`, `style` (`primary`, `secondary`, `ghost`), `on_press` |
+| | `input` | `id`, `value`, `placeholder`, `on_change`, `on_submit` |
+| | `toggle` | `id`, `label`, `value`, `on_toggle` |
+| | `select` | `id`, `options`, `value`, `on_select` |
+| | `tooltip` (Should) | `text`, one child |
+| Templates | `table`, `tree`, `grid` | §6 |
+
+- `on_*` properties take an **action table** (`plugin.md` §10.2). For `input`,
+  `toggle`, and `select`, the host adds the new `value` to a copy of the action
+  before delivering it.
+- An element with an `id` keeps its focus, cursor, and scroll position across
+  re-renders while the id stays the same. Ids are unique within a definition.
+- Budgets: 5,000 nodes, depth 32, 4 KiB per text value (`plugin.md` §14).
+- An element the renderer cannot honour exactly (a property combination with no
+  Iced equivalent) renders as the nearest supported form and logs the substitution.
+
+## 8. Rendering architecture
+
+```text
+plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──▶ window
+     ▲                              │
+     └────────── Action ────────────┘
+                 (via the app)
+```
+
+- **`view-model` crate (new).** Pure data, with no Iced and no Lua: `ViewNode`,
+  template specs, field references, tokens, `Action`, and selection types.
+  `plugin-host` builds these types from Lua; `view-host` renders them. Neither
+  host depends on the other, so `plugin-host` builds without Iced and
+  `view-host` builds without Lua. The dependency direction from `tech.md` holds:
+  `app` → `view-host` / `plugin-host` → `view-model` (and the engine crates).
+  This spec is the "spec that names it" required by `structure.md`.
+- **`view-host`** exposes the frame and the view area as functions from app
+  state to `iced::Element`. It does no I/O. Long work (listing, scraping,
+  thumbnails, operations) happens elsewhere and arrives as messages.
+- **Last good definition.** The view area always shows the newest definition
+  that passed validation. A rejected definition switches to the View failed
+  state (§5.2). It is not silently ignored, so plugin authors see their errors.
+- **Theme changes** re-render from the same `ViewNode` tree. Plugins are not
+  called again.
+- **Iced** is `iced` 0.14.0 (on crates.io; not yet in `Cargo.toml`). The feature
+  set (`tokio`, `svg`, and `image` for thumbnails) is fixed in slice V1.
+
+### 8.1 Performance targets
+
+| Target | Budget |
+|---|---|
+| First content after the first page arrives | ≤ 100 ms |
+| Scrolling a 10,000-entry table | ≤ 16 ms per frame on the reference machine |
+| Keystroke in the filter to updated list | Within one frame; no relisting |
+| Theme or font-scale change | Within one frame |
+
+## 9. Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| V-001 | Frame layout with toolbar, path bar, places, view area, status bar (§4) | Must |
+| V-002 | Toolbar controls with the enablement rules of §4.1 | Must |
+| V-003 | Breadcrumbs with overflow and editable path (§4.2) | Must |
+| V-004 | Host-owned name filter (§4.2) | Must |
+| V-005 | Places sidebar from `roots()`, with current-place highlight (§4.3) | Must |
+| V-006 | Status bar counts, selection size, operation progress, watch state (§4.4) | Must |
+| V-007 | Diagnostics panel with Retry per plugin (§4.4) | Must |
+| V-008 | Dialogs, notifications, and the operation queue for file operations (§4.5) | Must |
+| V-009 | Frame keyboard shortcuts (§4.7) | Must |
+| V-010 | Host-owned view-area states (§5.2) | Must |
+| V-011 | Table template with sorting, selection, keyboard, type-ahead, virtualisation (§6.1–6.2) | Must |
+| V-012 | Tree template (§6.3) | Must |
+| V-013 | Grid template and groups with the `Other` catch-all (§6.4) | Must |
+| V-014 | Primitives of §7 marked without "Should" | Must |
+| V-015 | Tokens, light and dark themes, bundled font and icons (§3.1) | Must |
+| V-016 | Display settings: theme, font scale, density, sidebar width (§3.2) | Must |
+| V-017 | `view-model` crate shared by both hosts (§8) | Must |
+| V-018 | Context menu (§4.6) | Should |
+| V-019 | Thumbnails and the `image` primitive (§6.4, §7) | Should |
+| V-020 | Theme packages (§3.2) | Should |
+| V-021 | Column resizing; watching expanded tree folders; periodic roots refresh | Should |
+
+## 10. Testing
+
+| Layer | What it proves |
+|---|---|
+| `view-model` unit tests | Field references, token parsing, group resolution, the `Other` catch-all |
+| Property tests (`proptest`) | Natural-order sorting is a total order and ties break deterministically. For any groups input, every entry appears exactly once. Virtualisation ranges never skip or duplicate a row for any scroll offset, viewport, and row count. Selection range math matches a simple model for any click sequence |
+| `view-host` state tests | Toolbar enablement, breadcrumb collapse, status bar text, and the keyboard map, as pure functions of app state |
+| Widget tests | Headless interaction tests using Iced's test tooling where 0.14 supports it. **Unverified:** the extent of 0.14's headless support; confirmed in V1, with pure state tests as the fallback |
+| Performance check | A 10,000-entry fixture: first content and scroll frame times recorded against §8.1 |
+
+## 11. Implementation slices
+
+| Slice | Deliverable | Depends on |
+|---|---|---|
+| V1 | `view-model` crate, tokens, theme files, bundled font and icons, Iced dependency and features | — |
+| V2 | Frame skeleton on static data: toolbar, path bar, places, status bar, view area placeholder, keyboard map | V1 |
+| V3 | Table template: binding, sorting, selection, keyboard, type-ahead, virtualisation | V1 |
+| V4 | Tree and grid templates, groups | V3 |
+| V5 | Primitives, id-based state preservation, substitutions | V1 |
+| V6 | View-area states, dialogs, notifications, operation progress, diagnostics panel | V2 |
+| V7 | Display settings | V2 |
+| V8 | Shoulds: context menu, thumbnails, theme packages, column resizing | V3–V7 |
+
+Wiring the frame to real engine data and real plugins is the Integration epic.
+
+## 12. Decisions
+
+| # | Decision | Rationale |
+|---|---|---|
+| D1 | The frame is fixed and host-owned | Every view sits in a recognisable, working file explorer, and a broken plugin cannot remove navigation |
+| D2 | Plugins style by tokens only | One design language. Themes change values in one place |
+| D3 | Templates are data-bound and virtualised | Large folders stay smooth, and plugins never build per-row nodes |
+| D4 | At most one template per view | One owner for focus, selection gestures, and type-ahead |
+| D5 | Host-owned name filter | One filter for every view, applied before data reaches the plugin, with no relisting |
+| D6 | Groups always show every entry (`Other` catch-all) | A plugin bug cannot hide files |
+| D7 | Delete moves to Trash without confirmation; permanent delete confirms | Matches desktop conventions, and the destructive path always asks |
+| D8 | Morph's own clipboard in v1 | The system clipboard's file formats differ per OS and are a listed non-goal. Cost: no pasting into other applications |
+| D9 | New `view-model` crate | Keeps Iced out of `plugin-host` and Lua out of `view-host`, so each builds and tests alone |
+| D10 | Dialogs for rename and new folder, not inline editing | Simpler focus handling for the POC; inline rename can replace it later |
+| D11 | Natural, case-insensitive name order with folders first | What users expect from Explorer and GNOME Files |
+
+## 13. Open questions
+
+- Which font family and icon set? Chosen in V1, constrained by licence.
+- Can the platform theme be detected on Windows through Iced 0.14, or does
+  `system` mean "light" there? (`linux-theme-detection` is a default 0.14 feature.)
+- Should Paste with exactly one folder selected paste *into* that folder?
+  Explorer pastes into the current folder; v1 does the same.
+- Should the status bar show the total size of the files in the folder when
+  nothing is selected?
+
+## 14. Related documents
+
+- [Engine specification](engine.md)
+- [Plugin specification](plugin.md)
+- [Product steering](../../.kiro/steering/product.md)
+- [Structure steering](../../.kiro/steering/structure.md)

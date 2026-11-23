@@ -1,0 +1,577 @@
+# Plugin Specification — Lua View Plugins
+
+**Status:** Draft v0.1  
+**Scope:** `plugin-host`, the plugin API, and the plugins Morph ships  
+**Platforms:** Linux and Windows  
+**Last updated:** 2026-11-23
+
+---
+
+## 1. Purpose
+
+A plugin decides **how the contents of a folder are shown**. It does that inside
+one region of the window, the **view area**, and nowhere else. The window frame
+around it (toolbar, path bar, places sidebar, status bar) belongs to the host
+and looks the same whatever plugin is active. The frame and the view area's
+building blocks are specified in [`view.md`](view.md).
+
+```text
+┌──────────────────────────────────────────────┐
+│ toolbar                               (host) │
+│ path bar                              (host) │
+├────────┬─────────────────────────────────────┤
+│ places │            VIEW AREA                │
+│ (host) │    owned by the active plugin       │
+├────────┴─────────────────────────────────────┤
+│ status bar                            (host) │
+└──────────────────────────────────────────────┘
+```
+
+This narrows the earlier "the whole UI is a plugin" model. The narrowing is
+deliberate: a plugin that misbehaves can break the view area, and only the view
+area. The user can always navigate away, switch views, and keep working.
+
+The product claim from `product.md` still holds, and this spec exists to keep it
+true: **the default explorer is itself a plugin**, it uses only the API in §11,
+and a third-party plugin can do everything it does.
+
+This document supersedes `.kiro/specs/plugin-runtime/` where the two conflict.
+
+## 2. Scope
+
+### In scope
+
+- Discovering, validating, loading, reloading, and isolating Lua plugins
+- Choosing a view for a folder
+- Giving plugins read-only access to the current folder's entries and bytes
+- **Scrapers:** plugin code that extracts extra fields from files
+- Turning a plugin's view definition into a validated `ViewNode` tree
+- Routing user actions back to the plugin
+- Execution budgets, sandboxing, and diagnostics
+- The plugins Morph ships (§17)
+
+### Out of scope (v1)
+
+- Any write access: plugins cannot create, rename, move, copy, or delete. File
+  operations belong to the host frame (`engine.md` D13)
+- Changing the window frame, the theme, or keyboard shortcuts
+- Scrapers in languages other than Lua, and running external programs (§20)
+- Network access
+- Native Rust or Iced plugins (the README's "native escape hatch", future scope)
+- Plugin-to-plugin calls, shared state, or dependencies between plugins
+- A marketplace, signing, or remote installation
+
+## 3. Glossary
+
+- **Host** — the Rust side: `plugin-host`, `view-host`, and the app shell.
+- **Plugin** — a directory with a `plugin.toml` manifest and a Lua entry script.
+- **View** — one way of presenting a folder. A plugin declares one or more.
+- **Location** — the folder currently open in the window.
+- **View instance** — one view showing one location. Navigating to another
+  folder creates a new instance.
+- **Entry table** — the Lua table describing one file or folder (§7.1).
+- **Scraper** — a plugin function that reads a file and returns extra
+  **fields** for it, such as a title or tags.
+- **Template** — a ready-made, data-bound component (table, tree, grid) that the
+  host renders efficiently for any number of entries (`view.md` §6).
+- **Primitive** — a low-level building block (column, row, text, button, …)
+  that a plugin assembles freely (`view.md` §7).
+- **View definition** — what `render` returns: a tree of templates and primitives.
+- **Action** — a plain data table attached to a widget and delivered when the
+  user interacts with it.
+
+## 4. How a folder becomes a view
+
+```text
+User opens /home/ana/notes
+  1. Host       watches, then lists the folder page by page (engine §4.6 order)
+  2. Host       drops hidden entries unless "show hidden" is on, and applies the name filter
+  3. Host       gives each entry a session id and builds the entry tables
+  4. Plugins    each view's matches(ctx) scores the folder          → §8
+  5. Host       picks the view: remembered choice, else highest score
+  6. Plugin     init(ctx) → view state
+  7. Plugin     render(state, data) → view definition               → first frame
+  8. Plugin     scrape.run(entry) for each wanted entry, in batches → §9
+  9. Host       merges the scraped fields, calls render again (≤ 10 per second)
+ 10. User       clicks, types, selects → actions                     → §10
+ 11. Watch      a file changes → host updates entries, rescrapes it, renders
+```
+
+What each side owns:
+
+| Concern | Owner | Why |
+|---|---|---|
+| Listing, paging, hidden filter, watching | Host | One correct implementation; a view cannot show stale or hidden entries by mistake |
+| Selection | Host | The toolbar and status bar must always know what is selected |
+| Navigation and opening files | Host | One implementation of "open", whatever the view |
+| File operations | Host | Plugins have no write access |
+| Sort, scroll, expanded folders inside a template | Host (`view-host`) | Template behaviour is identical in every plugin |
+| Grouping, columns, which fields to show, layout | Plugin | This is what a view *is* |
+| Extracting extra data from files | Plugin (scraper) | Content-specific knowledge stays out of the core (`product.md`) |
+
+## 5. Plugin package
+
+### 5.1 Layout
+
+```text
+plugins/<plugin-id>/
+  plugin.toml        manifest
+  init.lua           entry script; returns the plugin table
+  views/*.lua        optional modules, loaded with require("views.<name>")
+  README.md          what the plugin does
+```
+
+### 5.2 Manifest
+
+```toml
+id = "notes"                 # must equal the directory name; [a-z0-9-], ≤ 64 chars
+name = "Notes"
+version = "0.1.0"            # semantic version
+api_version = "1"            # major must equal the host's API major
+entry = "init.lua"           # relative path inside the plugin directory
+description = "Markdown notes as cards, grouped by tag"
+```
+
+- Missing required fields, invalid TOML, an `id` that differs from the
+  directory name, or an unsupported `api_version` major → the plugin is skipped
+  with a diagnostic naming the path and the reason. Startup continues.
+- Unknown keys produce a warning, not a failure, so later manifests stay
+  loadable by older hosts.
+
+### 5.3 Discovery
+
+The app passes `plugin-host` an ordered list of plugin directories. The
+Integration spec fixes the list; the expected order is:
+
+1. Plugins bundled next to the executable (in development, the repository's `plugins/`)
+2. The user plugin directory (`~/.config/morph/plugins`, `%APPDATA%\Morph\plugins`)
+
+The same `id` found twice: the first wins, the second gets a duplicate-id
+diagnostic. Plugins load in sorted `id` order, so the result never depends on
+directory enumeration order.
+
+## 6. Plugin module shape
+
+`init.lua` returns a table:
+
+```lua
+local notes = {
+    id = "cards",
+    title = "Notes",                 -- shown in the view switcher
+    icon = "note",                   -- a host icon name (view.md §5.3)
+
+    matches = function(ctx)          -- §8: how well does this view fit?
+        local md = 0
+        for _, e in ipairs(ctx.sample) do
+            if e.ext == "md" then md = md + 1 end
+        end
+        return (#ctx.sample > 0 and md * 2 >= #ctx.sample) and 60 or 0
+    end,
+
+    scrape = {                        -- §9: optional
+        version = 1,
+        fields = { title = "text", tags = "list", excerpt = "text" },
+        wants = function(entry) return entry.ext == "md" end,
+        run = function(entry)
+            local bytes, err = fs.read(entry.id, { max_bytes = 8192 })
+            if not bytes then return nil end
+            return parse_front_matter(bytes)  -- { title = ..., tags = {...}, excerpt = ... }
+        end,
+    },
+
+    init = function(ctx)              -- view state for this location
+        return { group = "tag" }
+    end,
+
+    render = function(state, data)    -- pure: returns a view definition
+        return ui.column {
+            ui.row {
+                ui.button { label = "By tag",    on_press = { type = "group", by = "tag" } },
+                ui.button { label = "By folder", on_press = { type = "group", by = "none" } },
+            },
+            ui.grid {
+                title = "fields.title",
+                subtitle = "fields.excerpt",
+                groups = group_entries(data.entries, state.group),
+            },
+        }
+    end,
+
+    update = function(state, action, data)  -- returns the next state
+        if action.type == "group" then state.group = action.by end
+        return state
+    end,
+}
+
+return { views = { notes } }
+```
+
+- `id` is unique within the plugin. The host addresses a view as `<plugin-id>.<view-id>`.
+- `matches`, `init`, `render` are required; `scrape` and `update` are optional.
+- Functions are kept as Lua registry references; nothing about them is serialised.
+
+## 7. Data handed to plugins
+
+### 7.1 Entry table
+
+Projected from the engine's `Entry` (`engine.md` §4.3). Plain values only, no userdata:
+
+| Field | Lua type | Notes |
+|---|---|---|
+| `id` | string | Session id. The only way to refer to an entry in API calls |
+| `name` | string | Display name (lossy UTF-8) |
+| `kind` | string | `"file"`, `"dir"`, `"link"`, `"other"` |
+| `ext` | string | Lowercase last extension without the dot; `""` when none. `.bashrc` has none |
+| `size` | integer or nil | Files only |
+| `modified`, `created` | integer or nil | Unix epoch milliseconds |
+| `hidden`, `readonly` | boolean | |
+| `link_target` | string or nil | Display hint only |
+| `fields` | table | Scraped values (§9); empty until scraped |
+
+Native paths and `VfsPath`s never cross into Lua. The host keeps a per-session
+table from session id to `VfsPath`. A plugin can only pass ids the host gave it,
+which scopes every API call to the current location and the folders under it
+that the user expanded, without a separate path check.
+
+### 7.2 `ctx` (for `matches` and `init`)
+
+| Field | Content |
+|---|---|
+| `ctx.location` | `{ id, name, display_path }` |
+| `ctx.sample` | Up to 200 entry tables from the first page, without fields |
+| `ctx.platform` | `"linux"` or `"windows"` |
+
+### 7.3 `data` (for `render` and `update`)
+
+| Field | Content |
+|---|---|
+| `data.entries` | Array of entry tables for the location, in listing order, with the hidden and name filters applied (`view.md` §4.2) |
+| `data.children` | `{ [dir_id] = array }` for folders expanded in a tree template |
+| `data.selection` | Set of selected ids: `{ [id] = true }` |
+| `data.location` | As in `ctx` |
+| `data.loading` | `true` while more pages are still arriving |
+| `data.scrape` | `{ done = n, total = m }` |
+| `data.now` | Milliseconds, fixed for one render, so `render` stays pure |
+
+The entry tables live in the plugin's Lua state. The host applies changes to
+them (new page, watch event, scraped fields) instead of rebuilding them for each
+render, so a 10,000-entry folder is not copied into Lua on every frame.
+
+## 8. Choosing a view
+
+1. `matches(ctx)` returns a score from 0 to 100, or a boolean (`true` = 1,
+   `false` = 0). 0 means "not offered for this folder".
+2. The view switcher (`view.md` §4.1) lists every view scoring above 0, highest first.
+3. The view shown on opening a folder is:
+   1. the user's remembered choice for this folder, if that view still exists
+      and still scores above 0;
+   2. otherwise the highest score. Ties are broken by `<plugin-id>.<view-id>`
+      in sorted order;
+   3. otherwise the "No views available" state (`view.md` §5.2).
+4. The default explorer's views return 1, so any specialised view that matches
+   wins over it. **This is the "morph" moment:** open a notes folder and it
+   appears as notes, with no configuration.
+5. Choosing a view in the switcher remembers it for that folder. Remembering
+   for the session is required; keeping it across restarts is a Should (§18),
+   stored by the shell.
+6. A `matches` that raises or exceeds its budget scores 0 and logs a diagnostic.
+7. A remembered view that disappeared (plugin removed or failed) falls back
+   through step 3, and the status bar says which view was lost.
+
+## 9. Scrapers
+
+A scraper turns files into **fields** a view can display, group, and sort:
+the title from a note's front matter, the dimensions from a PNG header, the
+page count of a PDF.
+
+### 9.1 Shape
+
+```lua
+scrape = {
+    version = 1,                        -- bump to discard cached results
+    fields = { title = "text", width = "number", tags = "list" },
+    wants = function(entry) ... end,    -- cheap filter, no I/O: should we scrape this?
+    run = function(entry) ... end,      -- reads with fs.read, returns { field = value }
+}
+```
+
+Field types: `text` (≤ 1 KiB), `number`, `bool`, `time` (epoch ms), `list` (≤ 32 texts).
+At most 16 fields per view.
+
+### 9.2 Rules
+
+1. **Lua only, in the sandbox.** A scraper reads bytes through `fs.read` and
+   parses them with Lua 5.4's `string.unpack` and `utf8` libraries. It cannot
+   start programs (§20).
+2. **Progressive.** The first frame never waits for scraping. Entries render at
+   once without fields, and fields appear as batches finish.
+3. **Batched and interleaved.** The host sends 25 entries per scrape request.
+   Render and update requests jump ahead of queued scrape batches, so the view
+   stays responsive while a large folder is scraped.
+4. **Validated.** Returned values are checked against the declared `fields`.
+   Undeclared fields, wrong types, and oversize values are dropped with a
+   diagnostic. Returning `nil` means "no fields for this entry".
+5. **Cached.** Results are cached in memory by `(view, entry id, size, modified,
+   scrape.version)`. A watch event that changes `size` or `modified` rescrapes
+   the entry. There is no disk cache in v1.
+6. **Bounded** by the budgets in §14: time per entry, bytes read per entry,
+   and a cap of 5,000 scraped entries per location.
+7. **Cancelled** when the user leaves the location.
+8. **Fails per entry.** A raising `run` leaves that entry without fields and logs
+   a diagnostic. After 20 consecutive failures, scraping stops for this view
+   instance and the status bar says so.
+
+Order: v1 scrapes in listing order. Scraping visible entries first is a Should (§18).
+
+## 10. Rendering, actions, and the view contract
+
+### 10.1 Render
+
+- `render(state, data)` returns a view definition built from `ui.*` functions
+  (`view.md` §6–§7). It must be pure: no `fs` calls, no state mutation that
+  matters, and no time reads other than `data.now`. The host may call it at any
+  time and discards results that arrive after newer ones.
+- The host converts the returned tables into a typed `ViewNode` tree and
+  validates it: unknown element types reject the whole definition with a
+  diagnostic naming the element. Unknown properties warn and are ignored.
+- A definition contains **at most one template** (table, tree, or grid). The
+  template owns keyboard focus, selection gestures, and type-ahead for the view,
+  so two templates would compete for them.
+- Plugins style with **tokens only**: `tone = "muted"`, `size = "lg"`,
+  `gap = "md"`. There are no raw colours, pixel sizes, or fonts, so every view
+  keeps Morph's design language (`view.md` §3).
+
+### 10.2 Actions
+
+An action is a plain table attached to a widget: `{ type = "group", by = "tag" }`.
+Its values are strings, numbers, booleans, and nested tables of those, at most
+4 KiB in total.
+
+| Action | Handled by | Effect |
+|---|---|---|
+| `action.open(id)` → `{ type = "host.open", id = ... }` | Host | Folder: navigate into it. File: open it in its default application |
+| `action.select(ids)` → `{ type = "host.select", ids = {...} }` | Host | Replace the selection; ids not in the location are dropped |
+| Any other `type` | Plugin | Delivered to `update(state, action, data)` |
+
+- The `host.` prefix is reserved. A plugin action using it with an unknown name
+  is dropped with a diagnostic.
+- **Actions only originate from user interaction.** `update` returns state, not
+  actions, so a plugin cannot open files or navigate on its own.
+- `update` returning `nil` keeps the previous state. An error keeps the previous
+  state and logs a diagnostic.
+- Actions from a superseded render (an older sequence number) are dropped.
+
+### 10.3 Rules every view follows
+
+These are what keep the frame and the view consistent. Most are enforced by
+construction rather than by asking plugins to behave:
+
+| Rule | How it holds |
+|---|---|
+| The toolbar and status bar always know the selection | Selection is host state; templates update it, custom layouts use `action.select` |
+| Hidden entries are hidden when the toggle is off | The host never gives hidden entries to the plugin |
+| Opening is the same everywhere | Only `host.open` opens; the host implements it once |
+| A template shows every entry | Entries not placed in any group go to a trailing "Other" group (`view.md` §6.4) |
+| Views look like Morph | Tokens only, no raw styles (§10.1) |
+| A slow or broken view cannot freeze the window | Budgets (§14) and the failure state (`view.md` §5.2) |
+| A view cannot write to disk | There is no write API |
+
+One rule is a guideline only: a layout built purely from primitives can choose
+to show only some entries. The status bar's item count always comes from the
+host, so the frame stays truthful even when the view is selective.
+
+## 11. Host API (v1)
+
+| Namespace | Functions | Notes |
+|---|---|---|
+| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })` | Read-only, id-scoped. `read` returns a Lua string of bytes, at most 1 MiB per call |
+| `ui` | Templates `table`, `tree`, `grid`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
+| `action` | `open(id)`, `select(ids)` | Build reserved host actions |
+| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)` | Same formatting as the frame, so every view reads alike |
+| `log` | `info`, `warn`, `error` | To the plugin's diagnostic buffer. `print` is redirected here |
+| `host` | `api_version`, `platform` | Read-only facts |
+
+Fallible calls return `nil, err` with `err = { code = "...", message = "..." }`.
+Codes are the `EngineError` variant names (`NotFound`, `PermissionDenied`, …)
+plus `OutOfScope` (an id the host did not issue), `TooLarge`, `Timeout`, and
+`NotAvailable` (a function called in a phase that does not allow it). Calling a
+function that does not exist raises a catchable Lua error naming it.
+
+**What each phase may call:**
+
+| | `matches` | `init` | `render` | `update` | `scrape.wants` | `scrape.run` |
+|---|---|---|---|---|---|---|
+| `fs.*` | — | — | — | ✓ | — | ✓ |
+| `ui.*`, `action.*` | — | — | ✓ | — | — | — |
+| `fmt.*`, `log.*`, `host.*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+`fs` is allowed in `update` so a view can, for example, load a preview of the
+clicked file into its state. It blocks only the plugin's own thread.
+
+## 12. Sandbox
+
+| Lua library | Available |
+|---|---|
+| base | Yes, without `dofile`, `loadfile`, and `load` |
+| `string`, `table`, `math`, `utf8` | Yes |
+| `require` | Only modules inside the plugin directory: `require("views.cards")` → `views/cards.lua`. No `..`, no absolute paths, no C modules |
+| `io`, `os`, `debug`, `package.loadlib` | No |
+| `coroutine` | No in v1. Budgets are enforced by an instruction hook, and keeping one thread of execution per call keeps that enforcement simple to verify |
+
+## 13. Runtime model
+
+- **One OS thread per plugin**, which owns that plugin's `mlua::Lua`. `Lua` is
+  not `Send` (`tech.md`), so nothing else touches it.
+- Requests go in over `std::sync::mpsc`: `Load`, `Matches`, `Init`, `Render`,
+  `Update`, `Scrape(batch)`, `Reload`, `Shutdown`. Responses come back over
+  `tokio::sync::mpsc` and carry the request's sequence number.
+- One request is in flight per plugin. Render and update are prioritised over
+  queued scrape batches (§9.2).
+- `fs.*` calls from Lua block the plugin thread while the engine works on the
+  async runtime. They never block the UI thread.
+- A panic on a plugin thread is caught at the thread boundary and reported for
+  that plugin only.
+- **Reload** discards the plugin's Lua state, runs its entry script again, and
+  re-initialises its view instances. View state is lost; template state (sort,
+  scroll, expanded folders) is host-held and survives.
+
+## 14. Budgets
+
+| Limit | Default | On breach |
+|---|---|---|
+| `matches` | 1 M instructions, 10 ms | Scores 0 |
+| `init`, `render`, `update` | 50 ms wall clock | View instance fails (`view.md` §5.2) |
+| `scrape.run` per entry | 20 ms wall clock, 4 MiB read in total | That entry gets no fields |
+| `fs.read` per call | 1 MiB | `TooLarge` |
+| `fs.*` call duration | 2 s | `Timeout` |
+| Lua memory per plugin | 64 MiB (`Lua::set_memory_limit`) | Current call fails; diagnostic |
+| View definition | 5,000 nodes, depth 32, 4 KiB per text | Definition rejected |
+| Action payload | 4 KiB | Action dropped |
+| Scraped entries per location | 5,000 | Remaining entries stay unscraped; status bar says so |
+
+Time is checked by an instruction-count hook every 10,000 instructions, which
+also reads the wall clock. Every breach is a diagnostic, never a crash.
+
+## 15. Errors and diagnostics
+
+```rust
+pub enum RuntimeError {
+    Manifest { path: PathBuf, reason: String },
+    Load { plugin: PluginId, message: String },
+    Api { plugin: PluginId, function: String, message: String },
+    Budget { plugin: PluginId, phase: Phase, kind: BudgetKind },
+    Protocol { plugin: PluginId, message: String }, // invalid definition, action, or field
+    Data(EngineError),
+}
+```
+
+- Engine errors are wrapped, not flattened, so `PermissionDenied` stays
+  distinguishable from a plugin bug.
+- Each plugin has a ring buffer of 200 diagnostics: time, plugin, view, phase,
+  message, and a Lua traceback where there is one. File contents are never logged.
+- How failures look in the window (the failure card, Retry, "Use default
+  explorer", the diagnostics panel) is in `view.md` §5.2 and §4.4.
+
+## 16. Versioning
+
+- `api_version` is a major version as a string. The host accepts only its own major.
+- Additions within a major (new functions, new optional fields, new primitives)
+  keep old plugins working.
+- A deprecated function keeps working and logs a migration warning once per session.
+- A breaking change bumps the major, is recorded in this document, and updates
+  the shipped plugins in the same change.
+
+## 17. Shipped plugins
+
+| Plugin | Views | Demonstrates | Priority |
+|---|---|---|---|
+| `default-explorer` | `details` (table: name, size, type, modified), `tree`, `icons` (grid) | The default experience, built only from the public API. `matches` returns 1 | Must |
+| `notes` | `cards`: Markdown files as cards (title, excerpt, tags from YAML front matter), grouped by tag | A scraper, custom primitives, custom actions, and automatic selection by `matches` | Must |
+| `timeline` | `months`: entries grouped by modified month, with a per-month density bar | Grouping without a scraper | Should |
+
+Removing `default-explorer` must leave a working window that shows "No views
+available" in the view area (`view.md` §5.2). That is the proof that the
+default explorer has no privileged path.
+
+## 18. Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| P-001 | Discover plugins from the app's ordered directories; skip invalid ones with a diagnostic | Must |
+| P-002 | Validate manifests: required fields, id equals directory name, API major | Must |
+| P-003 | Run each plugin on its own thread with the sandbox of §12 | Must |
+| P-004 | Provide entry tables, `ctx`, and `data` as in §7, scoped by session ids | Must |
+| P-005 | Choose views by remembered choice, then score, then fallback (§8) | Must |
+| P-006 | Remember the chosen view per folder for the session | Must |
+| P-007 | Persist the chosen view per folder across restarts | Should |
+| P-008 | Convert and validate view definitions into `ViewNode` with the budgets of §14 | Must |
+| P-009 | Route host actions to the host and other actions to `update` | Must |
+| P-010 | Run scrapers progressively, batched, validated, cached, and cancellable (§9) | Must |
+| P-011 | Scrape visible entries first | Should |
+| P-012 | Enforce every budget in §14 as a recoverable diagnostic | Must |
+| P-013 | Keep a diagnostic buffer per plugin and expose it to the shell | Must |
+| P-014 | Reload one plugin without restarting the app | Must |
+| P-015 | Reload a plugin automatically when its files change (development) | Should |
+| P-016 | Warn once per session for deprecated API functions | Should |
+| P-017 | Ship `default-explorer` and `notes` using only the public API | Must |
+| P-018 | Ship `timeline` | Should |
+
+## 19. Testing
+
+| Layer | What it proves |
+|---|---|
+| Manifest unit tests | Invalid TOML, missing fields, id mismatch, API major mismatch, unknown keys |
+| Sandbox tests | `io`, `os`, `debug` absent; `require` cannot leave the plugin directory |
+| Worker contract tests | Fixture plugins under `crates/plugin-host/tests/fixtures/` exercise every phase, errors, reload, and shutdown without leaked threads |
+| Budget tests | Infinite loop, memory bomb, slow `fs` call, oversized definition: each yields a diagnostic and a live host |
+| Scraper tests | Progressive delivery, validation, cache invalidation on change, consecutive-failure cut-off, cancellation on navigation |
+| Property tests (`proptest`) | Arbitrary Lua values never panic the definition converter and yield a `ViewNode` or a `Protocol` error; arbitrary scraper results never panic field validation; generated manifests round-trip; arbitrary action payloads are accepted or dropped by the 4 KiB rule, never mis-routed |
+| Golden tests | Each shipped view renders a fixture folder to an expected `ViewNode` JSON, so schema drift shows up as a diff |
+| Boundary test | With `default-explorer` removed, the host starts and reports no views |
+
+## 20. Implementation slices
+
+| Slice | Deliverable | Depends on |
+|---|---|---|
+| P1 | Manifest, discovery, diagnostics buffer | — |
+| P2 | Plugin thread, request protocol, sandbox, budgets | P1 |
+| P3 | Data bridge: session ids, entry tables, `ctx`/`data`, `fs.*`, incremental entry updates | P2, engine v0.1 |
+| P4 | View registry, `matches`, selection policy, session memory | P3 |
+| P5 | `render`/`update`, definition → `ViewNode`, action routing | P4, `view-model` types (`view.md` §8) |
+| P6 | Scrapers | P5 |
+| P7 | `default-explorer` (Integration epic) | P5, view templates |
+| P8 | `notes` (Integration epic) | P6, view templates and primitives |
+| P9 | `timeline` (Integration epic, Should) | P5 |
+
+## 21. Decisions
+
+| # | Decision | Rationale |
+|---|---|---|
+| D1 | Plugins own the view area only; the frame is host-owned | A broken plugin cannot take the window with it, and every view shares one look |
+| D2 | Plugins are read-only in v1 | File operations are host frame actions, so no third-party code can destroy data |
+| D3 | Plugins build views from templates and primitives, not native Iced code | Lua cannot construct Rust widget types. Host-checked data keeps plugins safe and keeps golden tests possible |
+| D4 | Templates are data-bound to the host's entries | A 10,000-entry folder renders without 10,000 Lua-built nodes, and the node budget stays meaningful |
+| D5 | Host-owned selection | The toolbar, status bar, and file operations work identically in every view |
+| D6 | Session ids instead of paths in Lua | Scope is enforced by construction, and native paths (non-UTF-8 on Linux) never cross into Lua |
+| D7 | Scrapers in Lua only for v1 | No arbitrary program execution; a judge's machine needs nothing installed |
+| D8 | Progressive scraping | The first frame never waits on file contents |
+| D9 | `matches` returns a score | Lets a specialised view take over automatically while the default explorer stays the fallback |
+| D10 | Styling by tokens only | Plugins cannot drift from the design language |
+| D11 | One Lua state and one OS thread per plugin | Isolation, per-plugin memory limits, independent reload |
+| D12 | Actions only come from user interaction | A plugin cannot open files or navigate on its own |
+
+## 22. Open questions
+
+- External scrapers (Python and others): which permission model, and how is a
+  missing interpreter reported? Deferred past v1.
+- Should a view be able to declare a reduced set of entries (for example,
+  images only), with the status bar showing "12 of 40 items"?
+- Should scraped fields be cached on disk between sessions, and where?
+- Should plugins contribute context-menu entries in a later API version?
+
+## 23. Related documents
+
+- [Engine specification](engine.md) — the data contract under the plugin API
+- [View specification](view.md) — the frame, templates, primitives, and tokens
+- [Steering: plugin boundary](../../.kiro/steering/plugin-boundary.md) — authoring rules (to be updated to match this spec)
+- [Product steering](../../.kiro/steering/product.md)

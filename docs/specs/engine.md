@@ -1,15 +1,15 @@
 # Engine Specification — Core Filesystem Data Layer
 
-**Status:** Draft v0.1  
+**Status:** Draft v0.2 — v0.1 (read path, watching, hardening) is implemented; v0.2 adds file operations (§5.5–§5.8)  
 **Scope:** Engine core only  
 **Platforms:** Linux and Windows  
-**Last updated:** 2026-11-17
+**Last updated:** 2026-11-23
 
 ---
 
 ## 1. Purpose
 
-The engine core provides a platform-independent, read-only interface to filesystem data. It is the data foundation for higher layers. It does not render UI, load plugins, or mutate files in this version.
+The engine core provides a platform-independent interface to filesystem data and to the basic file operations a file explorer needs. It is the data foundation for higher layers. It does not render UI or load plugins.
 
 The core must answer questions such as:
 
@@ -19,7 +19,19 @@ The core must answer questions such as:
 - Can I read the bytes of a file?
 - What changed in a directory?
 
+And, from v0.2, perform these operations:
+
+- Create a folder.
+- Rename an entry.
+- Copy or move entries into a folder.
+- Move entries to the Trash / Recycle Bin, or delete them permanently.
+
 It must answer them through one common contract, with Linux and Windows behavior implemented behind that contract.
+
+**Who may call the operations.** Only the application shell. The plugin API
+(`docs/specs/plugin.md`) exposes no write access in v1: plugins read, the host
+writes. The engine itself does not know who its caller is; this is a rule of the
+layers above it.
 
 ## 2. Scope
 
@@ -35,13 +47,15 @@ It must answer them through one common contract, with Linux and Windows behavior
 - Optional change notifications
 - Common interfaces plus Linux and Windows implementations
 - DTOs suitable for a future plugin boundary
+- File operations (v0.2): create folder, rename, copy, move, trash, permanent delete, with progress and cancellation for the long-running ones
 
 ### Out of scope
 
 - View rendering, UI components, and layout
 - Plugin loading, Lua runtime, and plugin API
-- File mutations: create, rename, copy, move, delete, trash
-- Clipboard, drag/drop, and OS shell integration
+- Undo, and conflict policies other than "keep both" (§5.8)
+- Writing file *contents* (editing); the engine only creates files as copies
+- Clipboard, drag/drop, and OS shell integration, including launching a file in its default application (an app-shell concern)
 - Search, indexing, and caching
 - Icons, thumbnails, and file-type detection
 - Metadata extraction such as PDF, EXIF, git, or LSP data
@@ -88,8 +102,26 @@ Typical platform-specific responsibilities:
 - Symlink and reparse-point handling
 - Change notification implementation
 - Mapping OS errors to `EngineError`
+- Filename rules, no-replace rename, link creation, and Trash (v0.2)
 
 The shared local provider can implement listing, `stat`, and bounded reads using portable APIs, delegating only the OS-specific pieces.
+
+For v0.2 the same split applies: `engine-fs-local` owns the portable policy
+(walking a tree, copy chunking, conflict naming, cleanup, progress,
+cancellation), and the platform crates own the single OS calls it is built from.
+The SPI grows by these primitives:
+
+| SPI primitive | Job | Platform notes |
+|---|---|---|
+| `create_dir(path)` | Create one directory; fail if anything exists at `path` | Both: `mkdir` / `CreateDirectoryW` already refuse an existing name |
+| `rename_noreplace(from, to)` | Atomic rename that **never** replaces an existing `to` | Linux: `renameat2` with `RENAME_NOREPLACE` (rustix `renameat_with`). Windows: `MoveFileExW` **without** `MOVEFILE_REPLACE_EXISTING`. `std::fs::rename` replaces on both, so it is not used |
+| `open_read(path)` | Sequential reader for copying | Opens with the same share mode as `read_at` |
+| `create_new(path)` | Create and open a file for writing; fail if it exists | `O_CREAT \| O_EXCL` / `CREATE_NEW`. This is what makes "keep both" race-free |
+| `read_link(path)` / `create_symlink(target, path, kind)` | Copy a link as a link | Windows needs privilege or Developer Mode to create one |
+| `set_copied_meta(path, meta)` | Apply modified time and permission bits/attributes after a copy | Linux: mode bits. Windows: read-only and hidden attributes |
+| `remove_file(path)` / `remove_dir(path)` | Remove one file, link, or empty directory | Windows removes a directory symlink or junction with `remove_dir`, never touching its target |
+| `trash(path)` | Move one entry to the user's Trash / Recycle Bin | Both via the `trash` crate (§7) |
+| `validate_name(name)` | Apply this platform's filename rules (§5.7) | Pure function, no syscall |
 
 ## 4. Data model
 
@@ -272,8 +304,25 @@ pub enum EngineError {
     IsDirectory { path: VfsPath },
     Unsupported { operation: String },
     Io { kind: IoKind, message: String },
-    Cancelled, // reserved for E7 cancellation; nothing produces it in v0.1
+    Cancelled, // runtime shutdown cancelled the call (E7); a cancelled operation (§5.6)
     Internal { message: String },
+
+    // v0.2 — additive, so existing matches keep compiling.
+    AlreadyExists { path: VfsPath },
+    InvalidName { name: String, reason: NameRule },
+    DestinationInsideSource { source: VfsPath, destination: VfsPath },
+}
+
+#[non_exhaustive]
+pub enum NameRule {
+    Empty,              // "" after the caller's trimming
+    DotOrDotDot,        // "." or ".."
+    Separator,          // contains "/" (or "\" on Windows)
+    Nul,                // contains a NUL byte
+    ForbiddenCharacter(char), // Windows: < > : " | ? * or a control character
+    ReservedName,       // Windows: CON, PRN, AUX, NUL, COM1–COM9, LPT1–LPT9
+    TrailingDotOrSpace, // Windows
+    TooLong,            // over 255 bytes (Linux) or 255 UTF-16 units (Windows)
 }
 
 #[non_exhaustive]
@@ -296,6 +345,70 @@ Rules:
   a raw platform error type.
 - `EngineError` is `#[non_exhaustive]`: the plugin boundary needs additive
   variants, not breaking ones.
+- `InvalidName` carries a `NameRule` so the shell can say *why* a name is
+  refused ("names can't contain `:` on Windows") without parsing a string.
+- `AlreadyExists` maps `EEXIST` on Linux and `ERROR_ALREADY_EXISTS` /
+  `ERROR_FILE_EXISTS` on Windows. A directory that is not empty when it should
+  be (`ENOTEMPTY`, `ERROR_DIR_NOT_EMPTY`) is `Io { kind: Other }`; the walk in
+  §5.6 never relies on it.
+- A cross-device rename (`EXDEV`, `ERROR_NOT_SAME_DEVICE`) never reaches a
+  caller. It is the internal signal to fall back to copy-then-delete (§5.6).
+
+### 4.8 Operation DTOs (v0.2)
+
+```rust
+pub enum OperationKind {
+    Copy,
+    Move,
+    Trash,
+    DeletePermanently,
+}
+
+pub struct OperationRequest {
+    pub kind: OperationKind,
+    pub sources: Vec<VfsPath>,
+    /// The folder to copy or move into. `None` for `Trash` and `DeletePermanently`.
+    pub destination: Option<VfsPath>,
+}
+
+pub enum OperationEvent {
+    /// Throttled to at most one every 100 ms. Totals may grow while the
+    /// operation discovers work (a cross-device move only learns it must
+    /// copy when the rename fails).
+    Progress {
+        items_done: u64,
+        items_total: u64,
+        bytes_done: u64,
+        bytes_total: u64,
+        current: Option<VfsPath>,
+    },
+    /// Something inside a folder was left out, but the folder itself still
+    /// completes: a FIFO, a socket, a link Windows will not let us create.
+    Skipped { path: VfsPath, error: EngineError },
+    /// One top-level source failed. Anything the engine created for it was
+    /// removed again (§5.6); the source is untouched.
+    ItemFailed { source: VfsPath, error: EngineError },
+    /// Always the last event, exactly once.
+    Finished(OperationSummary),
+}
+
+pub struct OperationSummary {
+    /// One per top-level source that succeeded. `result` is the new entry for
+    /// a copy or move, `None` for trash and delete.
+    pub completed: Vec<CompletedItem>,
+    pub failed: u64,
+    pub skipped: u64,
+    pub cancelled: bool,
+}
+
+pub struct CompletedItem {
+    pub source: VfsPath,
+    pub result: Option<Entry>,
+}
+```
+
+"Item" always means one **top-level** source, the thing the user selected.
+Copying a folder of 1,000 files is one item with 1,000 files' worth of bytes.
 
 ## 5. Core interface
 
@@ -325,6 +438,19 @@ pub trait Vfs: Send + Sync {
         path: &VfsPath,
         options: WatchOptions,
     ) -> Result<WatchHandle>;
+
+    // v0.2 — file operations. Default bodies return
+    // `Unsupported { operation: "<name>" }`, so a read-only provider (a future
+    // archive or remote provider) implements none of them.
+
+    async fn create_dir(&self, parent: &VfsPath, name: &str) -> Result<Entry>;
+
+    async fn rename(&self, path: &VfsPath, new_name: &str) -> Result<Entry>;
+
+    /// Starts a copy, move, trash, or permanent delete and returns at once.
+    /// Validation failures that apply to the whole request (§5.6, step 1)
+    /// return `Err` here; everything after that arrives as events.
+    async fn start(&self, request: OperationRequest) -> Result<OperationHandle>;
 }
 ```
 
@@ -430,6 +556,157 @@ inotify watch descriptor on Linux, a `ReadDirectoryChangesW` request on Windows.
 Dropping the handle must stop the underlying watch, and `close()` must be safe to
 call twice.
 
+### 5.5 Create folder and rename (v0.2)
+
+Both are short, single-syscall operations, so they are plain async calls that
+return the resulting `Entry`.
+
+```text
+create_dir(parent = /home/ana/papers, name = "2026")
+  1. validate_name("2026")                 → InvalidName on failure
+  2. parent.join("2026"), check scope      → InvalidPath on escape
+  3. platform create_dir                   → AlreadyExists if the name is taken
+  4. lstat the new directory               → the returned Entry
+```
+
+- `name` is a `&str`: it comes from a person typing, and typed text is always
+  valid Unicode. The engine does not trim it; the shell trims before calling.
+- `create_dir` never picks another name. Choosing "New folder (2)" when
+  "New folder" exists is the shell's job: it retries on `AlreadyExists`.
+- `rename` keeps the entry in its folder. Moving to another folder is a `Move`
+  operation, not a rename.
+- `rename` **never replaces** an existing entry: a taken name returns
+  `AlreadyExists`. Renaming to the current name is a no-op returning the
+  current `Entry`.
+- A case-only rename (`notes.txt` → `Notes.txt`) must succeed on Windows, where
+  the two names are the same entry. On Linux they are two different names and
+  this is an ordinary rename.
+- The returned `Entry` has a **new `EntryId`**, because the id is derived from
+  the path (§4.1). The watch reports the same change as `Renamed`, so a view can
+  keep the selection on it.
+
+### 5.6 Copy, move, trash, delete (v0.2)
+
+These can take minutes, so `start` returns an `OperationHandle` that streams
+`OperationEvent`s, shaped like `WatchHandle`:
+
+```rust
+impl OperationHandle {
+    pub async fn next(&mut self) -> Option<OperationEvent>; // None after Finished
+    pub fn cancel(&self);                                    // safe to call twice
+}
+```
+
+Dropping the handle cancels the operation. Each operation runs on its own
+blocking thread. The engine does not queue operations; running them one at a
+time is the shell's choice.
+
+**Step 1 — request validation** (returns `Err` from `start`, nothing touched):
+
+- Every source and the destination are within the provider scope.
+- `destination` is an existing directory (`NotDirectory` otherwise), and is
+  `Some` exactly for `Copy` and `Move`.
+- The destination is not a source and not inside a source directory:
+  copying `/home/ana/photos` into `/home/ana/photos/2026` would never end
+  (`DestinationInsideSource`).
+- Duplicate sources are collapsed. An empty source list finishes at once.
+
+**Step 2 — per item, in request order:**
+
+| Kind | What happens to one item |
+|---|---|
+| `Copy` | Walk the source without following links. Create each directory with `create_dir` and each file with `create_new`, copying in 1 MiB chunks, then apply `set_copied_meta`. Links are recreated as links with the same target text. |
+| `Move` | Try `rename_noreplace` into the destination. On the same disk this is one atomic step and the item is done. On a cross-device error, fall back to `Copy` of the item, then delete the source with the `DeletePermanently` walk. |
+| `Trash` | One platform `trash` call per item. |
+| `DeletePermanently` | Walk depth-first without following links: remove files and links with `remove_file`, then each emptied directory with `remove_dir`. |
+
+**Rules that keep data safe:**
+
+1. **Nothing is overwritten.** A name conflict in the destination is resolved
+   by "keep both" (§5.8), never by replacing.
+2. **A move never loses the source.** In the cross-device fallback the source is
+   deleted only after the whole item was copied. If deleting the source then
+   fails part-way, the item is reported as `ItemFailed`: both copies exist, and
+   no data is lost.
+3. **Failed or cancelled items are rolled back.** For `Copy` and the copy half
+   of `Move`, the engine records every entry it created for the item and
+   removes them again, deepest first. It never removes anything it did not
+   create. A rollback that itself fails is reported in the `ItemFailed` error.
+4. **Links are never followed.** A link is copied as a link, moved by rename,
+   and deleted as the link itself. Following one could copy or delete
+   everything it points at, including `/`.
+5. **Special files are never opened.** Opening a FIFO for reading blocks forever.
+   FIFOs, sockets and device nodes (`EntryKind::Other`) are `Skipped` with
+   `Unsupported { operation: "copy.special_file" }`.
+6. **Deleting removes, it does not repair.** A Windows read-only file refuses
+   deletion; the item fails with `PermissionDenied`. The engine does not clear
+   attributes to force it.
+
+**Cancellation** is checked between chunks and between entries. A `Trash` call
+is one OS call per item and cannot be interrupted, so cancelling takes effect
+before the next item. After cancellation the current item is rolled back
+(rule 3), completed items stay done, and `Finished` reports `cancelled: true`.
+
+**Progress.** Before copying an item the engine walks it once to count files and
+bytes, so `items_total` and `bytes_total` are known before the bytes move. The
+counting walk is itself cancellable.
+
+**What a copy keeps and drops.** It keeps file contents, the modified time,
+Linux permission bits, and the Windows read-only and hidden attributes. It drops
+owners, ACLs (Access Control Lists), extended attributes, Windows alternate data
+streams, and sparseness. Hard links are copied as independent files. These are
+the costs of a portable chunked copy, which is what makes progress and
+cancellation possible.
+
+**Watching.** The engine does nothing special for its own changes: they arrive
+through `watch` like anyone else's, so a view updates without extra code. One
+Windows interaction matters to the shell: an open watch inside a folder blocks
+renaming or moving that folder's **ancestors** (§7.2). The shell closes watches
+under a path before renaming, moving, or deleting it.
+
+### 5.7 Filename rules (v0.2)
+
+A new name (from `create_dir`, `rename`, or conflict naming) is checked by the
+rule set of the platform the engine runs on:
+
+| Rule | Linux | Windows |
+|---|---|---|
+| Not empty, not `.` or `..` | ✓ | ✓ |
+| No separator | `/` | `/` and `\` |
+| No NUL | ✓ | ✓ |
+| No `< > : " \| ? *` or control characters 0–31 | — | ✓ |
+| Not a reserved device name, with or without an extension (`CON`, `nul.txt`, `COM1`) | — | ✓, case-insensitive |
+| Does not end in a dot or a space | — | ✓ |
+| Length | ≤ 255 bytes | ≤ 255 UTF-16 units |
+
+Windows can *reach* names that break these rules through `\\?\` paths (§7.2),
+and v0.1 lists them correctly. The engine does not *create* them, because most
+Windows programs, including Explorer, cannot open them afterwards.
+
+### 5.8 Conflict naming — "keep both" (v0.2)
+
+When a copy or move would land on a taken name, the engine tries numbered
+variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
+
+| Source name | Taken | Result |
+|---|---|---|
+| `report.pdf` | `report.pdf` | `report (1).pdf` |
+| `report.pdf` | `report.pdf`, `report (1).pdf` | `report (2).pdf` |
+| `photos` (folder) | `photos` | `photos (1)` |
+| `.bashrc` | `.bashrc` | `.bashrc (1)` — a leading dot is not an extension |
+| `archive.tar.gz` | `archive.tar.gz` | `archive.tar (1).gz` — only the last extension is kept apart |
+
+- The suffix is checked with the same atomic create that does the work, not
+  with a separate "does it exist?" call, so two operations racing for the same
+  name cannot both win.
+- Only the top-level item is renamed; everything inside a copied folder keeps
+  its name.
+- Copying into the same folder the item came from is the common case:
+  `report.pdf` becomes `report (1).pdf`.
+- Moving an item into the folder it is already in is a no-op, reported as
+  completed with the unchanged entry.
+- Attempts stop at `(9999)` with `AlreadyExists`.
+
 ## 6. Functional requirements
 
 | ID | Requirement | Priority |
@@ -448,6 +725,14 @@ call twice.
 | E-FS-012 | Support cancellation of long-running requests | Should |
 | E-FS-013 | Run the same contract tests on Linux and Windows CI | Must |
 | E-FS-014 | Keep `engine-core` free of UI, plugin, and platform dependencies | Must |
+| E-FS-015 | Create a folder; fail with `AlreadyExists` when the name is taken (v0.2) | Must |
+| E-FS-016 | Rename an entry within its folder without ever replacing another entry; case-only renames work on Windows (v0.2) | Must |
+| E-FS-017 | Validate new names against the platform's rules and report the broken rule (v0.2) | Must |
+| E-FS-018 | Copy and move entries into a folder with "keep both" conflict naming (v0.2) | Must |
+| E-FS-019 | Fall back to copy-then-delete for a cross-device move without ever losing the source (v0.2) | Must |
+| E-FS-020 | Move entries to the Trash / Recycle Bin (v0.2) | Must |
+| E-FS-021 | Delete entries permanently without following links (v0.2) | Must |
+| E-FS-022 | Report progress for long operations and cancel them, rolling back the current item (v0.2) | Must |
 
 ## 7. Platform-specific requirements
 
@@ -460,6 +745,17 @@ call twice.
 - Reject a path whose bytes reach `PATH_MAX` (4096) with `InvalidPath` before
   the syscall, so `stat`, `list`, `read` and `watch` agree; never truncate or
   resolve a different path.
+- No-replace rename uses `renameat2(RENAME_NOREPLACE)` through rustix's
+  `renameat_with`. Some filesystems (older NFS, some FUSE mounts) reject the
+  flag with `EINVAL`; the platform then falls back to "check, then rename" and
+  the race window is documented, not hidden.
+- Trash follows the freedesktop.org Trash specification through the `trash`
+  crate: `~/.local/share/Trash` for the home filesystem, `$topdir/.Trash-$uid`
+  on other mounts. A location with no usable trash returns
+  `Unsupported { operation: "trash" }` for that item, and the shell offers a
+  permanent delete instead. **Unverified:** what `trash` 5.4 does on a mount
+  without a writable trash directory — whether it fails or copies the file
+  across devices into the home trash. A test must pin this before E10 closes.
 - Watching uses the safe `rustix` inotify API.
 - The registered mask is exactly `IN_CREATE | IN_DELETE | IN_MODIFY |
   IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF |
@@ -508,6 +804,29 @@ call twice.
   it. Deleting the parent, and renaming or deleting the watched directory
   itself, still work.
 - Defer ACL and owner details.
+- No-replace rename is `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` and
+  without `MOVEFILE_COPY_ALLOWED`, so a cross-volume move fails with
+  `ERROR_NOT_SAME_DEVICE` and the portable fallback takes over. `std` has no
+  non-replacing rename on Windows, so this call needs `windows-sys` and one new
+  file on the approved-`unsafe` list (`crates/engine-core/tests/unsafe_policy.rs`).
+- A case-only rename succeeds even though the "target" exists, because the
+  target is the source itself.
+- Trash uses the shell's Recycle Bin through the `trash` crate, which drives a
+  COM (Component Object Model) API; it runs on the operation's own blocking
+  thread. Shell APIs do not accept `\\?\` paths, so the plain form is passed.
+- Removable and network drives often have no Recycle Bin. The shell's normal
+  behaviour there is to delete permanently, which must never happen
+  silently. The platform returns `Unsupported { operation: "trash" }` for
+  entries on a `Removable` or `Network` root without calling the shell, and the
+  shell then asks for a permanent delete. **Unverified:** whether `trash` 5.4
+  can delete permanently without asking on a fixed drive whose Recycle Bin is
+  disabled or full. Pin this in the VM before E10 closes.
+- Creating a symbolic link needs `SeCreateSymbolicLinkPrivilege` or Developer
+  Mode. Without it, copying a link is `Skipped` with `PermissionDenied`.
+  Junctions are `Skipped` with `Unsupported { operation: "copy.junction" }` in
+  v0.2; moving one on the same volume is a rename and works.
+- Deleting a file opened elsewhere without `FILE_SHARE_DELETE` fails with
+  `Io { kind: Busy }`.
 - Verbatim paths (`\\?\`) are accepted by `VfsPath` but not lexically folded: the OS
   reads their `..` literally, so folding would change their meaning. A provider that
   needs long-path support normalises the path before constructing a handle.
@@ -517,7 +836,9 @@ call twice.
 - The same `Vfs` contract applies on both platforms.
 - DTO shapes and error variants are identical.
 - Pagination semantics are identical.
-- Differences are limited to root discovery, native path handling, attribute mapping, and watching.
+- Differences are limited to root discovery, native path handling, attribute mapping, watching, filename rules, link creation, and Trash.
+- Operation semantics (§5.6–§5.8) are identical: the walk, conflict naming,
+  rollback, progress, and cancellation are portable code in `engine-fs-local`.
 - `VfsPath::resolve` clamps `..` at its floor and rejects absolute names passed to
   `join`. Traversal is therefore **absorbed, not reported**: it does not raise an
   error. Providers must call `is_within` against the session root before touching
@@ -533,6 +854,8 @@ call twice.
 - **Observability:** errors include the operation and path context needed for diagnosis.
 - **No caching in v0.1:** correctness first. A cache may be added behind the provider contract later.
 - **No raw platform types in core DTOs:** platform details stay behind the platform boundary.
+- **No silent data loss (v0.2):** no operation replaces an existing entry, a move deletes its source only after a complete copy, and nothing the engine did not create is removed during rollback.
+- **Bounded memory for copies (v0.2):** a copy holds one 1 MiB chunk per operation, whatever the file size.
 
 ## 9. Testing and acceptance
 
@@ -560,6 +883,25 @@ At minimum, test:
 - Files at the read boundary and beyond it
 - Files that change during a watch, described by `FixtureChange` and applied
   through `FixtureFactory::apply`
+- v0.2 operations: name conflicts, a copy into the source's own folder, a
+  folder copied into its own subfolder, a cross-device move (a `tmpfs` mount on
+  Linux; a second virtual disk in the Windows VM), links inside a copied folder,
+  a FIFO inside a copied folder, a read-only file, a file locked by another
+  handle, invalid names per platform, and a case-only rename
+
+The fake platform gains every v0.2 SPI primitive, including a scripted
+"cross-device" boundary and injectable failures, so the contract suite proves
+rollback and fallback without a real second disk.
+
+Property-based tests for v0.2:
+
+- Conflict naming always yields a name that passes `validate_name`, differs
+  from every taken name, and keeps the original extension.
+- For any tree and any failure point injected by the fake platform, a failed
+  or cancelled copy leaves the destination exactly as it was before the item
+  started, and the source unchanged.
+- For any tree, a successful copy produces a destination tree with the same
+  names, kinds, sizes, and bytes as the source.
 
 ### 9.3 Acceptance criteria
 
@@ -578,6 +920,20 @@ The engine core is accepted for v0.1 when:
 - [ ] `engine-core` has no dependency on UI, plugin runtime, or platform crates.
 - [ ] `cargo test` runs the core contract suite from a clean checkout.
 
+The engine is accepted for v0.2 when, on Linux and in the Windows VM:
+
+- [ ] `create_dir` and `rename` return the new `Entry`, refuse taken names with `AlreadyExists`, and refuse invalid names with the broken `NameRule`.
+- [ ] A case-only rename works on Windows.
+- [ ] Copying `report.pdf` into its own folder produces `report (1).pdf`.
+- [ ] Copying a folder into its own subfolder is refused with `DestinationInsideSource` before anything is written.
+- [ ] A cross-device move leaves exactly one complete copy, at the destination.
+- [ ] Cancelling a large copy stops it within one chunk and leaves no partial file.
+- [ ] A link inside a copied folder is recreated as a link (or `Skipped` on Windows without privilege) and its target is never copied.
+- [ ] `Trash` puts the entry in the OS Trash / Recycle Bin, where the user can restore it.
+- [ ] `Trash` on a removable or network drive returns `Unsupported("trash")` and deletes nothing.
+- [ ] `DeletePermanently` on a folder containing a link removes the link and leaves its target intact.
+- [ ] Every v0.2 contract test passes against the fake platform, Linux, and Windows.
+
 ## 10. Implementation slices
 
 | Slice | Deliverable | Depends on |
@@ -588,15 +944,19 @@ The engine core is accepted for v0.1 when:
 | E4 | Windows `PlatformFs` and read path (done) | E1, E2 |
 | E5 | Cross-platform CI and integration fixtures | E3, E4 |
 | E6 | Change notifications on both platforms (done) | E3, E4 |
-| E7 | Hardening: non-UTF-8 names, long paths, large directories, cancellation | E5, E6 |
+| E7 | Hardening: non-UTF-8 names, long paths, large directories, cancellation (done) | E5, E6 |
+| E8 | Contract for operations: new `Vfs` methods and DTOs, error variants, name rules, fake platform primitives, contract cases. `create_dir` and `rename` on both platforms | E7 |
+| E9 | Copy and move: the portable walk, chunked copy, conflict naming, rollback, cross-device fallback, progress, cancellation | E8 |
+| E10 | Trash and permanent delete on both platforms, including the removable/network refusal | E8 |
 
-E3 and E4 can proceed in parallel once E1 and E2 are stable.
+E3 and E4 can proceed in parallel once E1 and E2 are stable. E9 and E10 can
+proceed in parallel once E8 is stable.
 
 ## 11. Decisions
 
 | # | Decision | Rationale |
 |---|---|---|
-| D1 | v0.1 is read-only | Establish the data contract before mutation and undo semantics |
+| D1 | v0.1 is read-only. **Superseded by D13 for v0.2** | Establish the data contract before mutation and undo semantics |
 | D2 | One common `Vfs` trait | Prevent Linux and Windows behavior from diverging |
 | D3 | Platform code behind `PlatformFs` | Keep OS-specific logic isolated and testable |
 | D4 | Opaque IDs, lossy display strings | Handle non-UTF-8 names and future virtual providers safely |
@@ -608,6 +968,13 @@ E3 and E4 can proceed in parallel once E1 and E2 are stable.
 | D10 | Events are applied as state updates keyed by `EntryId` | One rule covers merging, atomic saves, hidden filtering, and a late `lstat` failure without snapshots |
 | D11 | Watching is non-recursive only; `recursive: true` returns `Unsupported("watch.recursive")` | inotify needs one watch per directory with a race on new subdirectories, so a non-recursive contract both platforms meet is better than two different behaviours |
 | D12 | Debounce defaults: 100 ms, clamped to 10 ms through `watch_debounce_max` (2 s), with a cap of ten times the debounce | Swallows an editor's save sequence, stays responsive, and still fires under continuous writes |
+| D13 | v0.2 adds create folder, rename, copy, move, trash, and permanent delete, called only by the shell | Multi-select plus copy, cut, paste, rename and delete are what make an application recognisably a file explorer. Keeping writes out of the plugin API keeps a third-party plugin from destroying data |
+| D14 | Operations are methods on `Vfs` with `Unsupported` default bodies, not a second trait | One trait object (`Box<dyn Vfs>`) stays the shell's only handle, and a read-only provider implements nothing extra |
+| D15 | Conflicts resolve as "keep both" only | Never destroys data and needs no dialog. "Replace" and "skip" can be added later as a conflict-policy field on `OperationRequest` |
+| D16 | Portable chunked copy instead of `std::fs::copy` / `CopyFileExW` | Progress and cancellation inside a single large file, and identical behaviour on both platforms. Costs ADS, xattrs, ACLs, and sparseness (§5.6) |
+| D17 | Trash through the `trash` crate (5.4, MIT), behind the `trash` SPI primitive | One maintained implementation of the freedesktop spec and the Recycle Bin. Its `unsafe` stays in the dependency, as with `notify` |
+| D18 | No undo in v0.2 | Trash already makes a delete recoverable. Undo needs an operation journal that is out of the POC's time budget |
+| D19 | Per-item rollback of what the engine created | A failed or cancelled item leaves no half-copied folder, and rollback can never delete user data because it only removes entries it created |
 
 ## 12. Open questions
 
@@ -617,6 +984,9 @@ Still open:
 - Should file reads eventually become streaming rather than bounded chunks?
 - Should the engine expose basic Unix mode and Windows attribute bits, or keep them entirely platform-internal?
 - When should the first non-local provider be introduced: archives, remote, or virtual folders?
+- (v0.2) Which further conflict policies, after "keep both": replace, skip, or ask per item?
+- (v0.2) Should a copy on Windows use `CopyFileExW` with its progress callback to keep alternate data streams, at the cost of a second code path?
+- (v0.2) Should the engine offer recursive folder size, so the status bar can show the size of a selected folder?
 
 ### Resolved by the MOR-5 review (2026-11-17)
 
@@ -648,3 +1018,5 @@ Still open:
 
 - [Project README](../../README.md)
 - [References index](../references/README.md)
+- [Plugin specification](plugin.md) — the read-only plugin API built on this contract
+- [View specification](view.md) — the window frame that triggers file operations
