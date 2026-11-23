@@ -90,6 +90,9 @@ fn meta_from(path: &Path, md: &fs::Metadata) -> PlatformMeta {
         readonly: md.permissions().readonly(),
         hidden: is_hidden(path.file_name(), md),
         link_target,
+        // A `std`-only double cannot read a link's stored name; it makes no
+        // claim, exactly as a real platform may.
+        on_disk_name: None,
     }
 }
 

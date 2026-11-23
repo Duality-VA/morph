@@ -124,6 +124,11 @@ Rules:
 - Operations use `EntryId` or `VfsPath`, never a display string.
 - The identity key is derived from a symlink-resolved path in v0.1; native file
   IDs, which would also survive renames and hard links, are a future improvement.
+- A link's final component is the one exception: resolving it would give the link
+  its target's identity. The platform reports the link's own stored component
+  when it can read it without following the link; a platform that cannot makes no
+  claim, and the caller's spelling is used. Files and directories stay fully
+  resolved.
 - Non-UTF-8 names on Linux must not be corrupted. The engine keeps the native path internally and exposes a lossy display name. `VfsPath::file_name` returns the native `OsStr`; `display_name` is the lossy form.
 
 ### 4.2 Root
@@ -403,6 +408,15 @@ call twice.
 
 - Discover drive letters and the user home directory.
 - Support long paths and the `\\?\` prefix where required.
+- Query a volume label for a fixed or removable drive. Do not query a mapped
+  network drive or an optical drive: a disconnected share or empty optical media
+  can stall startup. Run every label query with `SEM_FAILCRITICALERRORS` so it
+  cannot raise a system dialog.
+- Keep plain paths inside the engine and rewrite an absolute disk or UNC path to
+  its `\\?\` form immediately before each OS call, so names Win32 rewrites (a
+  trailing dot or space, device names such as `nul.txt`) remain reachable. A path
+  still containing `..` is not converted, because the verbatim namespace reads it
+  literally.
 - Hidden is `FILE_ATTRIBUTE_HIDDEN` alone. `FILE_ATTRIBUTE_SYSTEM` is metadata,
   not hiddenness, so `C:\Windows\Fonts` stays visible, as it is in Explorer.
 - `FILE_ATTRIBUTE_READONLY` is a file rule. On a folder it records a

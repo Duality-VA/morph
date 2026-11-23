@@ -7,9 +7,10 @@
 //! same string, which is what keeps their ids in agreement.
 //!
 //! For a link the final component is never resolved, so a link's id comes from
-//! its own typed name and never from its target. That is why the case guarantee
-//! covers files and directories only: reading a link's on-disk name without
-//! following it needs an SPI addition.
+//! its own name and never from its target. The platform reports that name in
+//! [`PlatformMeta::on_disk_name`](crate::spi::PlatformMeta) when it can read it
+//! without following the link; a platform that cannot makes no claim, and the
+//! caller's spelling is used instead.
 
 use std::ffi::OsStr;
 use std::path::Path;

@@ -209,6 +209,7 @@ pub struct PlatformMeta {
     pub readonly: bool,
     pub hidden: bool,                 // platform rule: dotfile on Linux, attributes on Windows
     pub link_target: Option<PathBuf>, // read from the link, never followed
+    pub on_disk_name: Option<OsString>, // stored final component, when the platform can read it
 }
 
 pub struct PlatformRead {
@@ -230,6 +231,9 @@ These go into the crate-level `//!` docs as the SPI contract for E3/E4 authors.
 1. No method panics on any input. OS errors map through `PlatformError::from_io`
    unless the platform has a more precise classification.
 2. `lstat` never follows the final component. Parent components may be resolved.
+   When it can read the entry's stored final component without following it, it
+   reports that spelling in `PlatformMeta::on_disk_name`; `None` means the
+   platform makes no claim, and EFL uses the caller's spelling.
 3. `DirCursor` never yields `.` or `..`, never returns more than `max` entries,
    and stays exhausted once it returns an empty batch.
 4. `read_at` returns at most `max_bytes` bytes. An offset at or past the end
@@ -301,7 +305,8 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> { /* below */ }  // [MOR-5]
 check_scope
 meta = blocking("stat", path, |p| p.lstat(native))
 if meta.kind == Symlink:
-    canonical = p.canonicalize(parent).join(typed_name)  // a link keeps its own name
+    name      = meta.on_disk_name or typed_name   // stored spelling when the platform reports it
+    canonical = p.canonicalize(parent).join(name) // a link keeps its own name
 else:
     canonical = p.canonicalize(native)                   // on-disk spelling, case included
 name = canonical.file_name() or the typed name
@@ -313,8 +318,10 @@ path, not for its parent. For a file or a directory the whole path is
 canonicalised, which gives the on-disk spelling: two spellings of one entry share
 an id, the id matches the one `list` derives from `canonical(folder) + name`, and
 the display name is what is on disk rather than what the caller typed. A link
-keeps the typed final component, because resolving it would hand the link its
-target's identity (MOR-6 decision 5).
+keeps its own final component, because resolving it would hand the link its
+target's identity (MOR-6 decision 5). When the platform can read that component
+without following the link it reports it in `on_disk_name`; otherwise the typed
+name is all there is.
 
 ### `read(path, options)`
 
@@ -435,7 +442,7 @@ v0.1 only documents the plan (decision 21).
 
 ```text
 identity(file or directory) = EntryId::from_canonical_path(canonical(path))        // on-disk spelling
-identity(link)              = EntryId::from_canonical_path(canonical(parent) / typed_name)
+identity(link)              = EntryId::from_canonical_path(canonical(parent) / on_disk_name or typed_name)
 ```
 
 - For a **file or a directory** the whole path is canonicalised, so the id follows
@@ -444,8 +451,10 @@ identity(link)              = EntryId::from_canonical_path(canonical(parent) / t
   prefix.
 - The **final component of a link is not resolved**, so a symlink's id comes from
   the link's parent plus the link's own name, never from its target (AC-9). The
-  consequence is honest and documented: case-folding a link's own name needs the
-  on-disk name without following the link, which the SPI cannot express yet.
+  name is the platform's `on_disk_name` when it reports one; a platform that
+  cannot read the stored spelling without following the link reports `None`, and
+  the caller's spelling is used. Linux reports `None`; Windows reports the
+  stored spelling from `FindFirstFileW`.
 - Lexical spellings such as `a/./b/..` are normalised by `VfsPath` before EFL
   sees them [MOR-5].
 - `Entry.path` keeps the caller's spelling (`dir.join(name)`), so navigation

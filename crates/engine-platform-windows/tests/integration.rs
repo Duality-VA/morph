@@ -9,7 +9,7 @@
 
 mod support;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
@@ -282,6 +282,180 @@ fn a_junction_is_reported_as_a_link_and_its_traversal_follows_windows_policy() {
     }
 }
 
+/// MOR-14 B: a link's identity uses the stored final component, so the same
+/// link reached through another case spelling still matches `list`.
+#[test]
+fn a_link_id_uses_the_stored_name_not_the_typed_spelling() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target");
+    fs::create_dir(&target).expect("create target");
+
+    let link = dir.path().join("MyLink");
+    let status = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .status()
+        .expect("run mklink");
+    assert!(status.success(), "a standard user can create a junction");
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "MyLink")
+        .expect("the junction is listed under its stored name");
+    assert_eq!(listed.kind, EntryKind::Symlink);
+
+    // `mylink` is the same entry to Windows, but a different string to the
+    // engine unless the platform supplies the stored spelling.
+    let typed = vfs_path(&dir.path().join("mylink"));
+    let stat = runtime
+        .block_on(fs.stat(&typed))
+        .expect("stat the link through another spelling");
+
+    assert_eq!(
+        stat.id, listed.id,
+        "one link must have one id whatever the spelling"
+    );
+    assert_eq!(
+        stat.display_name, "MyLink",
+        "the stored spelling is what stat reports"
+    );
+    assert!(
+        stat.symlink_target.is_some(),
+        "the link still reports its target without being followed"
+    );
+}
+
+/// Creates a junction, returning whether the OS accepted it.
+fn make_junction(link: &Path, target: &Path) -> bool {
+    Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Creates a junction whose own name is kept exactly as written.
+///
+/// `mklink` strips a trailing dot or space from its argument before the
+/// filesystem sees it, so it cannot create such a name. PowerShell passes the
+/// verbatim path through unchanged.
+fn make_junction_exact(link: &Path, target: &Path) -> bool {
+    let script = format!(
+        "New-Item -ItemType Junction -Path '{}' -Target '{}' -ErrorAction Stop | Out-Null",
+        link.display(),
+        target.display()
+    );
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// MOR-14 B + C: a link whose own name is one Win32 would rewrite still has a
+/// stable identity, because the stored name is read through the verbatim form.
+#[test]
+fn a_link_named_with_a_trailing_dot_is_listed_and_stat_ed() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target");
+    fs::create_dir(&target).expect("create target");
+
+    let odd = dir.path().join("Link.");
+    assert!(
+        make_junction_exact(&verbatim(&odd), &target),
+        "the fixture needs the verbatim form to keep the trailing dot"
+    );
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "Link.")
+        .expect("the link is listed under its stored name");
+    assert_eq!(listed.kind, EntryKind::Symlink);
+
+    let stat = runtime
+        .block_on(fs.stat(&vfs_path(&odd)))
+        .expect("stat the trailing-dot link");
+    assert_eq!(stat.id, listed.id, "list and stat must agree");
+    assert_eq!(stat.display_name, "Link.");
+    assert!(stat.symlink_target.is_some());
+}
+
+/// MOR-14 B: in a case-sensitive directory two links may differ only by case.
+/// The stored-name lookup must keep them apart rather than collapse them.
+#[test]
+fn two_links_differing_only_in_case_stay_distinct() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    // Per-directory case sensitivity is opt-in, so enable it on the empty
+    // temp dir. A host that cannot do this reports it instead of passing.
+    let enabled = Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(dir.path())
+        .arg("enable")
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !enabled {
+        eprintln!(
+            "SKIP two_links_differing_only_in_case_stay_distinct: this host cannot enable \
+             per-directory case sensitivity, so the case-sensitive claim has nothing to assert"
+        );
+        return;
+    }
+
+    let target = dir.path().join("target");
+    fs::create_dir(&target).expect("create target");
+    for name in ["MyLink", "mylink"] {
+        assert!(
+            make_junction(&dir.path().join(name), &target),
+            "a case-sensitive directory must accept both spellings"
+        );
+    }
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let my = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "MyLink")
+        .expect("MyLink is listed");
+    let lower = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "mylink")
+        .expect("mylink is listed");
+    assert_ne!(
+        my.id, lower.id,
+        "two real entries that differ only by case must not share an id"
+    );
+
+    for entry in [my, lower] {
+        let stat = runtime
+            .block_on(fs.stat(&entry.path))
+            .expect("stat each link");
+        assert_eq!(stat.id, entry.id, "list and stat must agree");
+        assert_eq!(
+            stat.display_name, entry.display_name,
+            "each link keeps its own spelling"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // AC 7: long paths
 // ---------------------------------------------------------------------------
@@ -363,6 +537,20 @@ fn read_bounds_report_eof_through_the_provider() {
     let past_end = read(8, 1);
     assert!(past_end.bytes.is_empty());
     assert!(past_end.eof, "an offset at the end is eof, not an error");
+
+    // A zero-byte request is a probe: it reports the size position without
+    // reading, and still resolves the path.
+    let probe_start = read(0, 0);
+    assert!(probe_start.bytes.is_empty());
+    assert!(!probe_start.eof);
+    let probe_end = read(8, 0);
+    assert!(probe_end.bytes.is_empty());
+    assert!(probe_end.eof, "a probe at the end reports eof");
+
+    // Past the end, with a non-zero request.
+    let beyond_end = read(9, 4);
+    assert!(beyond_end.bytes.is_empty());
+    assert!(beyond_end.eof);
 
     // A directory is refused before any open, so it never looks like a denial.
     match runtime.block_on(fs.read(
@@ -550,4 +738,246 @@ fn stat_and_list_agree_on_an_entry_whose_path_exceeds_max_path() {
         "one file must have one EntryId, whatever the path length"
     );
     assert_eq!(stat.display_name, name);
+}
+
+// ---------------------------------------------------------------------------
+// MOR-14 D: real-NTFS fixtures from engine.md §9.2
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_broken_junction_is_reported_and_its_target_is_missing() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("gone");
+    fs::create_dir(&target).expect("create target");
+    let link = dir.path().join("broken");
+    assert!(make_junction(&link, &target), "create the junction");
+
+    // Creating a junction and being allowed to walk through it are different
+    // policies. Probe while the target still exists: `read_dir` on a broken
+    // junction cannot tell "traversal refused" apart from "target gone".
+    let traversal_allowed = fs::read_dir(&link).is_ok();
+
+    fs::remove_dir(&target).expect("delete the target");
+
+    // The parent still lists the link, and it still reports where it pointed.
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list the parent");
+    let listed = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == "broken")
+        .expect("a broken link is still listed");
+    assert_eq!(listed.kind, EntryKind::Symlink);
+    assert!(
+        listed.symlink_target.is_some(),
+        "the target hint survives the target's removal"
+    );
+
+    // `stat` reports the link itself, not an error.
+    let stat = runtime
+        .block_on(fs.stat(&vfs_path(&link)))
+        .expect("stat a broken link");
+    assert_eq!(stat.kind, EntryKind::Symlink);
+    assert_eq!(stat.id, listed.id, "list and stat agree on a broken link");
+
+    // Following it is `NotFound` when traversal is allowed and the target is
+    // gone, or `PermissionDenied` when the OS refuses traversal. The probe
+    // above decides which policy this host enforces; never assume either.
+    let read = runtime.block_on(fs.read(
+        &vfs_path(&link),
+        ReadOptions {
+            offset: 0,
+            max_bytes: 8,
+        },
+    ));
+    match (traversal_allowed, read) {
+        (true, Err(EngineError::NotFound { .. })) => {}
+        (false, Err(EngineError::PermissionDenied { .. })) => {}
+        (_, other) => panic!(
+            "traversal_allowed={traversal_allowed}, expected NotFound or \
+             PermissionDenied from read, got {other:?}"
+        ),
+    }
+    let list = runtime.block_on(fs.list(&vfs_path(&link), default_listing()));
+    match (traversal_allowed, list) {
+        (true, Err(EngineError::NotFound { .. })) => {}
+        (false, Err(EngineError::PermissionDenied { .. })) => {}
+        (_, other) => panic!(
+            "traversal_allowed={traversal_allowed}, expected NotFound or \
+             PermissionDenied from list, got {other:?}"
+        ),
+    }
+
+    // The listing of the parent is unaffected.
+    let again = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list the parent again");
+    assert!(
+        again
+            .entries
+            .iter()
+            .any(|entry| entry.display_name == "broken"),
+        "the parent's listing survives a broken link"
+    );
+}
+
+#[test]
+fn unicode_names_with_spaces_survive_listing_stat_and_read() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let file_name = "naïve ünïcode 日本語.txt";
+    let dir_name = "spaced フォルダ";
+    fs::create_dir(dir.path().join(dir_name)).expect("create the unicode directory");
+    fs::write(dir.path().join(file_name), b"unicode bytes").expect("write the unicode file");
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let entry = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == file_name)
+        .expect("the unicode file is listed");
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.size, Some(13));
+    assert_eq!(
+        entry.path.file_name(),
+        Some(OsStr::new(file_name)),
+        "the native name is preserved, not only the display string"
+    );
+
+    let stat = runtime
+        .block_on(fs.stat(&entry.path))
+        .expect("stat the unicode file");
+    assert_eq!(stat.id, entry.id, "list and stat agree");
+    assert_eq!(stat.display_name, file_name);
+
+    let read = runtime
+        .block_on(fs.read(
+            &entry.path,
+            ReadOptions {
+                offset: 0,
+                max_bytes: 100,
+            },
+        ))
+        .expect("read the unicode file");
+    assert_eq!(read.bytes, b"unicode bytes");
+    assert!(read.eof);
+
+    let sub = page
+        .entries
+        .iter()
+        .find(|entry| entry.display_name == dir_name)
+        .expect("the unicode directory is listed");
+    assert_eq!(sub.kind, EntryKind::Directory);
+    let sub_stat = runtime
+        .block_on(fs.stat(&vfs_path(&dir.path().join(dir_name))))
+        .expect("stat the unicode directory");
+    assert_eq!(sub_stat.display_name, dir_name);
+}
+
+// ---------------------------------------------------------------------------
+// MOR-14 C: names Win32 rewrites before the filesystem sees them
+// ---------------------------------------------------------------------------
+
+/// The verbatim spelling of `path`, built from native components so nothing is
+/// converted lossily.
+fn verbatim(path: &Path) -> PathBuf {
+    let mut prefixed = OsString::from(r"\\?\");
+    prefixed.push(path.as_os_str());
+    PathBuf::from(prefixed)
+}
+
+#[test]
+fn names_win32_rewrites_are_listed_stat_ed_and_read() {
+    let (fs, runtime) = provider();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    // Win32 strips a trailing dot or space, and parses `nul.txt` as the NUL
+    // device, before the filesystem is consulted. Only a verbatim path creates
+    // the real entry, so the fixture must be built that way.
+    let fixtures: [(&str, &[u8]); 3] = [
+        ("trail.", b"trailing dot"),
+        ("name ", b"trailing space"),
+        ("nul.txt", b"device name"),
+    ];
+    for (name, contents) in fixtures {
+        fs::write(verbatim(&dir.path().join(name)), contents).expect("create fixture");
+    }
+
+    // Prove the fixtures are only reachable through the verbatim spelling. Win32
+    // rewrites a trailing dot or space before the filesystem sees it, so a plain
+    // read must not return the contents. (`nul.txt` is excluded: whether a
+    // directory-qualified device name reaches the device is build-dependent, so
+    // the test asserts only that the provider can reach the real file.)
+    for (name, contents) in &fixtures[..2] {
+        let plain = fs::read(dir.path().join(name));
+        assert!(
+            !matches!(&plain, Ok(bytes) if bytes == *contents),
+            "plain {name:?} already returns the fixture; the test proves nothing"
+        );
+    }
+
+    let page = runtime
+        .block_on(fs.list(&vfs_path(dir.path()), default_listing()))
+        .expect("list");
+    let listed: Vec<String> = names(&page.entries);
+
+    for (name, contents) in fixtures {
+        let entry = page
+            .entries
+            .iter()
+            .find(|entry| entry.display_name == name)
+            .unwrap_or_else(|| panic!("{name:?} missing from the listing: {listed:?}"));
+        assert_eq!(entry.kind, EntryKind::File);
+        assert_eq!(entry.size, Some(contents.len() as u64));
+
+        let stat = runtime
+            .block_on(fs.stat(&entry.path))
+            .expect("stat the rewritten name");
+        assert_eq!(stat.display_name, name, "the on-disk spelling is preserved");
+        assert_eq!(
+            stat.id, entry.id,
+            "list and stat must agree on the id of {name:?}"
+        );
+
+        let read = runtime
+            .block_on(fs.read(
+                &entry.path,
+                ReadOptions {
+                    offset: 0,
+                    max_bytes: 1024,
+                },
+            ))
+            .expect("read the rewritten name");
+        assert_eq!(read.bytes, contents);
+        assert!(read.eof);
+    }
+
+    // A directory name is rewritten the same way, and `open_dir` and
+    // `canonicalize` must both reach it.
+    let awkward_dir = dir.path().join("folder.");
+    fs::create_dir(verbatim(&awkward_dir)).expect("create folder.");
+    fs::write(verbatim(&awkward_dir.join("inside.txt")), b"inside").expect("write inside");
+
+    let inside = runtime
+        .block_on(fs.list(&vfs_path(&awkward_dir), default_listing()))
+        .expect("list folder.");
+    assert!(
+        inside
+            .entries
+            .iter()
+            .any(|entry| entry.display_name == "inside.txt"),
+        "got {:?}",
+        names(&inside.entries)
+    );
+
+    let stat = runtime
+        .block_on(fs.stat(&vfs_path(&awkward_dir)))
+        .expect("stat folder.");
+    assert_eq!(stat.kind, EntryKind::Directory);
+    assert_eq!(stat.display_name, "folder.");
 }

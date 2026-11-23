@@ -17,7 +17,7 @@ use engine_fs_local::spi::{
 use crate::cursor::WindowsDirCursor;
 use crate::error::platform_error;
 use crate::meta::to_platform_meta;
-use crate::path::strip_verbatim;
+use crate::path::{strip_verbatim, to_verbatim};
 
 /// Upper bound on one `read_at` allocation.
 ///
@@ -70,8 +70,9 @@ fn home_root() -> Option<PlatformRoot> {
 
 impl PlatformFs for WindowsPlatform {
     fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
-        // Home first, then drives A-Z. Only fixed and removable drives are asked
-        // for a label, so a disconnected network share cannot stall this call.
+        // Home first, then drives A-Z. Only fixed drives are asked for a label,
+        // so a disconnected share or an empty card reader cannot stall this
+        // call or raise a system dialog.
         let mut roots = Vec::with_capacity(8);
         if let Some(home) = home_root() {
             roots.push(home);
@@ -84,21 +85,38 @@ impl PlatformFs for WindowsPlatform {
         // `read_dir` follows a directory symlink, which is intended: opening a
         // directory is navigation. A file yields `NotADirectory` from the OS and
         // maps to `PlatformError::NotDirectory`.
-        let entries = std::fs::read_dir(path).map_err(|err| platform_error(&err))?;
+        //
+        // The verbatim form is what makes a folder named `folder.` openable:
+        // Win32 would otherwise strip the trailing dot before the filesystem
+        // sees it.
+        let native = to_verbatim(path);
+        let entries = std::fs::read_dir(native.as_ref()).map_err(|err| platform_error(&err))?;
         Ok(Box::new(WindowsDirCursor::new(entries)))
     }
 
     fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta> {
         // `symlink_metadata` reports the reparse point itself, not its target.
-        let meta = std::fs::symlink_metadata(path).map_err(|err| platform_error(&err))?;
-        Ok(to_platform_meta(path, &meta))
+        // The plain `path` is what `to_platform_meta` uses to decide whether the
+        // entry is a volume root; only the syscall sees the verbatim form.
+        let native = to_verbatim(path);
+        let meta =
+            std::fs::symlink_metadata(native.as_ref()).map_err(|err| platform_error(&err))?;
+        // A link is the one entry whose stored spelling the engine cannot get
+        // from `canonicalize`, so ask the find API for it directly.
+        let on_disk_name = if meta.file_type().is_symlink() {
+            crate::volumes::on_disk_name(path)
+        } else {
+            None
+        };
+        Ok(to_platform_meta(path, &meta, on_disk_name))
     }
 
     fn read_at(&self, path: &Path, offset: u64, max_bytes: u64) -> PlatformResult<PlatformRead> {
+        let native = to_verbatim(path);
         // The kind check comes first on purpose. `File::open` on a directory
         // fails with `ERROR_ACCESS_DENIED` on Windows, which would reach the UI
         // as `PermissionDenied` when the truthful answer is `IsDirectory`.
-        let followed = std::fs::metadata(path).map_err(|err| platform_error(&err))?;
+        let followed = std::fs::metadata(native.as_ref()).map_err(|err| platform_error(&err))?;
         if followed.is_dir() {
             return Err(PlatformError::IsDirectory);
         }
@@ -108,7 +126,7 @@ impl PlatformFs for WindowsPlatform {
             });
         }
 
-        let file = File::open(path).map_err(|err| platform_error(&err))?;
+        let file = File::open(native.as_ref()).map_err(|err| platform_error(&err))?;
         let file_size = file.metadata().map_err(|err| platform_error(&err))?.len();
 
         let want = max_bytes
@@ -156,7 +174,13 @@ impl PlatformFs for WindowsPlatform {
         // `std::fs::canonicalize` resolves symlinks and returns the verbatim
         // `\\?\` form. The plain form is preferred when it still fits, so ids
         // match the drive roots `roots()` reports.
-        let resolved = std::fs::canonicalize(path).map_err(|err| platform_error(&err))?;
+        //
+        // Canonicalising the verbatim form matters for identity: the resolved
+        // name of `trail.` keeps its trailing dot, which is what `list` reports
+        // for the same entry.
+        let native = to_verbatim(path);
+        let resolved =
+            std::fs::canonicalize(native.as_ref()).map_err(|err| platform_error(&err))?;
         Ok(strip_verbatim(resolved))
     }
 }

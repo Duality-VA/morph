@@ -503,6 +503,19 @@ fn is_single_name(name: &OsStr) -> bool {
 /// the root path's display string. No call touches the link target.
 // Reads `VfsPath::as_path`, `VfsPath::is_root`, and `VfsPath::display`
 // through `path`, and builds `EngineError::Internal`.
+/// Whether `name` is one plain path component.
+///
+/// `PlatformMeta::on_disk_name` is a *name*, not a path. A platform that
+/// returned `a/b`, `C:`, `.`, `..` or an empty string would otherwise be able to
+/// steer a link's identity to a different entry; the engine falls back to the
+/// caller's spelling instead.
+fn is_plain_component(name: &OsStr) -> bool {
+    let path = Path::new(name);
+    matches!(path.components().next(), Some(Component::Normal(_)))
+        && path.components().nth(1).is_none()
+        && path.file_name() == Some(name)
+}
+
 fn stat_blocking<P: PlatformFs + ?Sized>(
     platform: &P,
     provider: &ProviderId,
@@ -523,9 +536,17 @@ fn stat_blocking<P: PlatformFs + ?Sized>(
                 .to_owned();
             if meta.kind == engine_core::EntryKind::Symlink {
                 // A link's identity belongs to the link, not to its target, so
-                // the final component is deliberately not resolved.
+                // the final component is deliberately not resolved. The stored
+                // spelling comes from `lstat` when the platform can read it
+                // without following the link; otherwise the caller's spelling
+                // is all there is.
                 let canonical_parent = platform.canonicalize(parent).map_err(fail)?;
-                (entry_id(provider, &canonical_parent, &typed)?, typed)
+                let name = meta
+                    .on_disk_name
+                    .clone()
+                    .filter(|name| is_plain_component(name))
+                    .unwrap_or(typed);
+                (entry_id(provider, &canonical_parent, &name)?, name)
             } else {
                 // Resolving the whole path yields the on-disk spelling — case on
                 // NTFS — so two spellings of one file share an identity, the id
@@ -1062,6 +1083,7 @@ mod tests {
             readonly: false,
             hidden: false,
             link_target: None,
+            on_disk_name: None,
         }
     }
 
@@ -1191,6 +1213,82 @@ mod tests {
         assert_ne!(
             entry.id,
             entry_id(&local(), &dir, OsStr::new("target.txt")).unwrap()
+        );
+    }
+
+    /// MOR-14 B: when the platform reports the link's stored final component,
+    /// `stat` uses it for both identity and display, so a link reached through
+    /// another spelling still matches the id `list` derived.
+    #[tokio::test]
+    async fn stat_of_a_link_prefers_the_stored_name() {
+        let dir = root_dir().join("d");
+        let typed = dir.join("mylink");
+        let mut platform = MapPlatform::default();
+        platform
+            .metas
+            .insert(dir.clone(), meta(EntryKind::Directory));
+        platform.metas.insert(
+            typed.clone(),
+            PlatformMeta {
+                link_target: Some(PathBuf::from("target.txt")),
+                on_disk_name: Some(std::ffi::OsString::from("MyLink")),
+                ..meta(EntryKind::Symlink)
+            },
+        );
+        let (fs, platform) = fs_over(platform);
+
+        let entry = fs.stat(&vfs_path(&typed)).await.unwrap();
+
+        assert_eq!(entry.display_name, "MyLink");
+        assert_eq!(
+            entry.id,
+            entry_id(&local(), &dir, OsStr::new("MyLink")).unwrap(),
+            "identity must use the stored spelling"
+        );
+        assert_ne!(
+            entry.id,
+            entry_id(&local(), &dir, OsStr::new("mylink")).unwrap(),
+            "the typed spelling must not decide identity when the stored one is known"
+        );
+        // The link's own path is never canonicalised, only its parent.
+        assert!(
+            !platform
+                .calls()
+                .iter()
+                .any(|(op, path)| *op == "canonicalize" && *path == typed),
+            "canonicalizing the link would follow it"
+        );
+    }
+
+    #[tokio::test]
+    async fn stat_of_a_link_ignores_a_stored_name_that_is_not_a_plain_component() {
+        let dir = root_dir().join("d");
+        let typed = dir.join("mylink");
+        let mut platform = MapPlatform::default();
+        platform
+            .metas
+            .insert(dir.clone(), meta(EntryKind::Directory));
+        platform.metas.insert(
+            typed.clone(),
+            PlatformMeta {
+                link_target: Some(PathBuf::from("target.txt")),
+                // A platform must report a name, never a path. If it does not,
+                // the engine falls back to the spelling it was given.
+                on_disk_name: Some(std::ffi::OsString::from("other/MyLink")),
+                ..meta(EntryKind::Symlink)
+            },
+        );
+        let (fs, _) = fs_over(platform);
+
+        let entry = fs.stat(&vfs_path(&typed)).await.unwrap();
+
+        assert_eq!(
+            entry.display_name, "mylink",
+            "a path-like stored name must not steer identity"
+        );
+        assert_eq!(
+            entry.id,
+            entry_id(&local(), &dir, OsStr::new("mylink")).unwrap()
         );
     }
 
@@ -1633,6 +1731,7 @@ mod list_tests {
             readonly: false,
             hidden,
             link_target: None,
+            on_disk_name: None,
         }
     }
 

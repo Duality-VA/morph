@@ -101,6 +101,10 @@ not draw a lock on a normal folder or hide an infrastructure folder.
    report `link_target` as `None` and the call SHALL still succeed.
 10. WHEN an entry is not a reparse point, THE Windows_Platform SHALL report
     `link_target` as `None`.
+11. WHEN `lstat` is called on a reparse point, THE Windows_Platform SHALL report
+    the stored final component in `on_disk_name`, read without following the
+    link. It SHALL report `None` when the lookup fails or the component contains
+    `*` or `?`, and SHALL never report the link's target.
 
 ### Requirement 3: lstat and canonicalize
 
@@ -175,7 +179,8 @@ wrong entry cannot freeze a worker thread.
 2. IF `read_at` targets a directory, THEN THE Windows_Platform SHALL return
    `PlatformError::IsDirectory`.
 3. IF `read_at` targets a missing path or a broken link, THEN THE Windows_Platform
-   SHALL return `PlatformError::NotFound`.
+   SHALL return `PlatformError::NotFound`, unless the OS refuses traversal of the
+   link, in which case it SHALL return `PlatformError::PermissionDenied`.
 4. WHEN `read_at` has opened the file, THE Windows_Platform SHALL report
    `file_size` from the open handle.
 5. WHEN `max_bytes` is 0 or `offset` is at or past the end of the file, THE
@@ -212,11 +217,15 @@ offered as starting points, so that I can reach my files in one click.
    Windows_Platform SHALL report it as the root's label.
 7. IF a volume label query fails, THEN THE Windows_Platform SHALL still list the
    drive, with no label.
-8. THE Windows_Platform SHALL NOT query a label for a mapped network drive, so a
-   disconnected share cannot stall startup.
+8. THE Windows_Platform SHALL NOT query a label for a mapped network drive or an
+   optical drive, so a disconnected share or empty optical media cannot stall;
+   a removable drive is queried under the critical-error guard.
 9. THE Windows_Platform SHALL return only absolute root paths.
 10. WHEN `roots` is called on a normal desktop, THE Windows_Platform SHALL return
     in under one second.
+11. THE Windows_Platform SHALL run every volume-label query with
+    `SEM_FAILCRITICALERRORS` set for the calling thread, so an empty drive cannot
+    raise a system dialog.
 
 ### Requirement 7: Error mapping
 
@@ -250,18 +259,19 @@ spelled, so that selection and navigation do not split one entry in two.
 1. WHEN `stat` is called on a file or a directory, THE Provider SHALL derive the
    id from the canonical full path, so case and `\\?\` spellings share one
    `EntryId`.
-2. WHEN `stat` is called on a file or a directory, THE Provider SHALL report the
-   on-disk name in `display_name`, not the caller's spelling.
+2. WHEN `stat` is called on a file, a directory, or a link, THE Provider SHALL
+   report the on-disk name in `display_name`, not the caller's spelling.
 3. WHEN `stat` is called on a link, THE Provider SHALL derive the id from the
-   canonical parent plus the link's own typed name, never from its target.
+   canonical parent plus the link's on-disk final component when the platform
+   reports one, and from the typed name otherwise, never from its target.
 4. WHEN `list` returns an entry, THE Provider SHALL derive the id from
    `canonical(folder)` plus the enumerated name, so `stat(entry.path).id` equals
    `entry.id`.
 5. THE agreement in criterion 4 SHALL hold for a path whose full length exceeds
    `MAX_PATH`.
-6. THE case guarantee SHALL be documented as covering files and directories only,
-   because a link's on-disk name cannot be read without following it through the
-   current SPI.
+6. THE case guarantee SHALL cover links when the platform reports
+   `on_disk_name`, and SHALL fall back to the caller's spelling on a platform
+   that makes no claim (Linux).
 
 ### Requirement 9: Behaviour through LocalFs on a real disk
 
@@ -282,9 +292,11 @@ real folders.
 4. WHEN the Provider lists or stats a symlink to a file, a symlink to a directory,
    a broken symlink, and a junction, THE Provider SHALL report all four as
    `EntryKind::Symlink` with `symlink_target` set and SHALL NOT return an error.
-5. WHEN the Provider lists into a junction, THE Provider SHALL return the target's
-   entries if the OS allows traversal and `PermissionDenied` if it does not, and
-   SHALL agree with a direct `std::fs::read_dir` probe on the same host.
+5. WHEN the Provider lists or reads through a junction, including a broken one,
+   THE Provider SHALL return the target's entries when listing a live target,
+   `NotFound` when traversal is allowed and the target is missing, and
+   `PermissionDenied` when the OS refuses traversal; the expectation SHALL agree
+   with a probe of a live junction on the same host.
 6. WHEN the Provider stats and reads files whose full path exceeds 300
    characters, THE Provider SHALL succeed with the expected size and bytes.
 7. WHEN the Provider stats a file through a lowercased path and a verbatim path,
@@ -369,9 +381,11 @@ so that a green cross-compile is never mistaken for a working Windows platform.
 #### Acceptance Criteria
 
 1. THE project SHALL run `cargo test --workspace` on a Windows host in CI, as
-   required by E-FS-013.
-2. UNTIL that job exists, THE PR description for a Windows change SHALL paste the
-   Windows test summary and state that the run was manual.
+   required by E-FS-013, through a self-hosted Bitbucket runner in the `default`
+   pipeline (the `windows` label).
+2. IF the Windows runner is offline or the step cannot run, THEN THE PR
+   description SHALL paste the Windows test summary and state that the run was
+   manual.
 3. THE `docs/specs/engine.md` slice table SHALL mark E4 done only after a recorded
    green Windows run.
 
@@ -382,14 +396,16 @@ that the next story starts from a decision rather than rediscovering them.
 
 #### Acceptance Criteria
 
-1. THE project SHALL track final-component spelling for links as a follow-up,
-   because it needs an SPI or `FindFirstFileW` decision.
+1. THE project SHALL track final-component spelling for links as a follow-up
+   (closed by MOR-14: `lstat` reports `PlatformMeta::on_disk_name`, read with
+   `FindFirstFileW`).
 2. THE project SHALL track verbatim conversion at every syscall, so names ending
    in a dot or space and reserved device names can be stat'ed.
 3. THE project SHALL track `SetThreadErrorMode` around volume-label queries and
-   lazy labels for removable media, so an empty card reader cannot stall or open a
-   system dialog.
+   lazy labels for removable media (closed by MOR-14: the query runs under
+   `SEM_FAILCRITICALERRORS`; removable labels are queried under that guard, and
+   optical and network drives are not queried).
 4. THE project SHALL track the real-NTFS fixtures that `engine.md` §9.2 lists but
-   this story does not cover: broken junction, Unicode names with spaces, and read
-   boundaries through the Provider.
+   this story does not cover (closed by MOR-14: broken junction, Unicode names
+   with spaces, and read boundaries are integration tests through `LocalFs`).
 5. THE project SHALL NOT expose cloud-placeholder attributes in this story.

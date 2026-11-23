@@ -168,7 +168,7 @@ impl Node {
         })
     }
 
-    fn meta(&self) -> PlatformMeta {
+    fn meta(&self, on_disk_name: Option<&OsStr>) -> PlatformMeta {
         let (kind, size, link_target) = match &self.kind {
             NodeKind::Dir { .. } => (EntryKind::Directory, None, None),
             NodeKind::File { bytes } => (
@@ -187,6 +187,14 @@ impl Node {
             readonly: false,
             hidden: self.hidden,
             link_target,
+            // The fake's names are case-sensitive, so the stored spelling is
+            // whatever the node is keyed by. Only a link needs the claim; the
+            // engine canonicalises files and directories instead.
+            on_disk_name: if kind == EntryKind::Symlink {
+                on_disk_name.map(ToOwned::to_owned)
+            } else {
+                None
+            },
         }
     }
 }
@@ -371,7 +379,7 @@ impl PlatformFs for FakePlatform {
                 let child = self.nodes.get(&key.join(name))?;
                 Some(PlatformEntry {
                     name: name.clone(),
-                    meta: self.with_metadata.then(|| child.meta()),
+                    meta: self.with_metadata.then(|| child.meta(Some(name))),
                 })
             })
             .collect();
@@ -386,7 +394,7 @@ impl PlatformFs for FakePlatform {
         let key = self.resolve(path, false)?;
         self.nodes
             .get(&key)
-            .map(Node::meta)
+            .map(|node| node.meta(key.file_name()))
             .ok_or(PlatformError::NotFound)
     }
 

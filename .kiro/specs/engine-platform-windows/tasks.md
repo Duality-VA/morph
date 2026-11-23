@@ -164,28 +164,60 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 
 ## Follow-ups
 
-- [ ] 16. Run the Windows suite in CI (Requirement 13)
-  - Choose a self-hosted runner calling `tests/vm/windows/vm.sh test`, or a
-    GitHub Actions `windows-latest` job on the judging mirror
-  - Paste the summary in the PR until the job exists
+- [x] 16. Run the Windows suite in CI (Requirement 13)
+  - GitHub Actions run [45128042323](https://github.com/Duality-VA/morph/actions/runs/45128042323)
+    on `dc3ca83`: Linux and Windows jobs green; Windows took 2m50s.
+  - GitHub's Windows runner is an administrator, so the reference Windows VM
+    remains the strict standard-user check. The VM's one failing broken-junction
+    test is fixed by probing traversal before deleting the target.
+  - The Bitbucket `windows-tests` custom pipeline runs the same suite on a
+    self-hosted Windows host and consumes no cloud build minutes. The Bitbucket
+    `default` pipeline stays quota-blocked until the monthly reset; GitHub is the
+    visible cross-platform check.
 
-- [ ] 17. Final-component spelling for links (Requirement 14.1)
-  - Design note first: `FindFirstFileW` or an optional `on_disk_name` in
-    `PlatformMeta`
-  - Then remove the link exception from Requirement 8.6
+- [x] 17. Final-component spelling for links (Requirement 14.1)
+  - Design note: [`link-on-disk-name.md`](link-on-disk-name.md); approved as
+    option 1, an optional `PlatformMeta::on_disk_name`
+  - `lstat` fills it for a link with `FindFirstFileW`; the cursor uses the
+    enumerated name; Linux reports `None`
+  - EFL `stat` uses it for a link's id and `display_name`
+  - Requirement 8.6 and the "links are not covered" notes are gone
+  - Integration covers a trailing-dot junction name, and a case-sensitive
+    directory holding `MyLink` and `mylink` as two distinct entries
+  - Contract suite: 19/19, 0 skipped when run elevated (the three symlink
+    cases); 16/19 with three explained skips as a standard user. It checks
+    `stat` and `list` agree on `display_name`; case-variant spelling is
+    Windows-only by nature and lives in the Windows integration test.
 
-- [ ] 18. Verbatim paths at the syscall boundary (Requirement 14.2)
-  - Convert absolute disk paths to `\\?\` just before each OS call; keep plain
-    paths inside the engine
-  - Fixtures: `trail.`, `name ` (trailing space), `nul.txt`
+- [x] 18. Verbatim paths at the syscall boundary (Requirement 14.2)
+  - `path::to_verbatim` rewrites absolute disk and UNC paths for every OS call
+    in `WindowsPlatform`; the engine keeps plain paths for identity and display
+  - Conversion is skipped for an existing namespace prefix, a relative or
+    drive-relative path, and a path still containing `..`
+  - Unit and property tests: always absolute, never double-prefixed, round trip
+    through `strip_verbatim`
+  - Integration: `trail.`, `name `, `nul.txt` and a `folder.` directory are
+    listed, stat'ed, read, and `list`/`stat` agree on their ids
 
-- [ ] 19. Drive enumeration hardening (Requirement 14.3)
-  - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` around volume labels
-  - Skip or defer labels for `DRIVE_REMOVABLE` and `DRIVE_CDROM`
+- [x] 19. Drive enumeration hardening (Requirement 14.3)
+  - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` wraps every label query and
+    restores the previous mode on drop
+  - Labels are queried for fixed and removable drives; optical and network
+    drives are offered without one, and every query runs under the guard
+  - A scripted `VolumeSource` covers removable, optical, network, unmounted, and
+    failing-label paths without hardware
 
-- [ ] 20. Real-NTFS fixtures the spec lists (Requirement 14.4)
-  - Broken junction; Unicode names with spaces; read boundaries and `eof`
-    through the Provider
+- [x] 20. Real-NTFS fixtures the spec lists (Requirement 14.4)
+  - Broken junction: still listed with its target; `stat` reports the link;
+    `read` and `list` return `NotFound` when traversal is allowed and the target
+    is gone, or `PermissionDenied` when the OS refuses traversal; the parent
+    keeps listing. The test probes a live junction before deleting the target.
+  - Unicode names and spaces: listed, stat'ed and read, with the native name
+    preserved
+  - Read boundaries through `LocalFs`: middle, at the end, past the end, and
+    `max_bytes: 0`
+  - A true symlink cannot be created as a standard user; an elevated contract
+    run covers those cases
 
 ## Notes
 
