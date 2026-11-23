@@ -10,6 +10,7 @@
 #![cfg(windows)]
 
 use std::fs;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -89,6 +90,68 @@ fn fixture() -> (TempDir, PathBuf) {
     fs::create_dir(&watched).expect("create watched");
     fs::write(watched.join("f.txt"), b"f").expect("write file");
     (root, watched)
+}
+
+/// The verbatim (`\\?\`) form of an absolute path, for this test's own
+/// operating-system calls.
+///
+/// The engine keeps plain paths and converts only at the syscall edge. A test
+/// that builds a fixture beyond `MAX_PATH` has to do the same for its own
+/// calls, because `std` does not add the prefix.
+fn verbatim(path: &Path) -> PathBuf {
+    let mut text = std::ffi::OsString::from(r"\\?\");
+    text.push(path.as_os_str());
+    PathBuf::from(text)
+}
+
+/// A directory whose plain spelling is longer than `MAX_PATH` (260 units).
+///
+/// Each component stays well under NTFS's 255-unit limit, so only the total
+/// length is unusual. The temp root comes back too, so the tree is cleaned up.
+fn long_fixture() -> (TempDir, PathBuf) {
+    let root = TempDir::new().expect("temp dir");
+    let mut plain = root.path().to_path_buf();
+    for index in 0..4 {
+        plain.push(format!("{index:02}-{}", "component".repeat(6)));
+    }
+    fs::create_dir_all(verbatim(&plain)).expect("create the long directory");
+    (root, plain)
+}
+
+#[test]
+fn a_watched_directory_beyond_max_path_still_reports_changes() {
+    let (_root, long_dir) = long_fixture();
+    let units = long_dir.as_os_str().encode_wide().count();
+    assert!(
+        units > 260,
+        "the fixture must exceed MAX_PATH, but is only {units} UTF-16 units: {}",
+        long_dir.display()
+    );
+
+    let fs = provider();
+    let watched_path = vpath(&long_dir);
+    runtime().block_on(async {
+        let mut handle = fs
+            .watch(&watched_path, WatchOptions::default())
+            .await
+            .expect("a directory beyond MAX_PATH must be watchable");
+
+        fs::write(verbatim(&long_dir).join("f.txt"), b"f").expect("write into the long directory");
+
+        let events = wait_for(
+            &mut handle,
+            |event| matches!(event, ChangeEvent::Created { .. }),
+            "a file created beyond MAX_PATH",
+        )
+        .await;
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ChangeEvent::Created { entry } if entry.display_name == "f.txt"
+            )),
+            "expected Created for f.txt: {events:?}"
+        );
+    });
 }
 
 #[test]

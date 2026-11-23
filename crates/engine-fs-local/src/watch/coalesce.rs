@@ -12,10 +12,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::spi::{GoneReason, RawWatchEvent, RenameKey};
-use crate::watch::timing::WatchTiming;
+use crate::watch::timing::{WatchTiming, add};
 
 /// Distinct names one window may hold before it is treated as an overflow.
 ///
@@ -394,16 +394,11 @@ impl Coalescer {
     }
 }
 
-/// `at + by`, saturating at `at` when the platform's `Instant` cannot go that
-/// far. No input can panic.
-fn add(at: Instant, by: Duration) -> Instant {
-    at.checked_add(by).unwrap_or(at)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::provider::LocalFsConfig;
+    use std::time::Duration;
 
     fn timing_ms(debounce_ms: u64) -> WatchTiming {
         WatchTiming::new(Some(debounce_ms), &LocalFsConfig::default())

@@ -206,6 +206,24 @@ impl LinuxWatch {
 ///
 /// `gone_already` is true once a `WatchedGone` has been reported or is queued
 /// in this batch, so a following `IN_IGNORED` does not report a second cause.
+/// The fatal error `poll` reported for one descriptor, if any.
+///
+/// `POLLERR`, `POLLHUP` and `POLLNVAL` mean the descriptor is broken, not that
+/// it has data. `poll` returns them in `revents` with a positive count and
+/// without setting `IN`, so a loop that waits for `IN` would spin on the same
+/// dead descriptor forever instead of reporting the failure.
+///
+/// `Ok(0)` from `poll` is a timeout, never this.
+pub(crate) fn poll_failure(revents: PollFlags) -> Option<PlatformError> {
+    if revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+        return Some(PlatformError::Io {
+            kind: IoKind::Other,
+            message: format!("watch: poll reported {revents:?} on a watch descriptor"),
+        });
+    }
+    None
+}
+
 fn translate(event: &inotify::Event<'_>, gone_already: bool) -> Option<RawWatchEvent> {
     let flags = event.events();
 
@@ -267,7 +285,10 @@ impl PlatformWatch for LinuxWatch {
         if max == 0 {
             return Ok(Vec::new());
         }
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        // Measured from now on each pass rather than stored as one fixed
+        // `Instant`: `Instant + Duration` panics on overflow, and a configured
+        // timeout is external input that must not crash the watch thread.
+        let started = Instant::now();
 
         loop {
             if !self.backlog.is_empty() {
@@ -277,12 +298,12 @@ impl PlatformWatch for LinuxWatch {
                 return Ok(Vec::new());
             }
 
-            let timespec = match deadline {
+            let timespec = match timeout {
                 None => None,
-                Some(deadline) => {
+                Some(timeout) => {
                     // A zero remaining time still polls once, so records that
                     // are already pending are read now (Requirement 2.11).
-                    let left = deadline.saturating_duration_since(Instant::now());
+                    let left = timeout.saturating_sub(started.elapsed());
                     Some(timespec(left.min(MAX_POLL_WAIT)))
                 }
             };
@@ -297,6 +318,18 @@ impl PlatformWatch for LinuxWatch {
                 // A signal interrupts the wait; treat it as "no event yet".
                 Err(Errno::INTR) => return Ok(Vec::new()),
                 Err(errno) => return Err(map_errno_raw(errno.raw_os_error())),
+            }
+
+            // `poll` reports a broken descriptor in `revents` and returns a
+            // positive count, not an error, so these flags arrive on the normal
+            // path. None of them sets `IN`, so ignoring them would spin: the
+            // next pass would poll the same dead descriptor and return at once.
+            // The descriptors are private and normally healthy, which is why
+            // this is a hardening floor rather than a live failure mode.
+            for fd in &fds {
+                if let Some(err) = poll_failure(fd.revents()) {
+                    return Err(err);
+                }
             }
 
             let woken = fds[1].revents().contains(PollFlags::IN);
@@ -362,6 +395,21 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn a_broken_poll_descriptor_is_fatal_rather_than_a_spin() {
+        for flag in [PollFlags::ERR, PollFlags::HUP, PollFlags::NVAL] {
+            assert!(
+                poll_failure(flag).is_some(),
+                "{flag:?} must end the watch instead of looping"
+            );
+        }
+        // The flags arrive together with readiness in practice, so a set `ERR`
+        // must still be fatal when `IN` is present too.
+        assert!(poll_failure(PollFlags::IN).is_none());
+        assert!(poll_failure(PollFlags::IN | PollFlags::ERR).is_some());
+        assert!(poll_failure(PollFlags::empty()).is_none());
+    }
 
     #[test]
     fn the_mask_excludes_access_only_notices() {

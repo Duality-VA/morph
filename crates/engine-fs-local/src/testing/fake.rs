@@ -922,7 +922,10 @@ impl PlatformWatch for FakeWatch {
         if max == 0 {
             return Ok(Vec::new());
         }
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        // The fake is a reference implementation of the SPI, so it carries the
+        // same rule as the real backends: a configured timeout is external
+        // input and `Instant + Duration` must not panic on it.
+        let started = Instant::now();
         let mut state = lock(&self.queue.state);
         loop {
             if !state.events.is_empty() {
@@ -941,9 +944,9 @@ impl PlatformWatch for FakeWatch {
                 state.woken = false;
                 return Ok(Vec::new());
             }
-            match deadline {
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
+            match timeout {
+                Some(timeout) => {
+                    let left = timeout.saturating_sub(started.elapsed());
                     if left.is_zero() {
                         return Ok(Vec::new());
                     }

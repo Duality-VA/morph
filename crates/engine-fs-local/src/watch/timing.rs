@@ -5,13 +5,30 @@
 //! arithmetic uses `std::time` only: a watch runs on its own thread, never on
 //! tokio's timer, so no runtime configuration can make it panic.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::provider::LocalFsConfig;
 
 /// Smallest effective debounce. `Some(0)` through `Some(9)` all become this,
 /// because a zero-length window would flush before a burst has arrived.
 pub(crate) const DEBOUNCE_MIN: Duration = Duration::from_millis(10);
+
+/// Smallest effective liveness probe interval.
+///
+/// The probe costs one `canonicalize` and one `lstat` per run. A configured
+/// `Duration::ZERO` would therefore make the watch thread probe on every loop
+/// pass — a busy loop that burns a core for no new information — so the
+/// interval is floored here rather than only documented as "do not set zero".
+pub(crate) const LIVENESS_MIN: Duration = Duration::from_millis(50);
+
+/// `at + by`, saturating at `at` when the platform's `Instant` cannot go that
+/// far. No input can panic.
+///
+/// A configured duration is external input, and no configuration may panic the
+/// watch thread; this is the one addition helper the watch uses.
+pub(crate) fn add(at: Instant, by: Duration) -> Instant {
+    at.checked_add(by).unwrap_or(at)
+}
 
 /// The debounce a watch uses: the request (or the configured default) clamped
 /// to `DEBOUNCE_MIN ..= max(watch_debounce_max, DEBOUNCE_MIN)`.
@@ -46,14 +63,15 @@ impl WatchTiming {
     /// Builds the timing for one watch.
     ///
     /// `max_latency` is `debounce × 10`, computed with `saturating_mul` so no
-    /// input can overflow or panic.
+    /// input can overflow or panic. `liveness` is floored at [`LIVENESS_MIN`]
+    /// so a zero interval cannot turn the pump into a busy loop.
     pub(crate) fn new(requested_ms: Option<u64>, config: &LocalFsConfig) -> Self {
         let debounce = effective_debounce(requested_ms, config);
         Self {
             debounce,
             max_latency: debounce.saturating_mul(10),
             pair_grace: debounce,
-            liveness: config.watch_liveness_interval,
+            liveness: config.watch_liveness_interval.max(LIVENESS_MIN),
         }
     }
 }
@@ -137,6 +155,41 @@ mod tests {
         assert_eq!(timing.max_latency, Duration::from_secs(20));
         assert_eq!(timing.pair_grace, Duration::from_secs(2));
         assert_eq!(timing.liveness, Duration::from_secs(2));
+    }
+
+    /// Requirement 4.2's clamp covers the debounce; the liveness interval gets
+    /// the same treatment, for the same reason: a configured duration is
+    /// external input and must not degrade the watch thread.
+    #[test]
+    fn liveness_is_floored_so_the_probe_cannot_busy_loop() {
+        for tiny in [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_millis(49),
+        ] {
+            let config = LocalFsConfig {
+                watch_liveness_interval: tiny,
+                ..LocalFsConfig::default()
+            };
+            assert_eq!(WatchTiming::new(None, &config).liveness, LIVENESS_MIN);
+        }
+
+        // A long interval is legitimate and is kept exactly; the pump's own
+        // arithmetic, not the clamp, is what makes it safe.
+        let config = LocalFsConfig {
+            watch_liveness_interval: Duration::from_secs(3600),
+            ..LocalFsConfig::default()
+        };
+        assert_eq!(
+            WatchTiming::new(None, &config).liveness,
+            Duration::from_secs(3600)
+        );
+    }
+
+    /// The floor is above a zero-length wait, which is the whole point of it.
+    #[test]
+    fn the_liveness_floor_is_not_zero() {
+        assert!(LIVENESS_MIN > Duration::ZERO);
     }
 
     // Property 7: Debounce clamp

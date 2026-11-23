@@ -39,16 +39,27 @@ use std::path::{Component, Path, PathBuf};
 /// `unsafe_code`. Keep this list as short as the platform limits allow.
 const APPROVED: &[&str] = &["crates/engine-platform-windows/src/volumes.rs"];
 
-/// Workspace members, which must each opt in to the workspace lints.
-const MEMBERS: &[&str] = &[
-    "app",
-    "engine-core",
-    "engine-fs-local",
-    "engine-platform-linux",
-    "engine-platform-windows",
-    "plugin-host",
-    "view-host",
-];
+/// Workspace member directories, derived from the tree.
+///
+/// The root manifest declares `members = ["crates/*"]`, so a directory under
+/// `crates/` becomes a member the moment it has a `Cargo.toml`. A hard-coded
+/// list would silently skip a new crate — which is precisely the crate most
+/// likely to be missing the opt-in this test exists to require.
+fn members(root: &Path) -> Vec<PathBuf> {
+    let crates = root.join("crates");
+    let entries = fs::read_dir(&crates)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", crates.display()));
+    let mut found: Vec<PathBuf> = entries
+        .map(|entry| {
+            let entry =
+                entry.unwrap_or_else(|err| panic!("cannot list {}: {err}", crates.display()));
+            entry.path()
+        })
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .collect();
+    found.sort();
+    found
+}
 
 /// The repository root, derived from this crate's manifest directory.
 fn repo_root() -> PathBuf {
@@ -225,14 +236,31 @@ fn the_root_manifest_denies_unsafe_code_in_the_workspace_lints() {
 }
 
 #[test]
+fn the_workspace_members_are_a_glob_so_the_tree_is_the_list() {
+    let manifest = read_text(&repo_root().join("Cargo.toml"));
+    let workspace = table_body(&manifest, "[workspace]");
+    assert!(
+        without_whitespace(&workspace).contains(concat!("members=", "[\"crates/*\"]")),
+        "the root [workspace] table no longer declares `members = [\"crates/*\"]`, so \
+         deriving the member list from `crates/*` would no longer match it"
+    );
+}
+
+#[test]
 fn every_member_opts_in_to_the_workspace_lints() {
-    for member in MEMBERS {
-        let path = repo_root().join("crates").join(member).join("Cargo.toml");
-        let manifest = read_text(&path);
-        let compact = without_whitespace(&manifest);
+    let root = repo_root();
+    let members = members(&root);
+    assert!(
+        !members.is_empty(),
+        "found no crates under {}; the walk is broken",
+        root.join("crates").display()
+    );
+    for member in &members {
+        let manifest = read_text(&member.join("Cargo.toml"));
         assert!(
-            compact.contains("[lints]workspace=true"),
-            "crates/{member}/Cargo.toml has no [lints] table with `workspace = true`"
+            without_whitespace(&manifest).contains("[lints]workspace=true"),
+            "{} has no [lints] table with `workspace = true`",
+            member.strip_prefix(&root).unwrap_or(member).display()
         );
     }
 }

@@ -16,7 +16,7 @@ use crate::spi::{GoneReason, PlatformFs, PlatformWatch, RawWatchEvent};
 
 use crate::watch::coalesce::Coalescer;
 use crate::watch::deliver::{engine_error, materialize, send_all, try_send_rescan};
-use crate::watch::timing::WatchTiming;
+use crate::watch::timing::{WatchTiming, add};
 use crate::watch::{WatchShared, join_name};
 
 /// How many raw events one `next_events` call asks for.
@@ -80,7 +80,7 @@ pub(crate) fn pump<P: PlatformFs + ?Sized>(ctx: PumpCtx<P>, mut watch: Box<dyn P
 /// failed, or the watched directory is gone.
 fn run<P: PlatformFs + ?Sized>(ctx: &PumpCtx<P>, watch: &mut dyn PlatformWatch) {
     let mut coalescer = Coalescer::new(ctx.timing);
-    let mut next_probe = Instant::now() + ctx.timing.liveness;
+    let mut next_probe = add(Instant::now(), ctx.timing.liveness);
     let mut rescan_pending = false;
 
     loop {
@@ -89,7 +89,7 @@ fn run<P: PlatformFs + ?Sized>(ctx: &PumpCtx<P>, watch: &mut dyn PlatformWatch) 
         }
 
         let now = Instant::now();
-        let rescan_due = rescan_pending.then(|| now + ctx.timing.debounce);
+        let rescan_due = rescan_pending.then(|| add(now, ctx.timing.debounce));
         let wake_at = [coalescer.deadline(), Some(next_probe), rescan_due]
             .into_iter()
             .flatten()
@@ -113,7 +113,7 @@ fn run<P: PlatformFs + ?Sized>(ctx: &PumpCtx<P>, watch: &mut dyn PlatformWatch) 
         coalescer.push(now, validated(ctx, events));
 
         if now >= next_probe {
-            next_probe = now + ctx.timing.liveness;
+            next_probe = add(now, ctx.timing.liveness);
             if !ctx.still_in_place() {
                 coalescer.push(
                     now,
@@ -174,6 +174,10 @@ fn run<P: PlatformFs + ?Sized>(ctx: &PumpCtx<P>, watch: &mut dyn PlatformWatch) 
 /// A platform that reports `a/b`, `.`, or an empty name broke the SPI, so the
 /// event is excluded and one `Internal` error is delivered; the stream stays
 /// open and later valid events still arrive.
+///
+/// The stream staying open is why a full queue needs the extra branch below: the
+/// error is the only notice the consumer gets, and a dropped one leaves its map
+/// stale with no rescan to repair it.
 fn validated(
     ctx: &PumpCtx<impl PlatformFs + ?Sized>,
     events: Vec<RawWatchEvent>,
@@ -194,12 +198,19 @@ fn validated(
             let path = join_name(&ctx.dir, name)
                 .map(|path| path.display())
                 .unwrap_or_default();
-            let _ = ctx.tx.try_send(Err(EngineError::Internal {
+            let reported = ctx.tx.try_send(Err(EngineError::Internal {
                 message: format!(
                     "watch {}: platform returned an entry name that is not a single component ({path})",
                     ctx.dir.display()
                 ),
             }));
+            // Requirement 16.5 allows dropping a fatal error when the queue is
+            // full, but this stream does not end there. An `Overflow` among the
+            // kept events becomes the window's `RescanRequired`, so the consumer
+            // repairs its map instead of staying silently stale.
+            if reported.is_err() {
+                kept.push(RawWatchEvent::Overflow);
+            }
             continue;
         }
         kept.push(event);
@@ -224,7 +235,7 @@ fn deliver_final_rescan<P: PlatformFs + ?Sized>(ctx: &PumpCtx<P>) {
         if started.elapsed() >= ctx.timing.max_latency {
             return;
         }
-        let wait_until = Instant::now() + ctx.timing.debounce;
+        let wait_until = add(Instant::now(), ctx.timing.debounce);
         while Instant::now() < wait_until {
             if ctx.stopped() {
                 return;

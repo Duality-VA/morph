@@ -214,6 +214,49 @@ async fn an_invalid_name_reports_internal_and_keeps_the_stream_open() {
 }
 
 #[tokio::test]
+async fn an_invalid_name_with_a_full_queue_still_leaves_a_rescan_pending() {
+    // A queue of one lets the test fill it for certain: the consumer reads
+    // nothing, so the first flushed event occupies the only slot.
+    let config = LocalFsConfig {
+        watch_queue_capacity: 1,
+        watch_debounce_default: Duration::from_millis(50),
+        ..LocalFsConfig::default()
+    };
+    let (fs, _, fake) = provider(config, &["watched"]);
+    let dir = vpath("watched");
+    let mut handle = fs
+        .watch(&dir, WatchOptions::default())
+        .await
+        .expect("watch must open");
+
+    fake.apply(&created("first.txt")).expect("first create");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // The bad name arrives while the queue is full, and it is the only event in
+    // its window, so no other change could force the rescan that is asserted
+    // below. Requirement 16.5 allows the `Internal` to be dropped here, but the
+    // stream does not end, so the consumer would stay stale without it.
+    fake.inject("watched", [RawWatchEvent::Created { name: "a/b".into() }]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let events = collect_until_quiet(&mut handle, Duration::from_millis(500)).await;
+    let rescans = events
+        .iter()
+        .filter(|event| matches!(event, Ok(ChangeEvent::RescanRequired { path }) if path == &dir))
+        .count();
+    assert_eq!(
+        rescans, 1,
+        "a dropped Internal must still leave one rescan pending: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Err(EngineError::Internal { .. }))),
+        "a full queue cannot deliver the error, only the rescan: {events:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_injected_overflow_rescans_and_keeps_the_stream_open() {
     let config = LocalFsConfig {
         watch_debounce_default: Duration::from_millis(100),

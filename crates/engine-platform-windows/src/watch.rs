@@ -26,6 +26,7 @@ use notify::{
 };
 
 use crate::error::platform_error;
+use crate::path::to_verbatim;
 
 /// How many messages the handler may queue before it starts reporting loss.
 ///
@@ -58,7 +59,11 @@ pub(crate) struct WindowsWatch {
     /// Set by the handler when the channel was full; reported once as
     /// `Overflow` per full episode.
     overflowed: Arc<AtomicBool>,
-    /// The canonical directory the watch was opened on.
+    /// The directory the watch was opened on, in its verbatim (`\\?\`) form.
+    ///
+    /// `notify` builds every reported path as "the registered path joined with
+    /// the entry name", so the verbatim form is both what `ReadDirectoryChangesW`
+    /// is given and what each reported path is compared against.
     dir: PathBuf,
     backlog: VecDeque<RawWatchEvent>,
     /// Set once `WatchedGone` has been reported: later calls return nothing.
@@ -72,6 +77,11 @@ pub(crate) struct WindowsWatch {
 
 impl WindowsWatch {
     /// Opens one non-recursive watch on `dir`.
+    ///
+    /// `dir` is a plain absolute path, as the engine keeps them. It is converted
+    /// to the verbatim form for the operating-system call, because `notify`
+    /// hands its path straight to `CreateFileW` and adds no extended-length
+    /// prefix; a directory beyond `MAX_PATH` cannot be opened otherwise.
     ///
     /// On failure, nothing stays open: the watcher and both channel ends are
     /// dropped before this returns.
@@ -90,17 +100,19 @@ impl WindowsWatch {
             }
         };
 
+        let native = to_verbatim(dir);
+
         let mut watcher = ReadDirectoryChangesWatcher::new(handler, watch_config())
             .map_err(|err| map_error(&err))?;
         watcher
-            .watch(dir, RecursiveMode::NonRecursive)
+            .watch(native.as_ref(), RecursiveMode::NonRecursive)
             .map_err(|err| map_error(&err))?;
 
         Ok(Self {
             rx,
             waker,
             overflowed,
-            dir: dir.to_path_buf(),
+            dir: native.into_owned(),
             backlog: VecDeque::new(),
             gone: false,
             keys: KeyState::default(),
@@ -139,7 +151,11 @@ impl PlatformWatch for WindowsWatch {
         if max == 0 {
             return Ok(Vec::new());
         }
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        // The wait is bounded by `timeout` from now. The bound is measured on
+        // each pass with `saturating_duration_since` instead of being fixed once
+        // as an `Instant`: `Instant + Duration` panics on overflow, and a
+        // configured timeout is external input that must not crash the thread.
+        let started = Instant::now();
 
         loop {
             self.take_overflow();
@@ -150,10 +166,10 @@ impl PlatformWatch for WindowsWatch {
                 return Ok(Vec::new());
             }
 
-            let msg = match deadline {
+            let msg = match timeout {
                 None => self.rx.recv().ok(),
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
+                Some(timeout) => {
+                    let left = timeout.saturating_sub(started.elapsed());
                     if left.is_zero() {
                         return Ok(Vec::new());
                     }
@@ -344,7 +360,16 @@ pub(crate) fn map_event(
             keys.last_from = None;
             Some(RawWatchEvent::Modified { name })
         }
-        // `Any` and the `Access`/`Other` kinds already returned above.
+        // notify 9 does not emit `Any` on Windows, so this arm cannot fire
+        // today. Mapping it to `Overflow` keeps the backend conservative if a
+        // later version starts emitting it: a re-read is the only safe reading
+        // of "something changed, kind unknown", and dropping it would lose the
+        // change silently.
+        EventKind::Any => {
+            keys.last_from = None;
+            Some(RawWatchEvent::Overflow)
+        }
+        // The `Access` and `Other` kinds already returned above.
         _ => None,
     }
 }
@@ -443,6 +468,15 @@ mod tests {
         assert!(
             keys.last_from.is_none(),
             "an access notice must forget the remembered key"
+        );
+    }
+
+    #[test]
+    fn an_unknown_event_kind_is_a_rescan_not_a_silent_drop() {
+        let mut keys = key_state();
+        assert_eq!(
+            map_event(&event(EventKind::Any, "a.txt"), &dir(), &mut keys),
+            Some(RawWatchEvent::Overflow)
         );
     }
 
