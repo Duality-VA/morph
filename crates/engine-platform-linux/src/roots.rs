@@ -117,6 +117,37 @@ pub(crate) fn assemble_roots(
     roots
 }
 
+/// Whether `dir` lives on a network filesystem, judging by `mountinfo`.
+///
+/// Pure: it takes the contents of `/proc/self/mountinfo` and a directory and
+/// touches no file. The mount whose mount point is the longest whole-component
+/// prefix of `dir` decides, so a local mount nested under a network mount is
+/// local and `/mnt/nfsdata` is not below `/mnt/nfs`. Unparseable lines are
+/// skipped. When no line matches, the answer is `false`: the watch opens as if
+/// the filesystem were local.
+pub(crate) fn is_network_mount(mountinfo: &[u8], dir: &Path) -> bool {
+    let mut best: Option<MountLine> = None;
+    for line in parse_mount_lines(mountinfo) {
+        // `Path::starts_with` compares whole components, so `/mnt/nfs` is a
+        // prefix of `/mnt/nfs/a` but not of `/mnt/nfsdata`.
+        if !dir.starts_with(&line.mount_point) {
+            continue;
+        }
+        // `>=`, not `>`: mountinfo lists stacked mounts in mount order and the
+        // visible mount is the last one. A systemd automount appears first as
+        // `autofs` and then as the real `nfs4` mount on the same point, so a
+        // strict `>` would keep the `autofs` placeholder and call an NFS
+        // directory local.
+        let longer = best.as_ref().is_none_or(|best| {
+            line.mount_point.components().count() >= best.mount_point.components().count()
+        });
+        if longer {
+            best = Some(line);
+        }
+    }
+    best.is_some_and(|line| matches_any(&line.fs_type, NETWORK_FS))
+}
+
 /// Parses the bytes of `/proc/self/mountinfo` into the roots worth offering.
 ///
 /// The input is bytes rather than `&str` because the kernel escapes only
@@ -316,6 +347,66 @@ mod tests {
     #[test]
     fn container_pseudo_filesystems_are_skipped() {
         assert!(parse_mountinfo(CONTAINER.as_bytes()).is_empty());
+    }
+
+    // Requirement 26.6: the pure mount lookup used by `watch`.
+
+    #[test]
+    fn the_longest_whole_component_prefix_decides_a_network_mount() {
+        // `/mnt/nfs` is a network mount with a local mount nested under it, and
+        // `/mnt/nfsdata` merely shares a name prefix with it.
+        let mountinfo = b"\
+10 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+11 10 0:2 / /mnt/nfs rw - nfs4 10.0.0.5:/export rw\n\
+12 11 0:3 / /mnt/nfs/local rw - ext4 /dev/sdb1 rw\n";
+
+        assert!(is_network_mount(mountinfo, Path::new("/mnt/nfs")));
+        assert!(is_network_mount(mountinfo, Path::new("/mnt/nfs/deep/dir")));
+        // Nested local mount: the longest prefix wins.
+        assert!(!is_network_mount(mountinfo, Path::new("/mnt/nfs/local")));
+        assert!(!is_network_mount(
+            mountinfo,
+            Path::new("/mnt/nfs/local/below")
+        ));
+        // Not a component prefix.
+        assert!(!is_network_mount(mountinfo, Path::new("/mnt/nfsdata")));
+        assert!(!is_network_mount(mountinfo, Path::new("/home/user")));
+    }
+
+    #[test]
+    fn a_stacked_mount_uses_the_visible_mount_not_the_automount() {
+        // A systemd automount (`x-systemd.automount`) is listed first as
+        // `autofs`, then as the `nfs4` mount stacked on the same point. The
+        // visible mount is the last one.
+        let mountinfo = b"\
+30 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+31 30 0:40 / /mnt/share rw - autofs systemd-1 rw\n\
+32 31 0:41 / /mnt/share rw - nfs4 10.0.0.7:/export rw\n";
+
+        assert!(is_network_mount(mountinfo, Path::new("/mnt/share")));
+        assert!(is_network_mount(mountinfo, Path::new("/mnt/share/file")));
+        assert!(!is_network_mount(mountinfo, Path::new("/mnt")));
+    }
+
+    #[test]
+    fn a_mount_point_with_an_escaped_space_is_decoded_before_comparison() {
+        let mountinfo = b"\
+20 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+21 20 0:2 / /mnt/Network\\040Share rw - cifs //srv/share rw\n";
+        assert!(is_network_mount(
+            mountinfo,
+            Path::new("/mnt/Network Share/file.txt")
+        ));
+        assert!(!is_network_mount(mountinfo, Path::new("/mnt/NetworkShare")));
+    }
+
+    #[test]
+    fn unreadable_or_empty_mountinfo_is_local() {
+        assert!(!is_network_mount(b"", Path::new("/mnt/nfs")));
+        assert!(!is_network_mount(
+            b"not a mount line\n",
+            Path::new("/mnt/nfs")
+        ));
     }
 
     #[test]

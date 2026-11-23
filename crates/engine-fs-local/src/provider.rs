@@ -3,7 +3,9 @@
 //!
 //! Every path-taking method first checks that the requested path belongs to
 //! this provider, then dispatches the platform call to a blocking thread.
-//! `watch` is the exception: after the scope check it returns `Unsupported`.
+//! `watch` opens its directory in the same way and then hands the live events
+//! to a dedicated `morph-watch` thread, so the async executor never waits on
+//! the operating system.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path};
@@ -27,6 +29,8 @@ use crate::cursor::{CursorState, CursorTable};
 use crate::error::{roots_to_engine, to_engine};
 use crate::identity::{entry_id, entry_id_for_path};
 use crate::spi::{PlatformError, PlatformFs};
+use crate::watch::open_watch_blocking;
+use crate::watch::timing::WatchTiming;
 
 /// Smallest batch requested from a `DirCursor`, so that a small page does not
 /// turn into many tiny platform calls.
@@ -49,6 +53,18 @@ pub struct LocalFsConfig {
     /// How many parked directory cursors may exist at once. When the table is
     /// full the least recently used one is evicted. Default 256.
     pub max_open_cursors: usize,
+    /// Debounce used when `WatchOptions::debounce_ms` is `None`. Default
+    /// 100 ms.
+    pub watch_debounce_default: Duration,
+    /// Upper clamp for a requested debounce. Default 2 s. The lower clamp is
+    /// always 10 ms, so a configured maximum below that does not lower it.
+    pub watch_debounce_max: Duration,
+    /// Events buffered for a consumer that is not reading. A value of 0 is
+    /// treated as 1. Default 256.
+    pub watch_queue_capacity: usize,
+    /// How often an idle watch re-checks that its directory is still where it
+    /// was. Default 2 s.
+    pub watch_liveness_interval: Duration,
 }
 
 impl Default for LocalFsConfig {
@@ -59,6 +75,10 @@ impl Default for LocalFsConfig {
             max_read_bytes: 16 * 1024 * 1024,
             cursor_ttl: Duration::from_secs(60),
             max_open_cursors: 256,
+            watch_debounce_default: Duration::from_millis(100),
+            watch_debounce_max: Duration::from_secs(2),
+            watch_queue_capacity: 256,
+            watch_liveness_interval: Duration::from_secs(2),
         }
     }
 }
@@ -267,18 +287,44 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
         .await
     }
 
-    /// Change notification is not available yet.
+    /// Change notification for one directory, in scope.
     ///
-    /// A path owned by this provider returns `EngineError::Unsupported` with
-    /// operation `watch`; a foreign path is rejected first, as for every other
-    /// method. The platform is never called, nothing panics, and no empty
-    /// handle is returned. Callers fall back to a manual refresh. See the
-    /// crate docs for the planned E6 SPI.
+    /// - A foreign path gives `InvalidPath` from the scope check, with no
+    ///   platform call.
+    /// - `options.recursive` gives `Unsupported("watch.recursive")` before any
+    ///   platform call.
+    /// - A missing path gives `NotFound`, a file gives `NotDirectory`, and an
+    ///   unreadable directory gives `PermissionDenied`, each naming the path in
+    ///   the caller's spelling.
+    /// - A platform `Unsupported` keeps its own operation name (`watch`,
+    ///   `watch.network_filesystem`, `watch.filesystem`) without a `watch: `
+    ///   prefix.
+    /// - An existing, readable directory gives `Ok(WatchHandle)`: one OS watch
+    ///   on the canonical directory and one `morph-watch` thread.
+    ///
+    /// A symlink to a directory is watched through its target, as `list` does.
     // Reads `WatchOptions` and returns `WatchHandle` and
     // `EngineError::unsupported`.
-    async fn watch(&self, path: &VfsPath, _options: WatchOptions) -> Result<WatchHandle> {
+    async fn watch(&self, path: &VfsPath, options: WatchOptions) -> Result<WatchHandle> {
         self.check_scope(path)?;
-        Err(EngineError::unsupported("watch"))
+        if options.recursive {
+            return Err(EngineError::unsupported("watch.recursive"));
+        }
+
+        let timing = WatchTiming::new(options.debounce_ms, &self.config);
+        let capacity = self.config.watch_queue_capacity.max(1);
+        let platform = Arc::clone(&self.platform);
+        let provider = self.id.clone();
+        let owned = path.clone();
+
+        // Every opening step — `canonicalize`, `lstat`, `PlatformFs::watch` and
+        // the thread start — runs in one blocking task, never on the thread
+        // that polls this future.
+        let stream = blocking("watch", Some(path), move || {
+            open_watch_blocking(platform, provider, owned, timing, capacity)
+        })
+        .await?;
+        Ok(WatchHandle::new(Box::new(stream)))
     }
 }
 
@@ -450,31 +496,37 @@ fn fill<P: PlatformFs + ?Sized>(
                     ),
                 });
             }
-            let entry_path = state
-                .dir
-                .join(&item.name)
-                .map_err(|err| EngineError::Internal {
-                    message: format!(
-                        "list {}: platform returned an invalid entry name: {err}",
-                        state.dir.display()
-                    ),
-                })?;
-            let meta = match item.meta {
-                Some(meta) => meta,
-                None => match platform.lstat(&state.canonical_dir.join(&item.name)) {
-                    Ok(meta) => meta,
-                    // Removed between enumeration and `lstat`.
-                    Err(PlatformError::NotFound) => continue,
-                    Err(err) => return Err(to_engine(err, "list", &entry_path)),
-                },
-            };
-            if meta.hidden && !state.include_hidden {
-                continue;
+            match entry_for_name(
+                platform,
+                provider,
+                &state.dir,
+                &state.canonical_dir,
+                &item.name,
+                item.meta,
+            ) {
+                Ok(entry) => {
+                    if entry.hidden && !state.include_hidden {
+                        continue;
+                    }
+                    state.pending.push_back(entry);
+                }
+                // Removed between enumeration and `lstat`.
+                Err(EntryError::Platform(PlatformError::NotFound)) => continue,
+                Err(EntryError::Platform(err)) => {
+                    let entry_path =
+                        state
+                            .dir
+                            .join(&item.name)
+                            .map_err(|err| EngineError::Internal {
+                                message: format!(
+                                    "list {}: platform returned an invalid entry name: {err}",
+                                    state.dir.display()
+                                ),
+                            })?;
+                    return Err(to_engine(err, "list", &entry_path));
+                }
+                Err(EntryError::Invalid(err)) => return Err(err),
             }
-            let id = entry_id(provider, &state.canonical_dir, &item.name)?;
-            state
-                .pending
-                .push_back(entry_from_meta(entry_path, id, &item.name, meta));
         }
     }
     Ok(())
@@ -484,7 +536,7 @@ fn fill<P: PlatformFs + ?Sized>(
 ///
 /// A platform that returns `a/b`, an absolute name, or an empty name broke its
 /// contract. Joining such a name could escape the directory.
-fn is_single_name(name: &OsStr) -> bool {
+pub(crate) fn is_single_name(name: &OsStr) -> bool {
     let mut components = Path::new(name).components();
     match (components.next(), components.next()) {
         // Comparing with `name` rejects spellings such as `a/.` that
@@ -492,6 +544,54 @@ fn is_single_name(name: &OsStr) -> bool {
         (Some(Component::Normal(only)), None) => only == name,
         _ => false,
     }
+}
+
+/// Why [`entry_for_name`] could not describe an entry.
+#[derive(Debug)]
+pub(crate) enum EntryError {
+    /// The platform call failed. `NotFound` means the entry vanished.
+    Platform(PlatformError),
+    /// The name or the derived identity was unusable. This is a platform
+    /// breach: a valid name in a valid directory always yields an entry.
+    Invalid(EngineError),
+}
+
+/// Builds one entry from the platform's metadata.
+///
+/// Shared by `list` (`fill`) and by watch delivery, so the id and path an event
+/// carries cannot diverge from what a listing reports:
+///
+/// - `path` is `dir` joined with the entry's own name, in the caller's
+///   spelling of `dir`.
+/// - `id` comes from `provider`, `canonical_dir`, and the native name, by the
+///   same rule `list` uses.
+/// - `meta` is used when the caller already has it (a `DirCursor` that
+///   supplied metadata costs no further call); otherwise one `lstat` of
+///   `canonical_dir/name` is made.
+pub(crate) fn entry_for_name<P: PlatformFs + ?Sized>(
+    platform: &P,
+    provider: &ProviderId,
+    dir: &VfsPath,
+    canonical_dir: &Path,
+    name: &OsStr,
+    meta: Option<crate::spi::PlatformMeta>,
+) -> std::result::Result<Entry, EntryError> {
+    let entry_path = dir.join(name).map_err(|err| {
+        EntryError::Invalid(EngineError::Internal {
+            message: format!(
+                "{}: platform returned an invalid entry name: {err}",
+                dir.display()
+            ),
+        })
+    })?;
+    let meta = match meta {
+        Some(meta) => meta,
+        None => platform
+            .lstat(&canonical_dir.join(name))
+            .map_err(EntryError::Platform)?,
+    };
+    let id = entry_id(provider, canonical_dir, name).map_err(EntryError::Invalid)?;
+    Ok(entry_from_meta(entry_path, id, name, meta))
 }
 
 /// The synchronous body of `stat`, run on a blocking thread.
@@ -725,6 +825,10 @@ mod tests {
             max_read_bytes: 7,
             cursor_ttl: Duration::from_secs(1),
             max_open_cursors: 2,
+            watch_debounce_default: Duration::from_millis(50),
+            watch_debounce_max: Duration::from_millis(500),
+            watch_queue_capacity: 8,
+            watch_liveness_interval: Duration::from_millis(250),
         };
         let fs = LocalFs::with_config(
             ProviderId::new("local"),
@@ -960,9 +1064,49 @@ mod tests {
         assert_eq!(fs.roots().await.unwrap(), Vec::new());
     }
 
+    /// A platform that answers the opening steps of `watch` and keeps the
+    /// default `PlatformFs::watch`, so the placeholder path is observable.
+    #[derive(Default)]
+    struct WatchlessPlatform {
+        calls: AtomicUsize,
+    }
+
+    impl PlatformFs for WatchlessPlatform {
+        fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
+            Err(PlatformError::NotFound)
+        }
+        fn open_dir(&self, _path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
+            Err(PlatformError::NotFound)
+        }
+        fn lstat(&self, _path: &Path) -> PlatformResult<PlatformMeta> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(PlatformMeta {
+                kind: EntryKind::Directory,
+                size: None,
+                modified: None,
+                created: None,
+                accessed: None,
+                readonly: false,
+                hidden: false,
+                link_target: None,
+                on_disk_name: None,
+            })
+        }
+        fn read_at(&self, _path: &Path, _offset: u64, _max: u64) -> PlatformResult<PlatformRead> {
+            Err(PlatformError::NotFound)
+        }
+        fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(path.to_path_buf())
+        }
+    }
+
+    /// Requirement 3.13: a path in scope with a platform that keeps the
+    /// default `watch` reports `Unsupported` with operation exactly `watch`.
     #[tokio::test]
-    async fn watch_on_an_own_path_is_unsupported_and_never_calls_the_platform() {
-        let (fs, platform) = local_fs();
+    async fn watch_without_platform_support_is_unsupported_watch() {
+        let platform = Arc::new(WatchlessPlatform::default());
+        let fs = LocalFs::new(ProviderId::new("local"), Arc::clone(&platform));
 
         let err = match fs.watch(&path_for("local"), WatchOptions::default()).await {
             Ok(_) => panic!("watch must not return a handle"),
@@ -970,7 +1114,66 @@ mod tests {
         };
 
         assert_eq!(err, EngineError::unsupported("watch"));
-        assert_eq!(platform.calls.load(Ordering::SeqCst), 0);
+        // One `canonicalize` and one `lstat`: the opening steps ran, and the
+        // default `watch` body was reached without a platform call of its own.
+        assert_eq!(platform.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn watch_opens_with_canonicalize_then_lstat_then_watch() {
+        use crate::testing::{CountingPlatform as RecordingPlatform, FakePlatform, PlatformOp};
+
+        let fake = FakePlatform::builder().dir("a").build();
+        let platform = Arc::new(RecordingPlatform::new(fake));
+        let fs = LocalFs::new(ProviderId::new("local"), Arc::clone(&platform));
+        let dir =
+            VfsPath::new(ProviderId::new("local"), FakePlatform::path("a")).expect("fixture path");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let mut handle = fs
+                .watch(&dir, WatchOptions::default())
+                .await
+                .expect("watch must open");
+            let ops: Vec<PlatformOp> = platform.calls().into_iter().map(|call| call.op).collect();
+            assert_eq!(
+                ops,
+                [
+                    PlatformOp::Canonicalize,
+                    PlatformOp::Lstat,
+                    PlatformOp::Watch
+                ],
+                "the open steps must run once each and in this order"
+            );
+            handle.close();
+        });
+    }
+
+    #[test]
+    fn watch_without_a_runtime_reports_internal() {
+        use crate::testing::FakePlatform;
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let fs = LocalFs::new(
+            ProviderId::new("local"),
+            Arc::new(FakePlatform::builder().dir("a").build()),
+        );
+        let dir =
+            VfsPath::new(ProviderId::new("local"), FakePlatform::path("a")).expect("fixture path");
+        let mut future = std::pin::pin!(fs.watch(&dir, WatchOptions::default()));
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(Err(EngineError::Internal { message })) => {
+                assert!(message.contains("watch"), "{message}");
+                assert!(message.contains("no tokio runtime"), "{message}");
+            }
+            other => panic!("expected a ready Internal, got {other:?}"),
+        }
     }
 
     // ---- stat ----

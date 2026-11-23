@@ -3,7 +3,7 @@
 //! The fake has every capability, so no case may be skipped.
 
 use engine_fs_local::testing::{
-    Capabilities, FakePlatform, Fixture, FixtureEnv, FixtureFactory, FixtureNode,
+    Capabilities, FakePlatform, Fixture, FixtureChange, FixtureEnv, FixtureFactory, FixtureNode,
     run_contract_suite,
 };
 
@@ -43,6 +43,10 @@ impl FixtureFactory for FakeFactory {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities::all()
+    }
+
+    fn apply(&self, env: &FixtureEnv<FakePlatform>, change: &FixtureChange) -> Result<(), String> {
+        env.platform().apply(change).map_err(|err| err.to_string())
     }
 }
 

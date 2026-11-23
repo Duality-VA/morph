@@ -16,11 +16,15 @@
 //!
 //! # Three invariants
 //!
-//! - **The SPI is synchronous.** [`spi::PlatformFs`] and [`spi::DirCursor`]
-//!   methods may block and carry no async code. [`provider::LocalFs`] calls
-//!   them only from `tokio::task::spawn_blocking` threads, so a platform
-//!   author never needs to learn async. Calling `LocalFs` outside a tokio
-//!   runtime returns `EngineError::Internal` instead of panicking.
+//! - **The SPI is synchronous.** [`spi::PlatformFs`], [`spi::DirCursor`], and
+//!   [`spi::PlatformWatch`] methods may block and carry no async code. Every
+//!   `PlatformFs` call but the watch ones runs on a
+//!   `tokio::task::spawn_blocking` thread; a watch's `next_events`, and the
+//!   `lstat` and `canonicalize` calls made for an open watch (delivery and the
+//!   liveness probe), run on that watch's own `morph-watch` thread, never on
+//!   the blocking pool or a worker. A platform author never needs to learn
+//!   async. Calling `LocalFs` outside a tokio runtime returns
+//!   `EngineError::Internal` instead of panicking.
 //! - **Display strings are lossy, paths are not.** `Entry::display_name` and
 //!   `Entry::symlink_target` are lossy UTF-8 forms meant for presentation and
 //!   error messages. Paths and ids are built from the native `OsString` name
@@ -54,7 +58,19 @@
 //! 6. [`spi::PlatformMeta::hidden`] follows the platform's own rule (dotfile on
 //!    Linux, attributes on Windows). This crate never inspects names to guess.
 //! 7. No handles, descriptors, or OS types escape, except inside a
-//!    [`spi::DirCursor`], which this crate owns and drops.
+//!    [`spi::DirCursor`] or a [`spi::PlatformWatch`], which this crate owns and
+//!    drops. Every [`spi::RawWatchEvent`] is plain data: an `OsString` name, an
+//!    integer rename key, and a reason.
+//! 8. A [`spi::PlatformWatch`] honours its own obligations: no method panics;
+//!    `next_events` returns at most `max` events and keeps the surplus in
+//!    arrival order; a pending event is returned without waiting; an empty
+//!    vector means "timed out or woken"; `None` blocks until an event or a
+//!    `wake()`; a blocked `next_events` returns within 50 ms of `wake()`;
+//!    `Err` is fatal for that watch; names are single components in native
+//!    form; lost notices become [`spi::RawWatchEvent::Overflow`] instead of a
+//!    silent gap; `WatchedGone` is the last event; access-only notices are
+//!    never reported; `wake()` never blocks and stays harmless after the watch
+//!    is dropped; and dropping the watch releases every OS resource within 5 s.
 //!
 //! [`spi::PlatformFs`] is object-safe, so `LocalFs<dyn PlatformFs>` works.
 //!
@@ -109,18 +125,41 @@
 //! gives `EngineError::Internal`; a platform failure gives `EngineError::Io`
 //! with a message starting `roots:`.
 //!
-//! # Watching (planned for E6)
+//! # Watching
 //!
-//! `Vfs::watch` currently runs the scope check and returns
-//! `EngineError::Unsupported` with operation `watch`. It never panics and
-//! never returns an empty handle, so callers can fall back to manual refresh.
+//! `Vfs::watch` opens a real watch on one directory. The pipeline:
 //!
-//! E6 will add an SPI method roughly shaped like
-//! `fn watch(&self, path: &Path, recursive: bool) -> PlatformResult<Box<dyn PlatformWatch>>`.
-//! The platform will yield raw events; this crate will convert them to
-//! `ChangeEvent` and own debouncing. The method is not added now because the
-//! event model is not designed yet, and adding it would freeze a guess into
-//! the SPI that the platform crates implement.
+//! 1. The scope check runs first: a path of another provider is `InvalidPath`
+//!    with no platform call. `recursive: true` returns
+//!    `Unsupported("watch.recursive")` before any platform call.
+//! 2. The directory opens on its Canonical_Directory: `canonicalize`, then
+//!    `lstat` (a non-directory is `NotDirectory`), then `PlatformFs::watch`.
+//!    A missing path is `NotFound`, an unreadable one `PermissionDenied`.
+//! 3. One `morph-watch` thread per open watch polls the platform, so the async
+//!    executor never waits on the OS.
+//! 4. Raw events are debounced: 100 ms by default, clamped to 10 ms through
+//!    `watch_debounce_max` (2 s by default), with a hard cap of ten times the
+//!    debounce.
+//! 5. Each delivery window merges its events per name: one upsert, delete, or
+//!    rename per name, in a deterministic order.
+//! 6. Every delivered name costs exactly one `lstat`, at delivery, so the
+//!    `Entry` is current and a name that vanished becomes `Removed`.
+//! 7. Events are sent through a bounded queue of `watch_queue_capacity`
+//!    entries (256 by default). A consumer that stops reading costs bounded
+//!    memory: the rest of that flush is dropped and one `RescanRequired` is
+//!    queued once space frees.
+//! 8. `RescanRequired` is also produced on an OS overflow, a delivery `lstat`
+//!    error, and a window with more than 4096 distinct names.
+//! 9. The stream ends after the watched directory is deleted, moved, or
+//!    unmounted, and after a fatal platform error: `RescanRequired` (or
+//!    `Some(Err(_))`) first, then `None`.
+//!
+//! `close()` and dropping a handle never block; the OS watch is released on
+//! the watch thread shortly afterwards. One limitation remains: if an ancestor
+//! of the watched directory is renamed and a new directory is created at the
+//! old path within one `watch_liveness_interval`, the liveness probe sees the
+//! same path and the watch keeps following the old directory instead of
+//! ending.
 //!
 //! # How to add a platform
 //!
@@ -151,8 +190,9 @@
 //! # Features
 //!
 //! - `testing`: public `testing` module with `FakePlatform`, the
-//!   `CountingPlatform` and `GatedPlatform` decorators, the fixture API, and
-//!   `run_contract_suite`.
+//!   `CountingPlatform` and `GatedPlatform` decorators, the fixture API
+//!   (`Fixture`, `FixtureChange`, `FixtureFactory::apply`, `apply_on_disk`),
+//!   and `run_contract_suite`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -166,3 +206,4 @@ pub mod provider;
 pub mod spi;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod watch;

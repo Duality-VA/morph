@@ -26,7 +26,18 @@
 //! | `symlink_identity_uses_link_parent` | `symlinks` |
 //! | `non_utf8_names_survive_listing` | `non_utf8_names` |
 //! | `dropped_list_closes_cursor_and_invalidates_token` | |
-//! | `watch_is_unsupported` | |
+//! | `watch_recursive_is_unsupported` | |
+//! | `watch_of_file_or_missing_path_fails` | |
+//! | `watch_denied_is_permission_denied` | `watch`, `permission_denied` |
+//! | `watch_reports_isolated_changes` | `watch` |
+//! | `watch_event_identity_matches_list` | `watch` |
+//! | `watch_merges_a_burst` | `watch` |
+//! | `watch_atomic_save_upserts_target` | `watch` |
+//! | `watch_reports_hidden_entries` | `watch` |
+//! | `watched_dir_removed_ends_stream` | `watch` |
+//! | `watched_dir_renamed_ends_stream` | `watch` |
+//! | `watch_close_releases_the_platform_watch` | `watch` |
+//! | `watch_does_not_block_the_runtime` | `watch` |
 //! | `stale_or_mismatched_cursor_is_rejected` | |
 //!
 //! Cases compare entries as sorted names or sets, never by enumeration order.
@@ -55,6 +66,9 @@ enum Need {
     SymlinkTraversal,
     PermissionDenied,
     NonUtf8Names,
+    /// The factory's platform can open a working watch and change its tree
+    /// while one is open.
+    Watch,
 }
 
 impl Need {
@@ -64,6 +78,7 @@ impl Need {
             Self::SymlinkTraversal => "symlink_traversal",
             Self::PermissionDenied => "permission_denied",
             Self::NonUtf8Names => "non_utf8_names",
+            Self::Watch => "watch",
         }
     }
 
@@ -73,6 +88,7 @@ impl Need {
             Self::SymlinkTraversal => capabilities.symlink_traversal,
             Self::PermissionDenied => capabilities.permission_denied,
             Self::NonUtf8Names => capabilities.non_utf8_names,
+            Self::Watch => capabilities.watch,
         }
     }
 }
@@ -146,8 +162,8 @@ macro_rules! case {
 ///
 /// ```
 /// use engine_fs_local::testing::{
-///     run_contract_suite, Capabilities, Fixture, FixtureEnv, FixtureFactory, FixtureNode,
-///     FakePlatform,
+///     run_contract_suite, Capabilities, FakePlatform, Fixture, FixtureChange, FixtureEnv,
+///     FixtureFactory, FixtureNode,
 /// };
 ///
 /// struct Factory;
@@ -176,6 +192,14 @@ macro_rules! case {
 ///
 ///     fn capabilities(&self) -> Capabilities {
 ///         Capabilities::all()
+///     }
+///
+///     fn apply(
+///         &self,
+///         env: &FixtureEnv<FakePlatform>,
+///         change: &FixtureChange,
+///     ) -> Result<(), String> {
+///         env.platform().apply(change).map_err(|err| err.to_string())
 ///     }
 /// }
 ///
@@ -245,7 +269,58 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
         [],
         dropped_list_closes_cursor_and_invalidates_token
     );
-    case!(runner, factory, [], watch_is_unsupported);
+    case!(runner, factory, [], watch_recursive_is_unsupported);
+    case!(runner, factory, [], watch_of_file_or_missing_path_fails);
+    case!(
+        runner,
+        factory,
+        [Need::Watch, Need::PermissionDenied],
+        watch_denied_is_permission_denied
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watch_reports_isolated_changes
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watch_event_identity_matches_list
+    );
+    case!(runner, factory, [Need::Watch], watch_merges_a_burst);
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watch_atomic_save_upserts_target
+    );
+    case!(runner, factory, [Need::Watch], watch_reports_hidden_entries);
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watched_dir_removed_ends_stream
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watched_dir_renamed_ends_stream
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watch_close_releases_the_platform_watch
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Watch],
+        watch_does_not_block_the_runtime
+    );
     case!(runner, factory, [], stale_or_mismatched_cursor_is_rejected);
 
     runner.report
@@ -254,10 +329,10 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakePlatform, Fixture, FixtureEnv, FixtureNode};
+    use crate::testing::{FakePlatform, Fixture, FixtureChange, FixtureEnv, FixtureNode};
 
     /// Every case, in the order the suite runs them.
-    const ALL: [&str; 19] = [
+    const ALL: [&str; 30] = [
         "roots_have_ids_kind_and_provider",
         "paging_covers_directory_exactly",
         "paging_exact_multiple_has_no_empty_page",
@@ -275,17 +350,38 @@ mod tests {
         "symlink_identity_uses_link_parent",
         "non_utf8_names_survive_listing",
         "dropped_list_closes_cursor_and_invalidates_token",
-        "watch_is_unsupported",
+        "watch_recursive_is_unsupported",
+        "watch_of_file_or_missing_path_fails",
+        "watch_denied_is_permission_denied",
+        "watch_reports_isolated_changes",
+        "watch_event_identity_matches_list",
+        "watch_merges_a_burst",
+        "watch_atomic_save_upserts_target",
+        "watch_reports_hidden_entries",
+        "watched_dir_removed_ends_stream",
+        "watched_dir_renamed_ends_stream",
+        "watch_close_releases_the_platform_watch",
+        "watch_does_not_block_the_runtime",
         "stale_or_mismatched_cursor_is_rejected",
     ];
 
     /// The cases that need a capability.
-    const NEEDS_CAPABILITY: [&str; 5] = [
+    const NEEDS_CAPABILITY: [&str; 15] = [
         "symlinks_reported_not_followed",
         "denied_path_is_permission_denied",
         "identity_through_symlinked_dir_matches",
         "symlink_identity_uses_link_parent",
         "non_utf8_names_survive_listing",
+        "watch_denied_is_permission_denied",
+        "watch_reports_isolated_changes",
+        "watch_event_identity_matches_list",
+        "watch_merges_a_burst",
+        "watch_atomic_save_upserts_target",
+        "watch_reports_hidden_entries",
+        "watched_dir_removed_ends_stream",
+        "watched_dir_renamed_ends_stream",
+        "watch_close_releases_the_platform_watch",
+        "watch_does_not_block_the_runtime",
     ];
 
     /// A factory over `FakePlatform` that reports the capabilities it is given.
@@ -333,6 +429,14 @@ mod tests {
 
         fn capabilities(&self) -> Capabilities {
             self.capabilities
+        }
+
+        fn apply(
+            &self,
+            env: &FixtureEnv<FakePlatform>,
+            change: &FixtureChange,
+        ) -> Result<(), String> {
+            env.platform().apply(change).map_err(|err| err.to_string())
         }
     }
 

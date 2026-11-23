@@ -27,6 +27,20 @@ fn contract_suite_passes_against_the_std_double() {
             "identity_through_symlinked_dir_matches" => !capabilities.symlink_traversal,
             "denied_path_is_permission_denied" => !capabilities.permission_denied,
             "non_utf8_names_survive_listing" => !capabilities.non_utf8_names,
+            // `StdPlatform` keeps the default `watch`, so every watch case
+            // may be skipped when the factory reports `watch: false`.
+            "watch_denied_is_permission_denied" => {
+                !capabilities.watch || !capabilities.permission_denied
+            }
+            "watch_reports_isolated_changes"
+            | "watch_event_identity_matches_list"
+            | "watch_merges_a_burst"
+            | "watch_atomic_save_upserts_target"
+            | "watch_reports_hidden_entries"
+            | "watched_dir_removed_ends_stream"
+            | "watched_dir_renamed_ends_stream"
+            | "watch_close_releases_the_platform_watch"
+            | "watch_does_not_block_the_runtime" => !capabilities.watch,
             _ => false,
         };
         assert!(expected, "unexpected skip of `{case}`: {reason}");

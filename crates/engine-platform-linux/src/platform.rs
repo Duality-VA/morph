@@ -9,11 +9,13 @@ use std::path::{Path, PathBuf};
 use engine_core::IoKind;
 use engine_fs_local::spi::{
     DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
+    PlatformWatch,
 };
 
 use crate::cursor::LinuxDirCursor;
 use crate::meta::meta_from;
 use crate::roots;
+use crate::watch::LinuxWatch;
 
 /// The Linux implementation of [`PlatformFs`].
 ///
@@ -70,6 +72,37 @@ impl PlatformFs for LinuxPlatform {
         // dangling symlink gives `NotFound`.
         fs::canonicalize(path).map_err(|err| PlatformError::from_io(&err))
     }
+
+    /// Opens one inotify watch on `path`.
+    ///
+    /// A directory on a mount whose type is a network filesystem is refused
+    /// with `Unsupported { operation: "watch.network_filesystem" }` before any
+    /// descriptor is created, because inotify on such a mount would silently
+    /// miss changes made by other machines. An unreadable mountinfo does not
+    /// block the watch. Each call creates its own inotify instance and eventfd,
+    /// so the platform stays stateless.
+    fn watch(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        // Read as bytes, like `roots` does: a mount point may hold bytes that
+        // are not valid UTF-8.
+        if let Ok(mountinfo) = fs::read("/proc/self/mountinfo") {
+            refuse_network_mount(&mountinfo, path)?;
+        }
+        Ok(Box::new(LinuxWatch::open(path)?))
+    }
+}
+
+/// Refuses a directory whose mount is a network filesystem (D15).
+///
+/// Split from [`LinuxPlatform::watch`] so the refusal can be tested with a
+/// synthetic mount table; inotify on an NFS mount silently never sees another
+/// machine's changes, which is worse than an `Unsupported` error.
+fn refuse_network_mount(mountinfo: &[u8], path: &Path) -> PlatformResult<()> {
+    if roots::is_network_mount(mountinfo, path) {
+        return Err(PlatformError::Unsupported {
+            operation: "watch.network_filesystem".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// A bounded positional read, following symlinks.
@@ -479,6 +512,26 @@ mod tests {
             }
             other => panic!("expected Unsupported, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_network_mount_is_refused_with_its_own_operation() {
+        // The mount table is synthetic: a live network mount is not required,
+        // so this test cannot pass vacuously on a host without one.
+        let mountinfo = b"\
+40 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+41 40 0:2 / /mnt/share rw - nfs4 10.0.0.7:/export rw\n";
+
+        match refuse_network_mount(mountinfo, Path::new("/mnt/share")) {
+            Err(PlatformError::Unsupported { operation }) => {
+                assert_eq!(operation, "watch.network_filesystem");
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        assert!(
+            refuse_network_mount(mountinfo, Path::new("/home/user")).is_ok(),
+            "a local directory must not be refused"
+        );
     }
 
     #[test]

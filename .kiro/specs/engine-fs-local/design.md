@@ -38,6 +38,7 @@ EFL makes no syscalls of its own and does not change `engine-core`.
 - OS calls: `inotify`, `ReadDirectoryChangesW`, drive enumeration, reparse
   points, long-path prefixes (E3/E4).
 - Change notification (E6). `watch()` returns `Unsupported`.
+  > Superseded by the `engine-watch` spec: `watch()` returns a working handle.
 - Sorting, caching, metadata extraction, UI, plugins (D5/D6).
 - New types or methods in `engine-core`.
 
@@ -428,6 +429,7 @@ restarts. Path-less errors from `roots` map to `Io { message: "roots: ..." }`
 because `NotFound { path }` needs a path.
 
 ### `watch(path, options)`
+> Superseded by the `engine-watch` spec: this section describes the placeholder, not the shipped watch.
 
 Runs the scope check, then returns `EngineError::unsupported("watch")` [MOR-5].
 It never panics and never returns an empty handle.
@@ -586,7 +588,7 @@ function can panic.
 | `symlink_identity_uses_link_parent` | 9 | `symlinks` |
 | `non_utf8_names_survive_listing` | 10 | `non_utf8_names` |
 | `dropped_list_closes_cursor_and_invalidates_token` | 11 | — (uses `GatedPlatform`) |
-| `watch_is_unsupported` | 12 | — |
+| `watch_is_unsupported` | 12 | — — superseded by the `engine-watch` spec |
 | `stale_or_mismatched_cursor_is_rejected` | design | — |
 
 All cases compare entries by sorted name or as sets, never by enumeration
@@ -661,7 +663,7 @@ with generated batch sizes.
 | 9 Identity | [Identity](#identity) | identity cases, P2 |
 | 10 Non-UTF-8 | `PlatformEntry.name: OsString`, lossy `display_name` | `non_utf8_names_survive_listing`, P6 |
 | 11 Cancellation | checkout before dispatch, drop closes cursor, TTL | `dropped_list_closes_cursor_and_invalidates_token`, unit `abandoned_cursor_expires_after_ttl` |
-| 12 Watch | `watch()` | `watch_is_unsupported` |
+| 12 Watch | `watch()` | `watch_is_unsupported` — superseded by the `engine-watch` spec |
 | 13 fmt / clippy | — | `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`, with actual output reported |
 | 14 Dependencies | Manifest | `cargo tree -p engine-fs-local -e normal --depth 1` shows only engine-core, async-trait, tokio; engine-core diff is empty |
 | 15 Docs | `#![warn(missing_docs)]`, which clippy `-D warnings` turns into an error | clippy run |
@@ -693,8 +695,8 @@ Recommended defaults. Veto or change any of them before tasks are written.
 | 18 | Runtime failures | No runtime → `Internal`. Panicked closure → `Internal`. Runtime shutdown → `Cancelled` | No panics, and the variants mean what they say |
 | 19 | Fixtures | Generated into temp dirs at test time, not committed to `tests/fixtures/` | Git cannot hold these fixtures portably |
 | 20 | Scope root | Provider-id check only. No narrower root in v0.1 | AC-7 needs only this. `VfsPath` already blocks `..` escape |
-| 21 | Watch SPI hook | Documented plan, no trait method yet | Avoids freezing a guess before E6 designs events |
-| 22 | tokio features | `rt` only (story says `rt`, `sync`) | `CursorTable` uses `std::sync::Mutex` and never holds it across `.await` |
+| 21 | Watch SPI hook | Documented plan, no trait method yet | Avoids freezing a guess before E6 designs events — superseded by the `engine-watch` spec |
+| 22 | tokio features | `rt` only (story says `rt`, `sync`) | `CursorTable` uses `std::sync::Mutex` and never holds it across `.await` — superseded by the `engine-watch` spec, which adds `sync` |
 | 23 | Building before MOR-5 merges | Base the MOR-6 branch on the MOR-5 branch (rebase or merge) | The current branch has an empty engine-core and no `async-trait` in the workspace, so EFL cannot compile without MOR-5 |
 
 ## Follow-ups (not in this story)
@@ -707,6 +709,7 @@ Recommended defaults. Veto or change any of them before tasks are written.
 - E3/E4: fill `PlatformEntry.meta` from the enumeration call to remove the
   per-entry `lstat`.
 - E6: `PlatformFs::watch` and the event conversion described above.
+  > Superseded by the `engine-watch` spec.
 - E7: degraded entries instead of failing a page on a single unreadable entry;
   long-path and large-directory hardening.
 - After MOR-5 merges: recheck every [MOR-5] item in the table above.

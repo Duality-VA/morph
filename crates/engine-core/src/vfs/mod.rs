@@ -64,7 +64,10 @@ pub trait WatchStream: Send {
     /// whether to keep reading.
     async fn next(&mut self) -> Option<Result<ChangeEvent>>;
 
-    /// Stops watching and releases the OS watch. Calling it twice is harmless.
+    /// Stops watching. Calling it twice is harmless.
+    ///
+    /// This does not block: it may return before the operating-system watch is
+    /// released, which happens shortly afterwards on the provider's own thread.
     fn close(&mut self);
 }
 
@@ -82,7 +85,13 @@ impl WatchHandle {
         Self { stream }
     }
 
-    /// The next change, or `None` once the watch is closed.
+    /// The next change.
+    ///
+    /// `None` means the stream is finished for good. A provider may return it
+    /// in three cases: on every call after `close()`; after the
+    /// `RescanRequired` that follows the watched directory being deleted,
+    /// moved, or unmounted, or the provider's liveness check failing; and after
+    /// the single `Some(Err(_))` that follows a fatal watch failure.
     pub async fn next(&mut self) -> Option<Result<ChangeEvent>> {
         self.stream.next().await
     }

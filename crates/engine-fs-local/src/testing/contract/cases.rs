@@ -4,19 +4,23 @@
 //! `Err(message)` on failure. Entries are compared as sorted names or sets,
 //! never by enumeration order.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
-use engine_core::{EngineError, EntryId, EntryKind, ListOptions, Vfs, VfsPath, WatchOptions};
+use engine_core::{
+    ChangeEvent, EngineError, Entry, EntryId, EntryKind, ListOptions, Vfs, VfsPath, WatchHandle,
+    WatchOptions,
+};
 
 use super::support::{
-    CaseResult, Harness, OTHER_PROVIDER, PROVIDER, all_entries, ensure, ensure_eq, entry_named,
-    expect_invalid_path, expect_not_found, ids_by_name, list_ok, opts, page_all, provider, read_ok,
-    sorted_names, stat_ok,
+    CaseResult, Harness, OTHER_PROVIDER, PROVIDER, WATCH_TIMEOUT, all_entries, apply_rule,
+    collect_for_window, collect_quiet, ensure, ensure_eq, entry_named, event_name,
+    expect_invalid_path, expect_not_found, identity_triples, ids_by_name, list_ok, opts, page_all,
+    provider, read_ok, sorted_names, stat_ok, wait_for, wait_for_counter, wait_for_end,
 };
 use crate::spi::PlatformFs;
-use crate::testing::{Fixture, FixtureFactory, PlatformOp};
+use crate::testing::{Fixture, FixtureChange, FixtureFactory, PlatformOp};
 
 /// How long the dropped-list case lets the `list` future run before it drops
 /// it. The gate is closed, so the future can only end by this timeout.
@@ -745,16 +749,524 @@ pub(super) async fn dropped_list_closes_cursor_and_invalidates_token<F: FixtureF
 }
 
 // ---------------------------------------------------------------------------
-// AC 12: watch
+// Watch (Requirements 24.1 and 24.2)
 // ---------------------------------------------------------------------------
 
-pub(super) async fn watch_is_unsupported<F: FixtureFactory>(factory: &F) -> CaseResult {
+/// Opens a watch through the provider, with the error turned into a message.
+async fn open_watch(
+    fs: &impl Vfs,
+    dir: &VfsPath,
+    options: WatchOptions,
+) -> Result<WatchHandle, String> {
+    fs.watch(dir, options)
+        .await
+        .map_err(|e| format!("watch of {dir} failed: {e}"))
+}
+
+/// Whether `event` upserts the entry called `name`.
+fn upserts(event: &ChangeEvent, name: &str) -> bool {
+    matches!(event, ChangeEvent::Created { entry } | ChangeEvent::Modified { entry }
+        if entry.display_name == name)
+}
+
+/// Whether `event` names `name` in any of its paths, including the source of
+/// a `Renamed` (a rename over a temporary name must be caught).
+fn mentions(event: &ChangeEvent, name: &str) -> bool {
+    match event {
+        ChangeEvent::Renamed {
+            old_path,
+            new_entry,
+            ..
+        } => {
+            new_entry.display_name == name
+                || old_path
+                    .as_path()
+                    .file_name()
+                    .is_some_and(|found| found == std::ffi::OsStr::new(name))
+        }
+        _ => event_name(event).is_some_and(|found| found == name),
+    }
+}
+
+pub(super) async fn watch_recursive_is_unsupported<F: FixtureFactory>(factory: &F) -> CaseResult {
     let h = Harness::new(factory, &Fixture::new().dir("w"));
     let dir = h.vpath("w")?;
+    let options = WatchOptions {
+        recursive: true,
+        debounce_ms: None,
+    };
+    match h.fs().watch(&dir, options).await {
+        Err(EngineError::Unsupported { operation }) if operation == "watch.recursive" => {}
+        other => {
+            return Err(format!(
+                "watch of {dir} with recursive: true: expected Unsupported(\"watch.recursive\"), got {other:?}"
+            ));
+        }
+    }
+    ensure_eq(
+        h.counting().total(),
+        0,
+        "platform calls for a recursive watch",
+    )
+}
+
+pub(super) async fn watch_of_file_or_missing_path_fails<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/x.txt", b"x"));
+    let file = h.vpath("a/x.txt")?;
+    match h.fs().watch(&file, WatchOptions::default()).await {
+        Err(EngineError::NotDirectory { path }) if path == file => {}
+        other => {
+            return Err(format!(
+                "watch of a file: expected NotDirectory for that path, got {other:?}"
+            ));
+        }
+    }
+    let missing = h.vpath("a/gone")?;
+    expect_not_found(
+        h.fs().watch(&missing, WatchOptions::default()).await,
+        &missing,
+        "watch",
+    )?;
+    ensure_eq(
+        h.counting().count(PlatformOp::Watch),
+        0,
+        "PlatformFs::watch calls for a file or a missing path",
+    )
+}
+
+pub(super) async fn watch_denied_is_permission_denied<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().denied("locked"));
+    let dir = h.vpath("locked")?;
     match h.fs().watch(&dir, WatchOptions::default()).await {
-        Err(EngineError::Unsupported { operation }) if operation == "watch" => Ok(()),
+        Err(EngineError::PermissionDenied { path }) if path == dir => Ok(()),
         other => Err(format!(
-            "watch of {dir}: expected Unsupported(\"watch\"), got {other:?}"
+            "watch of a denied directory: expected PermissionDenied for that path, got {other:?}"
+        )),
+    }
+}
+
+pub(super) async fn watch_reports_isolated_changes<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/old.txt", b"old"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+
+    let created = FixtureChange::CreateFile {
+        path: "w/new.txt".into(),
+        bytes: b"new".to_vec(),
+        hidden: false,
+    };
+    h.apply(factory, &created)?;
+    wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Created { entry } if entry.display_name == "new.txt"),
+        "Created for new.txt",
+    )
+    .await?;
+
+    let written = FixtureChange::Write {
+        path: "w/new.txt".into(),
+        bytes: b"changed".to_vec(),
+    };
+    h.apply(factory, &written)?;
+    wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Modified { entry } if entry.display_name == "new.txt"),
+        "Modified for new.txt",
+    )
+    .await?;
+
+    let renamed = FixtureChange::Rename {
+        from: "w/new.txt".into(),
+        to: "w/renamed.txt".into(),
+    };
+    h.apply(factory, &renamed)?;
+    wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Renamed { new_entry, .. } if new_entry.display_name == "renamed.txt"),
+        "Renamed to renamed.txt",
+    )
+    .await?;
+
+    let removed = FixtureChange::Remove {
+        path: "w/renamed.txt".into(),
+    };
+    h.apply(factory, &removed)?;
+    wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Removed { .. } if mentions(event, "renamed.txt")),
+        "Removed for renamed.txt",
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn watch_event_identity_matches_list<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/a.txt", b"a"));
+    let dir = h.vpath("w")?;
+    let before = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    let a_before = entry_named(&before.entries, "a.txt")?.clone();
+
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+
+    let created = FixtureChange::CreateFile {
+        path: "w/b.txt".into(),
+        bytes: b"b".to_vec(),
+        hidden: false,
+    };
+    h.apply(factory, &created)?;
+    let events = wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Created { entry } if entry.display_name == "b.txt"),
+        "Created for b.txt",
+    )
+    .await?;
+
+    let removed = FixtureChange::Remove {
+        path: "w/a.txt".into(),
+    };
+    h.apply(factory, &removed)?;
+    let more = wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Removed { .. } if mentions(event, "a.txt")),
+        "Removed for a.txt",
+    )
+    .await?;
+
+    let after = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    let b_after = entry_named(&after.entries, "b.txt")?.clone();
+    let Some(ChangeEvent::Created { entry }) = events.iter().find(|event| upserts(event, "b.txt"))
+    else {
+        return Err("the Created event for b.txt is missing".to_owned());
+    };
+    ensure_eq(
+        (entry.display_name.clone(), entry.id.clone(), entry.kind),
+        (
+            b_after.display_name.clone(),
+            b_after.id.clone(),
+            b_after.kind,
+        ),
+        "the Created entry against list",
+    )?;
+    ensure_eq(
+        entry.path.clone(),
+        b_after.path.clone(),
+        "the Created path against list",
+    )?;
+
+    let Some(ChangeEvent::Removed { id, path }) = more
+        .iter()
+        .find(|event| matches!(event, ChangeEvent::Removed { .. }))
+    else {
+        return Err("the Removed event for a.txt is missing".to_owned());
+    };
+    ensure_eq(
+        id,
+        &a_before.id,
+        "the Removed id against the earlier listing",
+    )?;
+    ensure_eq(
+        path,
+        &a_before.path,
+        "the Removed path against the earlier listing",
+    )?;
+
+    // Requirements 9.8 and 9.9: a `Renamed` names the old entry and the new
+    // entry exactly as `list` does, on both sides.
+    let renamed = FixtureChange::Rename {
+        from: "w/b.txt".into(),
+        to: "w/c.txt".into(),
+    };
+    h.apply(factory, &renamed)?;
+    let moved = wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Renamed { .. }),
+        "Renamed for c.txt",
+    )
+    .await?;
+    let after_rename = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    let c_after = entry_named(&after_rename.entries, "c.txt")?.clone();
+    let Some(ChangeEvent::Renamed {
+        old_id,
+        old_path,
+        new_entry,
+    }) = moved
+        .iter()
+        .find(|event| matches!(event, ChangeEvent::Renamed { .. }))
+    else {
+        return Err("the Renamed event for c.txt is missing".to_owned());
+    };
+    ensure_eq(
+        old_id,
+        &b_after.id,
+        "the Renamed old_id against the earlier listing",
+    )?;
+    ensure_eq(
+        old_path,
+        &b_after.path,
+        "the Renamed old_path against the earlier listing",
+    )?;
+    ensure_eq(
+        (
+            new_entry.display_name.clone(),
+            new_entry.id.clone(),
+            new_entry.kind,
+        ),
+        (
+            c_after.display_name.clone(),
+            c_after.id.clone(),
+            c_after.kind,
+        ),
+        "the Renamed new_entry against list",
+    )?;
+    ensure_eq(
+        new_entry.path.clone(),
+        c_after.path.clone(),
+        "the Renamed new path against list",
+    )
+}
+
+pub(super) async fn watch_merges_a_burst<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/f.txt", b"0"));
+    let dir = h.vpath("w")?;
+    let options = WatchOptions {
+        recursive: false,
+        debounce_ms: Some(1000),
+    };
+    let mut handle = open_watch(h.fs(), &dir, options).await?;
+
+    for round in 0..50 {
+        let write = FixtureChange::Write {
+            path: "w/f.txt".into(),
+            bytes: format!("{round}").into_bytes(),
+        };
+        h.apply(factory, &write)?;
+    }
+
+    let events = collect_for_window(&mut handle).await;
+    let for_file: Vec<&ChangeEvent> = events
+        .iter()
+        .filter(|event| mentions(event, "f.txt"))
+        .collect();
+    ensure_eq(for_file.len(), 1, "events naming f.txt after 50 writes")?;
+    ensure(matches!(for_file[0], ChangeEvent::Modified { .. }), || {
+        format!("expected one Modified, got {:?}", for_file[0])
+    })
+}
+
+pub(super) async fn watch_atomic_save_upserts_target<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new().dir("w").file("w/target.txt", b"old"),
+    );
+    let dir = h.vpath("w")?;
+    let before = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    let mut map: BTreeMap<String, Entry> = before
+        .entries
+        .iter()
+        .cloned()
+        .map(|entry| (entry.id.as_str().to_owned(), entry))
+        .collect();
+
+    // 1000 ms, like the burst case: a slow machine must not split the save
+    // into two windows, which would legitimately deliver `Created tmp.txt`
+    // first (Requirement 7.4).
+    let options = WatchOptions {
+        recursive: false,
+        debounce_ms: Some(1000),
+    };
+    let mut handle = open_watch(h.fs(), &dir, options).await?;
+
+    for change in [
+        FixtureChange::CreateFile {
+            path: "w/tmp.txt".into(),
+            bytes: b"new".to_vec(),
+            hidden: false,
+        },
+        FixtureChange::Write {
+            path: "w/tmp.txt".into(),
+            bytes: b"newer".to_vec(),
+        },
+        FixtureChange::Rename {
+            from: "w/tmp.txt".into(),
+            to: "w/target.txt".into(),
+        },
+    ] {
+        h.apply(factory, &change)?;
+    }
+
+    // Requirement 7.2: exactly one upsert for the target — `Created` when the
+    // platform reports no removal, `Modified` when it does — and never a
+    // `Renamed` from the temporary name.
+    let events = wait_for(
+        &mut handle,
+        |event| upserts(event, "target.txt"),
+        "an upsert for target.txt after the atomic save",
+    )
+    .await?;
+    let mut events = events;
+    events.extend(collect_quiet(&mut handle, Duration::from_millis(1200)).await);
+
+    ensure_eq(
+        events
+            .iter()
+            .filter(|event| upserts(event, "target.txt"))
+            .count(),
+        1,
+        "upserts for target.txt after the atomic save",
+    )?;
+    ensure(
+        !events
+            .iter()
+            .any(|event| matches!(event, ChangeEvent::Renamed { .. })),
+        || format!("a rename over an existing target must not be a Renamed: {events:?}"),
+    )?;
+    ensure(
+        !events.iter().any(|event| mentions(event, "tmp.txt")),
+        || format!("an event names the temporary file: {events:?}"),
+    )?;
+    ensure(
+        !events
+            .iter()
+            .any(|event| matches!(event, ChangeEvent::RescanRequired { .. })),
+        || format!("the save produced a rescan: {events:?}"),
+    )?;
+
+    for event in &events {
+        apply_rule(&mut map, event);
+    }
+    let after = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    ensure_eq(
+        identity_triples(map.into_values()),
+        identity_triples(after.entries),
+        "the applied events against the listing after the save",
+    )
+}
+
+pub(super) async fn watch_reports_hidden_entries<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+
+    let created = FixtureChange::CreateFile {
+        path: "w/.hidden".into(),
+        bytes: b"h".to_vec(),
+        hidden: true,
+    };
+    h.apply(factory, &created)?;
+    let events = wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Created { entry } if entry.display_name == ".hidden"),
+        "Created for .hidden",
+    )
+    .await?;
+    let Some(ChangeEvent::Created { entry }) = events.last() else {
+        return Err("the Created event for .hidden is missing".to_owned());
+    };
+    ensure(entry.hidden, || {
+        "the Created event for .hidden does not report it as hidden".to_owned()
+    })
+}
+
+/// Waits for `RescanRequired` for `dir`, then for the end of the stream.
+async fn expect_gone_stream(handle: &mut WatchHandle, dir: &VfsPath, what: &str) -> CaseResult {
+    let events = wait_for(
+        handle,
+        |event| matches!(event, ChangeEvent::RescanRequired { .. }),
+        &format!("RescanRequired after {what}"),
+    )
+    .await?;
+    let Some(ChangeEvent::RescanRequired { path }) = events.last() else {
+        return Err("the RescanRequired event is missing".to_owned());
+    };
+    ensure_eq(path, dir, "the path of the final RescanRequired")?;
+    wait_for_end(handle, what).await?;
+    Ok(())
+}
+
+pub(super) async fn watched_dir_removed_ends_stream<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/f.txt", b"f"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+    let change = FixtureChange::Remove { path: "w".into() };
+    h.apply(factory, &change)?;
+    expect_gone_stream(&mut handle, &dir, "the watched directory was removed").await
+}
+
+pub(super) async fn watched_dir_renamed_ends_stream<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/f.txt", b"f"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+    let change = FixtureChange::Rename {
+        from: "w".into(),
+        to: "w-moved".into(),
+    };
+    h.apply(factory, &change)?;
+    expect_gone_stream(&mut handle, &dir, "the watched directory was renamed").await
+}
+
+pub(super) async fn watch_close_releases_the_platform_watch<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+    ensure_eq(h.gated().watches_opened(), 1, "watches opened")?;
+
+    handle.close();
+    handle.close();
+    let after_close = tokio::time::timeout(Duration::from_secs(1), handle.next()).await;
+    ensure(matches!(after_close, Ok(None)), || {
+        format!("next() after close(): expected None, got {after_close:?}")
+    })?;
+
+    ensure_eq(h.gated().watches_opened(), 1, "watches opened at the end")?;
+    wait_for_counter(|| h.gated().watch_drops() >= 1, "the platform watch's drop").await?;
+    ensure_eq(h.gated().watch_drops(), 1, "watches dropped at the end")
+}
+
+pub(super) async fn watch_does_not_block_the_runtime<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/f.txt", b"f"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+
+    // Hold one `next()` pending while a `list` runs on the same runtime.
+    let mut pending = Box::pin(handle.next());
+    let listed = tokio::select! {
+        _ = &mut pending => {
+            return Err("next() completed before any change was made".to_owned());
+        }
+        listed = tokio::time::timeout(
+            WATCH_TIMEOUT,
+            h.fs().list(&dir, opts(false, None, None)),
+        ) => listed,
+    };
+    match listed {
+        Err(_) => {
+            return Err("a list did not complete while next() was pending".to_owned());
+        }
+        Ok(page) => {
+            page.map_err(|e| format!("list while watching failed: {e}"))?;
+        }
+    }
+
+    // The still-pending `next()` then receives a later change.
+    let created = FixtureChange::CreateFile {
+        path: "w/g.txt".into(),
+        bytes: b"g".to_vec(),
+        hidden: false,
+    };
+    h.apply(factory, &created)?;
+    let received = tokio::time::timeout(WATCH_TIMEOUT, &mut pending).await;
+    match received {
+        Ok(Some(Ok(ChangeEvent::Created { entry }))) if entry.display_name == "g.txt" => Ok(()),
+        other => Err(format!(
+            "the pending next() after a later change: expected Created for g.txt, got {other:?}"
         )),
     }
 }

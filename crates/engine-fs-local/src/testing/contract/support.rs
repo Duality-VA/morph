@@ -8,15 +8,18 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use engine_core::{
-    DirectoryPage, EngineError, Entry, EntryId, FileReadResult, ListOptions, ProviderId,
-    ReadOptions, Vfs, VfsPath,
+    ChangeEvent, DirectoryPage, EngineError, Entry, EntryId, EntryKind, FileReadResult,
+    ListOptions, ProviderId, ReadOptions, Vfs, VfsPath, WatchHandle,
 };
 
 use crate::provider::LocalFs;
 use crate::spi::PlatformFs;
-use crate::testing::{CountingPlatform, Fixture, FixtureEnv, FixtureFactory, GatedPlatform};
+use crate::testing::{
+    CountingPlatform, Fixture, FixtureChange, FixtureEnv, FixtureFactory, GatedPlatform,
+};
 
 /// What every case returns. `Err` carries the failure message.
 pub(super) type CaseResult = Result<(), String>;
@@ -40,18 +43,38 @@ pub(super) fn provider() -> ProviderId {
 
 /// A fixture materialised by the factory, observed by the decorators, and
 /// served through a `LocalFs`.
+///
+/// The factory's own (undecorated) environment stays available, because every
+/// watch case changes the fixture through [`FixtureFactory::apply`] on it.
 pub(super) struct Harness<P: PlatformFs> {
-    env: FixtureEnv<Arc<Observed<P>>>,
+    plain: FixtureEnv<P>,
+    observed: Arc<Observed<P>>,
     fs: LocalFs<Observed<P>>,
 }
 
-impl<P: PlatformFs> Harness<P> {
+impl<P: PlatformFs + Clone> Harness<P> {
     pub(super) fn new<F: FixtureFactory<Platform = P>>(factory: &F, fixture: &Fixture) -> Self {
-        let env = factory
-            .build(fixture)
-            .map_platform(|platform| Arc::new(GatedPlatform::new(CountingPlatform::new(platform))));
-        let fs = LocalFs::new(provider(), Arc::clone(env.platform()));
-        Self { env, fs }
+        let plain = factory.build(fixture);
+        // Clones share their state, so the decorators observe the same tree,
+        // directory, or fake node map the factory applies changes to.
+        let observed = Arc::new(GatedPlatform::new(CountingPlatform::new(
+            plain.platform().clone(),
+        )));
+        let fs = LocalFs::new(provider(), Arc::clone(&observed));
+        Self {
+            plain,
+            observed,
+            fs,
+        }
+    }
+
+    /// Applies `change` through the factory, on the undecorated environment.
+    pub(super) fn apply<F: FixtureFactory<Platform = P>>(
+        &self,
+        factory: &F,
+        change: &FixtureChange,
+    ) -> Result<(), String> {
+        factory.apply(&self.plain, change)
     }
 
     pub(super) fn fs(&self) -> &LocalFs<Observed<P>> {
@@ -60,7 +83,7 @@ impl<P: PlatformFs> Harness<P> {
 
     /// The gate decorator, which also exposes the counting decorator.
     pub(super) fn gated(&self) -> &Observed<P> {
-        self.env.platform()
+        &self.observed
     }
 
     pub(super) fn counting(&self) -> &CountingPlatform<P> {
@@ -69,7 +92,7 @@ impl<P: PlatformFs> Harness<P> {
 
     /// The native absolute path of the fixture path `relative`.
     pub(super) fn native(&self, relative: &str) -> PathBuf {
-        self.env.path(relative)
+        self.plain.path(relative)
     }
 
     /// The `VfsPath` of the fixture path `relative`, in the harness provider.
@@ -80,7 +103,7 @@ impl<P: PlatformFs> Harness<P> {
 
     /// The `VfsPath` of the environment root.
     pub(super) fn root_vpath(&self) -> Result<VfsPath, String> {
-        VfsPath::new(provider(), self.env.root())
+        VfsPath::new(provider(), self.plain.root())
             .map_err(|e| format!("cannot build a path for the environment root: {e}"))
     }
 
@@ -95,7 +118,7 @@ impl<P: PlatformFs> Drop for Harness<P> {
     /// A failing case may leave the gate closed, which would hold a blocking
     /// thread until the gate's time limit. Opening it lets that thread finish.
     fn drop(&mut self) {
-        self.env.platform().gate().release();
+        self.observed.gate().release();
     }
 }
 
@@ -249,5 +272,187 @@ pub(super) fn expect_invalid_path<T: Debug>(
         other => Err(format!(
             "{what}: expected InvalidPath with a reason containing {fragments:?}, got {other:?}"
         )),
+    }
+}
+
+/// How long a watch case waits for an event, end of stream, or a counter.
+pub(super) const WATCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Waits for the first event matching `predicate`, returning every event read
+/// up to and including it.
+///
+/// The wait stops at the match or at [`WATCH_TIMEOUT`] after the call, and a
+/// timeout fails with the awaited item and the events received so far.
+pub(super) async fn wait_for(
+    handle: &mut WatchHandle,
+    mut predicate: impl FnMut(&ChangeEvent) -> bool,
+    what: &str,
+) -> Result<Vec<ChangeEvent>, String> {
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + WATCH_TIMEOUT;
+    loop {
+        let next = tokio::time::timeout_at(deadline, handle.next()).await;
+        match next {
+            Err(_) => {
+                return Err(format!(
+                    "no {what} within {} s; events received so far: {received:?}",
+                    WATCH_TIMEOUT.as_secs()
+                ));
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "the stream ended while waiting for {what}; events received so far: {received:?}"
+                ));
+            }
+            Ok(Some(Err(err))) => {
+                return Err(format!("watch error while waiting for {what}: {err}"));
+            }
+            Ok(Some(Ok(event))) => {
+                let matched = predicate(&event);
+                received.push(event);
+                if matched {
+                    return Ok(received);
+                }
+            }
+        }
+    }
+}
+
+/// Waits for the stream to end, returning every event read.
+pub(super) async fn wait_for_end(
+    handle: &mut WatchHandle,
+    what: &str,
+) -> Result<Vec<ChangeEvent>, String> {
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + WATCH_TIMEOUT;
+    loop {
+        match tokio::time::timeout_at(deadline, handle.next()).await {
+            Err(_) => {
+                return Err(format!(
+                    "the stream did not end after {what} within {} s; events received so far: {received:?}",
+                    WATCH_TIMEOUT.as_secs()
+                ));
+            }
+            Ok(None) => return Ok(received),
+            Ok(Some(Err(err))) => {
+                return Err(format!("watch error while waiting for {what}: {err}"));
+            }
+            Ok(Some(Ok(event))) => received.push(event),
+        }
+    }
+}
+
+/// Collects events until [`WATCH_TIMEOUT`] passes or the stream ends.
+///
+/// Used for "no event names this entry" checks: every received event is kept,
+/// so the caller can inspect all of them.
+pub(super) async fn collect_for_window(handle: &mut WatchHandle) -> Vec<ChangeEvent> {
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + WATCH_TIMEOUT;
+    loop {
+        match tokio::time::timeout_at(deadline, handle.next()).await {
+            Ok(Some(Ok(event))) => received.push(event),
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => return received,
+        }
+    }
+}
+
+/// Collects events until no event arrives for `quiet`, or the stream ends.
+///
+/// Used after a `wait_for` match, so the case can apply every event of the
+/// window instead of only those up to the first match.
+pub(super) async fn collect_quiet(handle: &mut WatchHandle, quiet: Duration) -> Vec<ChangeEvent> {
+    let mut received = Vec::new();
+    loop {
+        match tokio::time::timeout(quiet, handle.next()).await {
+            Ok(Some(Ok(event))) => received.push(event),
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => return received,
+        }
+    }
+}
+
+/// Polls `condition` until it holds or [`WATCH_TIMEOUT`] passes.
+pub(super) async fn wait_for_counter(
+    mut condition: impl FnMut() -> bool,
+    what: &str,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + WATCH_TIMEOUT;
+    while !condition() {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "{what} did not happen within {} s",
+                WATCH_TIMEOUT.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
+
+/// The entries a consumer would hold after applying `events`, keyed by id.
+///
+/// This is the documented apply rule: upsert on `Created`, `Modified` and
+/// `Renamed.new_entry`; delete on `Removed` and `Renamed.old_id`; re-list on
+/// `RescanRequired`. A subdirectory `Modified` that the test did not target is
+/// not filtered here: cases that compare against a listing include the entry
+/// either way because it is an upsert of the entry the listing shows.
+pub(super) fn apply_rule(map: &mut BTreeMap<String, Entry>, event: &ChangeEvent) {
+    match event {
+        ChangeEvent::Created { entry } | ChangeEvent::Modified { entry } => {
+            map.insert(entry.id.as_str().to_owned(), entry.clone());
+        }
+        ChangeEvent::Removed { id, .. } => {
+            map.remove(id.as_str());
+        }
+        ChangeEvent::Renamed {
+            old_id, new_entry, ..
+        } => {
+            map.remove(old_id.as_str());
+            map.insert(new_entry.id.as_str().to_owned(), new_entry.clone());
+        }
+        ChangeEvent::RescanRequired { .. } => {
+            // A case that compares state does not expect a rescan; clearing the
+            // map makes the failure obvious instead of hiding it.
+            map.clear();
+        }
+        // `ChangeEvent` is `#[non_exhaustive]`; a new variant needs a rule here.
+        _ => {}
+    }
+}
+
+/// The `(name, id, kind)` triples of `entries`, sorted by name.
+pub(super) fn identity_triples(
+    entries: impl IntoIterator<Item = Entry>,
+) -> Vec<(String, String, EntryKind)> {
+    let mut triples: Vec<(String, String, EntryKind)> = entries
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.display_name.clone(),
+                entry.id.as_str().to_owned(),
+                entry.kind,
+            )
+        })
+        .collect();
+    triples.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(format!("{:?}", a.2).cmp(&format!("{:?}", b.2)))
+    });
+    triples
+}
+
+/// The name of the entry an event is about, when it has one.
+pub(super) fn event_name(event: &ChangeEvent) -> Option<String> {
+    match event {
+        ChangeEvent::Created { entry } | ChangeEvent::Modified { entry } => {
+            Some(entry.display_name.clone())
+        }
+        ChangeEvent::Renamed { new_entry, .. } => Some(new_entry.display_name.clone()),
+        ChangeEvent::Removed { path, .. } | ChangeEvent::RescanRequired { path } => path
+            .as_path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        _ => None,
     }
 }

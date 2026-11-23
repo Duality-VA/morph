@@ -340,6 +340,9 @@ fn probe_capabilities() -> Capabilities {
         non_utf8_names,
         // `StdPlatform::roots` returns exactly the fixture root.
         controlled_roots: true,
+        // `StdPlatform` keeps the default `PlatformFs::watch`, which returns
+        // `Unsupported`, so watch cases are skipped with a reason.
+        watch: false,
     }
 }
 

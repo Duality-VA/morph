@@ -5,7 +5,7 @@
 //! [`LocalFs`](engine_fs_local::provider::LocalFs) uses on Linux. Everything
 //! portable — paging, hidden filtering, identity, scope checks, async dispatch,
 //! and error context — already lives in `engine-fs-local`; this crate answers
-//! five synchronous questions with `std`:
+//! six synchronous questions:
 //!
 //! | SPI method | Linux mechanism |
 //! |---|---|
@@ -14,11 +14,13 @@
 //! | `lstat` | `std::fs::symlink_metadata` plus `std::fs::read_link` |
 //! | `read_at` | a type check, `File::open`, and `FileExt::read_at` (`pread`) |
 //! | `canonicalize` | `std::fs::canonicalize` (`realpath`) |
+//! | `watch` | `rustix` inotify, an eventfd, and `poll` |
 //!
 //! [`LinuxPlatform`] is stateless, so one value can serve any number of
 //! providers and threads. Every method blocks; `LocalFs` calls it only from
-//! blocking threads. There is no `unsafe` code and no runtime dependency
-//! beyond `engine-core` and `engine-fs-local`.
+//! blocking threads, and a watch's own thread for the watch calls. The crate
+//! depends on `rustix` for the safe inotify, eventfd and poll bindings, and
+//! still contains no `unsafe` code.
 //!
 //! # Linux rules this crate implements
 //!
@@ -95,5 +97,6 @@ mod cursor;
 mod meta;
 mod platform;
 mod roots;
+mod watch;
 
 pub use platform::LinuxPlatform;

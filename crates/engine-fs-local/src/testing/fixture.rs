@@ -13,6 +13,7 @@
 use std::any::Any;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::spi::PlatformFs;
@@ -217,6 +218,9 @@ pub struct Capabilities {
     /// `roots()` reports exactly one root: [`FixtureEnv::root`]. Without this,
     /// the suite checks only invariants of the roots, not exact counts.
     pub controlled_roots: bool,
+    /// The environment can open a working watch and change the tree while one
+    /// is open, through [`FixtureFactory::apply`].
+    pub watch: bool,
 }
 
 impl Capabilities {
@@ -228,6 +232,7 @@ impl Capabilities {
             permission_denied: true,
             non_utf8_names: true,
             controlled_roots: true,
+            watch: true,
         }
     }
 
@@ -239,8 +244,181 @@ impl Capabilities {
             permission_denied: false,
             non_utf8_names: false,
             controlled_roots: false,
+            watch: false,
         }
     }
+}
+
+/// One change to a materialised fixture.
+///
+/// Paths are relative to [`FixtureEnv::root`], like every fixture path. The
+/// same value describes a change for an in-memory [`FakePlatform`], through
+/// `FakePlatform::apply`, and for a real disk, through [`apply_on_disk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixtureChange {
+    /// Adds a file with `bytes`.
+    CreateFile {
+        /// Path relative to the environment root.
+        path: PathBuf,
+        /// The file content.
+        bytes: Vec<u8>,
+        /// Whether the platform must report the file as hidden. A disk factory
+        /// requires a final component starting with `.`.
+        hidden: bool,
+    },
+    /// Adds one directory.
+    CreateDir {
+        /// Path relative to the environment root.
+        path: PathBuf,
+    },
+    /// Replaces a file's entire content.
+    Write {
+        /// Path relative to the environment root.
+        path: PathBuf,
+        /// The new content.
+        bytes: Vec<u8>,
+    },
+    /// Removes a file, or a directory together with everything below it.
+    Remove {
+        /// Path relative to the environment root.
+        path: PathBuf,
+    },
+    /// Moves `from` to `to`, replacing an existing file at `to`.
+    Rename {
+        /// Source path, relative to the environment root.
+        from: PathBuf,
+        /// Destination path, relative to the environment root.
+        to: PathBuf,
+    },
+}
+
+impl FixtureChange {
+    /// The change's kind and affected path, used in error messages.
+    fn describe(&self) -> (&'static str, &Path) {
+        match self {
+            Self::CreateFile { path, .. } => ("CreateFile", path),
+            Self::CreateDir { path } => ("CreateDir", path),
+            Self::Write { path, .. } => ("Write", path),
+            Self::Remove { path } => ("Remove", path),
+            Self::Rename { from, .. } => ("Rename", from),
+        }
+    }
+}
+
+/// Applies `change` under `root` with `std::fs`.
+///
+/// Disk factories call this, so the same [`FixtureChange`] drives a real
+/// directory and an in-memory fake. `root` is joined with each relative path.
+/// A hidden `CreateFile` must already name its file with a final component
+/// starting with `.`; it is rejected otherwise, because Linux has no other way
+/// to make a file hidden and the fixture must mean the same thing on every
+/// platform. On Windows such a file also carries `FILE_ATTRIBUTE_HIDDEN` from
+/// the moment it is created.
+///
+/// Every failure returns `Err` naming the variant and path; nothing panics.
+/// A failure may leave earlier steps of the same call done (a missing `Rename`
+/// target parent, for example), so callers treat `Err` as "the fixture is
+/// unusable".
+pub fn apply_on_disk(root: &Path, change: &FixtureChange) -> Result<(), String> {
+    let fail = |err: std::io::Error| {
+        let (kind, path) = change.describe();
+        format!("{kind} {}: {err}", root.join(path).display())
+    };
+    match change {
+        FixtureChange::CreateFile {
+            path,
+            bytes,
+            hidden,
+        } => {
+            if *hidden {
+                let dotted = path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+                if !dotted {
+                    return Err(format!(
+                        "CreateFile {}: a hidden file needs a name starting with `.`",
+                        root.join(path).display()
+                    ));
+                }
+            }
+            let full = root.join(path);
+            if let Some(parent) = full.parent()
+                && !parent.is_dir()
+            {
+                return Err(format!(
+                    "CreateFile {}: the parent directory does not exist",
+                    full.display()
+                ));
+            }
+            create_file(&full, bytes, *hidden).map_err(fail)
+        }
+        FixtureChange::CreateDir { path } => {
+            let full = root.join(path);
+            if let Some(parent) = full.parent()
+                && !parent.is_dir()
+            {
+                return Err(format!(
+                    "CreateDir {}: the parent directory does not exist",
+                    full.display()
+                ));
+            }
+            fs::create_dir(&full).map_err(fail)
+        }
+        FixtureChange::Write { path, bytes } => {
+            let full = root.join(path);
+            if !full.is_file() {
+                return Err(format!("Write {}: the file does not exist", full.display()));
+            }
+            fs::write(&full, bytes).map_err(fail)
+        }
+        FixtureChange::Remove { path } => {
+            let full = root.join(path);
+            let result = match fs::symlink_metadata(&full) {
+                Ok(meta) if meta.is_dir() => fs::remove_dir_all(&full),
+                Ok(_) => fs::remove_file(&full),
+                Err(err) => Err(err),
+            };
+            result.map_err(fail)
+        }
+        FixtureChange::Rename { from, to } => {
+            let source = root.join(from);
+            let target = root.join(to);
+            if !source.exists() {
+                return Err(format!(
+                    "Rename {}: the source does not exist (target {})",
+                    source.display(),
+                    target.display()
+                ));
+            }
+            if let Some(parent) = target.parent()
+                && !parent.is_dir()
+            {
+                return Err(format!(
+                    "Rename {}: the target's parent directory does not exist (target {})",
+                    source.display(),
+                    target.display()
+                ));
+            }
+            fs::rename(&source, &target).map_err(fail)
+        }
+    }
+}
+
+/// Writes a file, replacing its content, with the hidden attribute when asked.
+/// Creates a new file, failing when one already exists (Requirement 22.3).
+fn create_file(path: &Path, bytes: &[u8], hidden: bool) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    if hidden {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_ATTRIBUTE_HIDDEN`
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        options.attributes(FILE_ATTRIBUTE_HIDDEN);
+    }
+    let _ = hidden;
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, bytes)
 }
 
 /// A materialised [`Fixture`]: the platform, the native root the fixture
@@ -312,7 +490,11 @@ impl<P> fmt::Debug for FixtureEnv<P> {
 /// suite against that platform.
 pub trait FixtureFactory {
     /// The platform under test.
-    type Platform: PlatformFs;
+    ///
+    /// Clones are expected to share their state: the suite clones the platform
+    /// to wrap it in its decorators while keeping the factory's own
+    /// environment for [`apply`](Self::apply).
+    type Platform: PlatformFs + Clone;
 
     /// Materialises `fixture` and returns the environment that holds it.
     ///
@@ -323,6 +505,21 @@ pub trait FixtureFactory {
 
     /// What this factory's environment can express.
     fn capabilities(&self) -> Capabilities;
+
+    /// Applies `change` to an environment this factory built.
+    ///
+    /// The default refuses and touches nothing: a factory that reports
+    /// `Capabilities::watch` must implement it. The default deliberately does
+    /// not use `std::fs`, because the fake's environment root is `/` and a
+    /// forgotten override would write to the real root.
+    fn apply(
+        &self,
+        env: &FixtureEnv<Self::Platform>,
+        change: &FixtureChange,
+    ) -> Result<(), String> {
+        let _ = (env, change);
+        Err("this factory cannot apply fixture changes".to_owned())
+    }
 }
 
 /// What `run_contract_suite` did: the cases that passed and the cases it
@@ -372,12 +569,42 @@ impl SuiteReport {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
     use crate::spi::{PlatformError, PlatformFs};
     use crate::testing::FakePlatform;
+
+    /// A unique scratch directory, removed on drop.
+    struct Scratch {
+        path: std::path::PathBuf,
+    }
+
+    impl Scratch {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "efl-fixture-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("scratch dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
 
     /// Sets a flag when dropped, to observe when a guard is released.
     struct Flag(Arc<AtomicBool>);
@@ -423,6 +650,14 @@ mod tests {
 
         fn capabilities(&self) -> Capabilities {
             Capabilities::all()
+        }
+
+        fn apply(
+            &self,
+            env: &FixtureEnv<FakePlatform>,
+            change: &FixtureChange,
+        ) -> Result<(), String> {
+            env.platform().apply(change).map_err(|err| err.to_string())
         }
     }
 
@@ -547,6 +782,214 @@ mod tests {
         assert_eq!(mapped.root(), FakePlatform::root());
         drop(mapped);
         assert!(released.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn apply_on_disk_applies_every_variant() {
+        let dir = Scratch::new();
+        let root = dir.path();
+
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("a"),
+            },
+        )
+        .expect("CreateDir for the parent");
+
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("a/f.txt"),
+                bytes: b"one".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect("CreateFile");
+        assert_eq!(fs::read(root.join("a/f.txt")).expect("read"), b"one");
+
+        apply_on_disk(
+            root,
+            &FixtureChange::Write {
+                path: PathBuf::from("a/f.txt"),
+                bytes: b"two".to_vec(),
+            },
+        )
+        .expect("Write");
+        assert_eq!(fs::read(root.join("a/f.txt")).expect("read"), b"two");
+
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("a/sub"),
+            },
+        )
+        .expect("CreateDir");
+        assert!(root.join("a/sub").is_dir());
+
+        apply_on_disk(
+            root,
+            &FixtureChange::Rename {
+                from: PathBuf::from("a/f.txt"),
+                to: PathBuf::from("a/sub/g.txt"),
+            },
+        )
+        .expect("Rename");
+        assert!(root.join("a/sub/g.txt").is_file());
+        assert!(!root.join("a/f.txt").exists());
+
+        apply_on_disk(
+            root,
+            &FixtureChange::Remove {
+                path: PathBuf::from("a/sub"),
+            },
+        )
+        .expect("Remove");
+        assert!(!root.join("a/sub").exists());
+    }
+
+    #[test]
+    fn a_hidden_file_needs_a_leading_dot_and_is_otherwise_not_created() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("a/plain.txt"),
+                bytes: b"x".to_vec(),
+                hidden: true,
+            },
+        )
+        .expect_err("a hidden file without a dot must be rejected");
+        assert!(err.contains("CreateFile"), "{err}");
+        assert!(err.contains("plain.txt"), "{err}");
+        assert!(!root.join("a/plain.txt").exists());
+
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("a"),
+            },
+        )
+        .expect("CreateDir for the parent");
+
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("a/.hidden"),
+                bytes: b"x".to_vec(),
+                hidden: true,
+            },
+        )
+        .expect("a dotted hidden file is accepted");
+        assert!(root.join("a/.hidden").is_file());
+    }
+
+    #[test]
+    fn a_missing_parent_and_a_missing_rename_source_are_reported() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        // A `Write` needs the file to exist; the fixture root itself is the
+        // missing "parent" for the rename source.
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::Write {
+                path: PathBuf::from("a/missing.txt"),
+                bytes: b"x".to_vec(),
+            },
+        )
+        .expect_err("writing a missing file must fail");
+        assert!(err.contains("Write"), "{err}");
+        assert!(err.contains("missing.txt"), "{err}");
+
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::Rename {
+                from: PathBuf::from("a/gone.txt"),
+                to: PathBuf::from("b/other.txt"),
+            },
+        )
+        .expect_err("renaming a missing file must fail");
+        assert!(err.contains("Rename"), "{err}");
+        assert!(err.contains("gone.txt"), "{err}");
+    }
+
+    #[test]
+    fn a_create_with_a_missing_parent_fails_like_the_fake() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("missing/f.txt"),
+                bytes: b"x".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect_err("a CreateFile with a missing parent must fail");
+        assert!(err.contains("CreateFile"), "{err}");
+        assert!(err.contains("missing"), "{err}");
+        assert!(!root.join("missing").exists(), "no directory was created");
+
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("missing/sub"),
+            },
+        )
+        .expect_err("a CreateDir with a missing parent must fail");
+        assert!(err.contains("CreateDir"), "{err}");
+        assert!(!root.join("missing").exists(), "no directory was created");
+    }
+
+    #[test]
+    fn create_file_does_not_replace_an_existing_file() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("f.txt"),
+                bytes: b"old".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect("the first CreateFile");
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("f.txt"),
+                bytes: b"new".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect_err("a second CreateFile must not replace the file");
+        assert!(err.contains("CreateFile"), "{err}");
+        assert_eq!(fs::read(root.join("f.txt")).expect("read"), b"old");
+    }
+
+    #[test]
+    fn the_default_apply_refuses_without_touching_anything() {
+        struct Refusing;
+        impl FixtureFactory for Refusing {
+            type Platform = FakePlatform;
+
+            fn build(&self, _fixture: &Fixture) -> FixtureEnv<FakePlatform> {
+                FixtureEnv::new(FakePlatform::builder().build(), FakePlatform::root())
+            }
+
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::none()
+            }
+        }
+
+        let env = Refusing.build(&Fixture::new());
+        let change = FixtureChange::CreateDir { path: "a".into() };
+        let err = Refusing
+            .apply(&env, &change)
+            .expect_err("the default apply must refuse");
+        assert!(err.contains("cannot apply"), "{err}");
+        assert!(!FakePlatform::path("a").exists());
     }
 
     #[test]

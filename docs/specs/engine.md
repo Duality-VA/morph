@@ -223,7 +223,38 @@ pub enum ChangeEvent {
 }
 ```
 
-`RescanRequired` is emitted when the platform watcher overflows or cannot report precise changes.
+Each event carries **state to apply** — the `Entry`, `EntryId`, and `VfsPath`
+values — together with a **presentation hint**: whether an upsert is `Created`
+or `Modified`, and whether it is a `Renamed`. A correct consumer relies only on
+the state; the hint lets a view highlight a new entry or keep its selection on a
+moved one.
+
+The apply rule, over a consumer-held map from `EntryId` to `Entry` built from
+`list`:
+
+| Event | Apply as |
+|---|---|
+| `Created { entry }`, `Modified { entry }` | upsert `entry` by `entry.id`, replacing any entry held under that id |
+| `Removed { id, .. }` | delete `id`; no effect when the map holds no entry under it |
+| `Renamed { old_id, new_entry, .. }` | delete `old_id` (no effect when absent), then upsert `new_entry` by `new_entry.id`, in that order |
+| `RescanRequired { path }` | list `path` again and replace the map with that listing, discarding every entry held before |
+
+`Created` and `Modified` are the same operation for a correct consumer.
+
+A consumer opens the watch **before** listing the directory. Changes made
+between the two calls are harmless: applying them to the newer listing leaves
+the map unchanged.
+
+`RescanRequired` is emitted for exactly these causes:
+
+1. an operating-system watcher overflow;
+2. a full provider queue to the consumer;
+3. more than the window's name cap (4096) in one delivery window;
+4. a delivery `lstat` error other than `NotFound`;
+5. the watched directory deleted, moved, or unmounted, or no longer at its
+   path.
+
+The stream ends after cause 5, and stays open after causes 1 to 4.
 
 ### 4.7 Errors
 
@@ -340,7 +371,22 @@ pub struct WatchOptions {
 }
 ```
 
-Recursive watching is optional in v0.1. If a provider cannot support it, it returns `Unsupported`. Until change notifications are implemented, a provider may return `Unsupported` for `watch`.
+For `LocalFs`:
+
+- `debounce_ms: None` means `watch_debounce_default`, 100 ms by default.
+- `debounce_ms: Some(n)` is clamped to the range 10 ms through
+  `watch_debounce_max` (2 s by default). `Some(0)` through `Some(9)` therefore
+  mean 10 ms.
+- A delivery window is flushed no later than ten times the effective debounce
+  (the `Max_Latency` cap) after it opens, even under continuous changes.
+- `recursive: true` returns `Unsupported` with operation `watch.recursive`
+  before any platform call. A provider that cannot support recursive watching
+  returns `Unsupported` the same way.
+- Hidden entries are delivered like any other, with `Entry.hidden` set.
+  `WatchOptions` has no field that filters them.
+- A consumer that hides hidden entries treats an upsert (`Created`, `Modified`,
+  or `Renamed.new_entry`) whose `Entry.hidden` is true as a delete of that
+  entry's id, and applies `Removed` and `Renamed.old_id` unchanged.
 
 ### 5.4 Watch handle
 
@@ -368,6 +414,17 @@ contract and easy to invert:
 - `None` — the stream is finished for good.
 - `Some(Err(_))` — this step failed; the stream may still produce events.
 
+For `LocalFs`, `next()` returns `None` in exactly three cases: on every call
+after `close()`; after the `RescanRequired` that follows the watched directory
+being deleted, moved, or unmounted, or the liveness probe failing; and after the
+single `Some(Err(_))` that follows a failure of the platform watch or a panic of
+the watch thread. A `Some(Err(EngineError::Internal))` for an invalid name
+reported by the platform leaves the stream open.
+
+`close()` and dropping the handle do not block: they return within 100 ms and
+never wait for the watch thread. The operating-system watch is released, and the
+watch thread exits, within 5 s after `close()` or drop.
+
 Implementations MUST release the operating-system watch when dropped: an
 inotify watch descriptor on Linux, a `ReadDirectoryChangesW` request on Windows.
 Dropping the handle must stop the underlying watch, and `close()` must be safe to
@@ -387,7 +444,7 @@ call twice.
 | E-FS-008 | Map platform errors to typed `EngineError` variants | Must |
 | E-FS-009 | Preserve non-UTF-8 filenames on Linux | Must |
 | E-FS-010 | Support Windows drive roots and long paths | Must |
-| E-FS-011 | Emit change events or `RescanRequired` for watched directories | Should |
+| E-FS-011 | Emit change events or `RescanRequired` for watched directories | Should — implemented by `LocalFs` for non-recursive watches on Linux and Windows |
 | E-FS-012 | Support cancellation of long-running requests | Should |
 | E-FS-013 | Run the same contract tests on Linux and Windows CI | Must |
 | E-FS-014 | Keep `engine-core` free of UI, plugin, and platform dependencies | Must |
@@ -400,8 +457,19 @@ call twice.
 - Treat names as byte sequences internally; expose lossy UTF-8 display strings.
 - Treat dotfiles as hidden.
 - Report symlinks and their targets without following them by default.
-- Use inotify or an equivalent watcher for change notifications.
-- Map inotify overflow to `RescanRequired`.
+- Watching uses the safe `rustix` inotify API.
+- The registered mask is exactly `IN_CREATE | IN_DELETE | IN_MODIFY |
+  IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF |
+  IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW | IN_EXCL_UNLINK`. `IN_ACCESS`,
+  `IN_OPEN`, and `IN_CLOSE_NOWRITE` are excluded, so a consumer's own reads
+  never produce events.
+- `IN_Q_OVERFLOW` produces `RescanRequired`.
+- A directory on a mount whose type is in the network filesystem set returns
+  `Unsupported` with operation `watch.network_filesystem`.
+- A rename of an ancestor of the watched directory, which inotify does not
+  report, is detected by the liveness probe within one `watch_liveness_interval`
+  (2 s by default) and ends the stream after `RescanRequired`.
+- Each watch uses its own inotify instance.
 - Report `created_at` only when the filesystem provides it.
 
 ### 7.2 Windows
@@ -424,8 +492,18 @@ call twice.
   `readonly` from that bit.
 - Handle reparse points, junctions, and symlinks without following them by default.
 - Treat path comparison as case-insensitive where Windows does.
-- Use `ReadDirectoryChangesW` or an equivalent watcher.
-- Map watcher overflow to `RescanRequired`.
+- Watching uses the `notify` 9.0 `ReadDirectoryChangesW` backend,
+  non-recursive.
+- Both overflow forms produce `RescanRequired`: a completion with zero bytes,
+  and `ERROR_NOTIFY_ENUM_DIR`.
+- `ERROR_INVALID_FUNCTION` returns `Unsupported` with operation
+  `watch.filesystem`.
+- The watched directory is opened with the share mode `FILE_SHARE_READ |
+  FILE_SHARE_WRITE | FILE_SHARE_DELETE`.
+- While a watch is open on a directory, Windows refuses to rename that
+  directory's parent (`Access denied`), because the watch holds a handle inside
+  it. Deleting the parent, and renaming or deleting the watched directory
+  itself, still work.
 - Defer ACL and owner details.
 - Verbatim paths (`\\?\`) are accepted by `VfsPath` but not lexically folded: the OS
   reads their `..` literally, so folding would change their meaning. A provider that
@@ -477,7 +555,8 @@ At minimum, test:
 - Permission-denied directories
 - Very large directories
 - Files at the read boundary and beyond it
-- Files that change during a watch
+- Files that change during a watch, described by `FixtureChange` and applied
+  through `FixtureFactory::apply`
 
 ### 9.3 Acceptance criteria
 
@@ -505,7 +584,7 @@ The engine core is accepted for v0.1 when:
 | E3 | Linux `PlatformFs` and read path (done) | E1, E2 |
 | E4 | Windows `PlatformFs` and read path (done) | E1, E2 |
 | E5 | Cross-platform CI and integration fixtures | E3, E4 |
-| E6 | Change notifications on both platforms | E3, E4 |
+| E6 | Change notifications on both platforms (done) | E3, E4 |
 | E7 | Hardening: non-UTF-8 names, long paths, large directories, cancellation | E5, E6 |
 
 E3 and E4 can proceed in parallel once E1 and E2 are stable.
@@ -522,13 +601,16 @@ E3 and E4 can proceed in parallel once E1 and E2 are stable.
 | D6 | No cache in v0.1 | Correctness and simple invalidation first |
 | D7 | File reads return raw bytes | Decoding and parsing belong to higher layers |
 | D8 | Watching is phase 2 | The read path must be stable before event semantics |
+| D9 | Watch backends: `rustix` 1.1 inotify on Linux, `notify` 9.0 on Windows | `rustix` gives raw cookies safely and adds no new Linux crates; `notify` 9 forwards `ReadDirectoryChangesW` overflow instead of losing it silently |
+| D10 | Events are applied as state updates keyed by `EntryId` | One rule covers merging, atomic saves, hidden filtering, and a late `lstat` failure without snapshots |
+| D11 | Watching is non-recursive only; `recursive: true` returns `Unsupported("watch.recursive")` | inotify needs one watch per directory with a race on new subdirectories, so a non-recursive contract both platforms meet is better than two different behaviours |
+| D12 | Debounce defaults: 100 ms, clamped to 10 ms through `watch_debounce_max` (2 s), with a cap of ten times the debounce | Swallows an editor's save sequence, stays responsive, and still fires under continuous writes |
 
 ## 12. Open questions
 
 Still open:
 
 - How deep should root discovery go: `/` and home only, or mounted volumes and removable media?
-- Should recursive watching be part of the first watcher implementation?
 - Should file reads eventually become streaming rather than bounded chunks?
 - Should the engine expose basic Unix mode and Windows attribute bits, or keep them entirely platform-internal?
 - When should the first non-local provider be introduced: archives, remote, or virtual folders?
@@ -555,9 +637,9 @@ Still open:
   narrower document.
 - **`Cancelled` and capability discovery.** `Cancelled` is reserved for
   cancellation in E7 and currently has no producer. Capability discovery (so the
-  shell can say "watching unavailable" without attempting a watch) is added in
-  E2 as `fn capabilities(&self) -> Capabilities`; it is not in v0.1 rather than
-  being invented twice.
+  shell can say "watching unavailable" without attempting a watch) is not
+  implemented; it is deferred by engine-watch decision D21. `Unsupported`
+  returned from `watch` is the signal that watching is unavailable.
 
 ## 13. Related documents
 

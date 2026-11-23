@@ -9,8 +9,16 @@ rust-version.workspace = true
 engine-core.workspace = true
 engine-fs-local.workspace = true
 
+# Safe inotify, eventfd and poll bindings for watching. Linux only, so the
+# crate still builds as an empty library elsewhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 engine-fs-local = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true
