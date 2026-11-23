@@ -106,7 +106,9 @@ pub enum EngineError {
     },
     /// The request was abandoned before it finished.
     ///
-    /// Reserved for the cancellation work in slice E7; nothing produces it yet.
+    /// `LocalFs` produces this when runtime shutdown cancels the blocking task
+    /// behind a call. A caller that drops its own future simply stops waiting
+    /// and does not receive this variant.
     #[error("cancelled")]
     Cancelled,
     /// A contract violation inside the engine.

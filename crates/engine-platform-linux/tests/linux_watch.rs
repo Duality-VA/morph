@@ -467,6 +467,25 @@ fn a_missing_directory_is_not_found() {
     );
 }
 
+/// A path over `PATH_MAX` is rejected before the syscall, like `stat`, `list`
+/// and `read`, and with a reason naming the limit.
+#[test]
+fn a_path_over_path_max_is_invalid() {
+    // 500 components of ten bytes each, plus separators: comfortably over 4096.
+    let mut path = PathBuf::from("/");
+    for _ in 0..500 {
+        path.push("abcdefghij");
+    }
+    let err = platform().watch(&path).err().expect("InvalidPath");
+    let PlatformError::InvalidPath { reason } = &err else {
+        panic!("expected InvalidPath from watch, got {err:?}")
+    };
+    assert!(
+        reason.contains("PATH_MAX") && reason.contains("4096"),
+        "InvalidPath must name the 4096-byte PATH_MAX limit, got {reason:?}"
+    );
+}
+
 /// A plain file is not a directory.
 #[test]
 fn a_file_is_not_a_directory() {
