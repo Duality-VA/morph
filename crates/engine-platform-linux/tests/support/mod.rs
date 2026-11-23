@@ -9,7 +9,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use engine_fs_local::testing::{Capabilities, Fixture, FixtureEnv, FixtureFactory, FixtureNode};
+use engine_fs_local::testing::{
+    Capabilities, Fixture, FixtureChange, FixtureEnv, FixtureFactory, FixtureNode, apply_on_disk,
+};
 use engine_platform_linux::LinuxPlatform;
 
 /// Whether `chmod 000` on a directory really stops this process from listing
@@ -115,6 +117,11 @@ impl FixtureFactory for LinuxFixtureFactory {
     fn capabilities(&self) -> Capabilities {
         self.capabilities
     }
+
+    /// Applies a change with `std::fs`, so the platform sees a real file.
+    fn apply(&self, env: &FixtureEnv<LinuxPlatform>, change: &FixtureChange) -> Result<(), String> {
+        apply_on_disk(env.root(), change)
+    }
 }
 
 /// Holds the temporary directory and restores access to denied directories
@@ -158,6 +165,8 @@ fn probe_capabilities() -> Capabilities {
         // `LinuxPlatform::roots` reports the real roots, so the suite checks
         // root invariants only.
         controlled_roots: false,
+        // `LinuxPlatform` implements `watch` with inotify.
+        watch: true,
     }
 }
 

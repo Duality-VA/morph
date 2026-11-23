@@ -4,7 +4,8 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 // `EntryKind`, `IoKind`, and `RootKind` come from engine-core.
 use engine_core::{EntryKind, IoKind, RootKind};
@@ -209,7 +210,11 @@ pub struct PlatformRoot {
 ///    platform's own rule (dotfile on Linux, attributes on Windows). EFL never
 ///    inspects names to guess.
 /// 4. **No escaping handles.** No handles, descriptors, or OS types escape
-///    except inside a [`DirCursor`], which EFL owns and drops.
+///    except inside a [`DirCursor`] or a [`PlatformWatch`], which EFL owns and
+///    drops. Every [`RawWatchEvent`] is plain data.
+/// 5. **Watching is non-recursive and pull-based.** [`watch`](Self::watch)
+///    opens one watch on one directory and yields plain data; it never calls
+///    back into EFL and never reads the clock for its own schedules.
 ///
 /// The obligations specific to each method are on that method.
 pub trait PlatformFs: Send + Sync + 'static {
@@ -258,6 +263,160 @@ pub trait PlatformFs: Send + Sync + 'static {
     /// The result is absolute. A missing path returns
     /// [`PlatformError::NotFound`]. The method must not panic.
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf>;
+
+    /// Starts a non-recursive watch on `dir`.
+    ///
+    /// EFL passes the Canonical_Directory: an absolute path that `lstat`
+    /// reported as a directory. The default returns
+    /// [`PlatformError::Unsupported`] with operation `watch`, so a platform
+    /// that cannot watch needs no code and the caller falls back to a manual
+    /// refresh.
+    ///
+    /// The returned [`PlatformWatch`] owns the OS watch; dropping it releases
+    /// every resource. Errors are [`PlatformError::Unsupported`] when the
+    /// message source cannot notify at all, or the usual classification
+    /// (`PermissionDenied`, `NotFound`, `Io`) otherwise. The method must not
+    /// panic.
+    fn watch(&self, dir: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        let _ = dir;
+        Err(PlatformError::Unsupported {
+            operation: "watch".to_owned(),
+        })
+    }
+}
+
+/// Pairs the two halves of one rename.
+///
+/// Linux uses the inotify cookie; Windows synthesises a key per watch. The
+/// only defined meaning is equality: two events with the same key describe one
+/// rename, and two events with different keys do not. Nothing else about the
+/// number is promised, and a rename that arrives in two windows simply stays
+/// unpaired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RenameKey(pub u64);
+
+/// Why the watched directory stopped being watchable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoneReason {
+    /// The directory was deleted.
+    Deleted,
+    /// The directory itself was moved or renamed.
+    Moved,
+    /// The filesystem holding the directory was unmounted.
+    Unmounted,
+    /// The operating system dropped the watch for another reason.
+    Revoked,
+}
+
+/// One notice from the operating system, translated to plain data.
+///
+/// `name` is the entry's own native name: exactly one path component, never a
+/// path, never lossy. No OS handle, descriptor, or third-party type appears in
+/// any variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawWatchEvent {
+    /// An entry appeared in the watched directory.
+    Created {
+        /// The new entry's own name.
+        name: OsString,
+    },
+    /// An entry's content or attributes changed.
+    Modified {
+        /// The changed entry's own name.
+        name: OsString,
+    },
+    /// An entry disappeared.
+    Removed {
+        /// The removed entry's own name.
+        name: OsString,
+    },
+    /// An entry left this directory, as the source half of a rename.
+    MovedFrom {
+        /// The entry's own name before the move.
+        name: OsString,
+        /// Pairs this half with its destination half.
+        key: RenameKey,
+    },
+    /// An entry arrived in this directory, as the destination half of a rename.
+    MovedTo {
+        /// The entry's own name after the move.
+        name: OsString,
+        /// Pairs this half with its source half.
+        key: RenameKey,
+    },
+    /// The operating system lost notices. Everything pending is unreliable.
+    Overflow,
+    /// The watched directory is gone. Always the last event of a watch.
+    WatchedGone {
+        /// Why the watch ended.
+        reason: GoneReason,
+    },
+}
+
+/// Wakes a blocked [`PlatformWatch::next_events`] from another thread.
+///
+/// EFL calls this when a consumer closes its watch, so it must be safe to call
+/// at any time from any thread.
+pub trait WatchWaker: Send + Sync {
+    /// Unblocks a waiting [`PlatformWatch::next_events`].
+    ///
+    /// Never blocks. Harmless to call any number of times, including after the
+    /// watch has been dropped, and produces no [`RawWatchEvent`].
+    fn wake(&self);
+}
+
+/// A live, non-recursive watch on one directory.
+///
+/// Dropping it releases every OS resource it holds, on the thread that drops
+/// it, without waiting for another thread for more than a short, bounded time.
+///
+/// # Obligations on an implementation
+///
+/// 1. **No panics.** [`next_events`](Self::next_events),
+///    [`waker`](Self::waker) and drop never panic, for any input or OS reply.
+/// 2. **Bounded batches.** `next_events` returns at most `max` events and
+///    keeps the surplus, in arrival order, for later calls.
+/// 3. **No needless waiting.** While an event is pending, `next_events`
+///    returns a non-empty vector without waiting for `timeout`.
+/// 4. **Timeouts and wake-ups.** `Some(d)` returns an empty vector once `d`
+///    passes with nothing pending; `None` blocks until an event is pending or
+///    [`WatchWaker::wake`] is called; a call to `wake` returns a blocked
+///    `next_events` within 50 ms. An empty vector therefore means "timed out or
+///    woken", never "nothing happened".
+/// 5. **Fatal errors.** `Err` ends the watch: the caller makes no further
+///    `next_events` call and drops it.
+/// 6. **Names are single components in native form.** Every `name` is
+///    non-empty, holds no separator, root, or drive prefix, is neither `.`
+///    nor `..`, and carries the on-disk name without lossy conversion.
+/// 7. **Self notices stay silent or end the watch.** A notice about the watched
+///    directory itself becomes [`RawWatchEvent::WatchedGone`] or nothing at
+///    all.
+/// 8. **Loss is reported.** Lost notices become [`RawWatchEvent::Overflow`],
+///    never a silent gap.
+/// 9. **`WatchedGone` is last.** It is the final event of a returned vector,
+///    and later calls return an empty vector or `Err`.
+/// 10. **No access-only noise.** Reads, opens, close-without-write, and
+///     last-access changes are never reported.
+/// 11. **`waker` is repeatable.** Calling it more than once yields values that
+///     all wake this same watch, and `wake` never blocks.
+pub trait PlatformWatch: Send {
+    /// Up to `max` raw events, oldest first.
+    ///
+    /// Blocks until an event is pending, `timeout` passes (`None` means no
+    /// limit), or [`WatchWaker::wake`] is called. An empty vector means
+    /// "timed out or woken". `Err` is fatal for this watch: the caller drops it
+    /// and reports the error once.
+    fn next_events(
+        &mut self,
+        max: usize,
+        timeout: Option<Duration>,
+    ) -> PlatformResult<Vec<RawWatchEvent>>;
+
+    /// A waker for this watch.
+    ///
+    /// Cloned `Arc`s refer to the same watch, and the value stays usable after
+    /// the watch is dropped.
+    fn waker(&self) -> Arc<dyn WatchWaker>;
 }
 
 /// A live directory enumeration. Dropping it releases the OS handle.
@@ -346,6 +505,102 @@ mod tests {
         };
         assert_eq!(cursor.next_batch(8), Ok(Vec::new()));
         assert_eq!(cursor.next_batch(8), Ok(Vec::new()));
+    }
+
+    /// A watch double that never yields an event, used only to exercise the
+    /// trait-object plumbing.
+    struct SilentWatch;
+
+    struct SilentWaker;
+
+    impl WatchWaker for SilentWaker {
+        fn wake(&self) {}
+    }
+
+    impl PlatformWatch for SilentWatch {
+        fn next_events(
+            &mut self,
+            _max: usize,
+            _timeout: Option<Duration>,
+        ) -> PlatformResult<Vec<RawWatchEvent>> {
+            Ok(Vec::new())
+        }
+
+        fn waker(&self) -> Arc<dyn WatchWaker> {
+            Arc::new(SilentWaker)
+        }
+    }
+
+    #[test]
+    fn watch_traits_are_object_safe() {
+        fn takes_watch(_: Box<dyn PlatformWatch>) {}
+        fn takes_watch_ref(_: &mut dyn PlatformWatch) {}
+        fn takes_waker(_: Arc<dyn WatchWaker>) {}
+        fn is_send<T: Send + ?Sized>() {}
+        fn is_send_sync<T: Send + Sync + ?Sized>() {}
+
+        let _ = (takes_watch, takes_watch_ref, takes_waker);
+        is_send::<dyn PlatformWatch>();
+        is_send_sync::<dyn WatchWaker>();
+
+        let mut watch: Box<dyn PlatformWatch> = Box::new(SilentWatch);
+        assert_eq!(watch.next_events(4, Some(Duration::ZERO)), Ok(Vec::new()));
+        let waker: Arc<dyn WatchWaker> = watch.waker();
+        waker.wake();
+        waker.wake();
+    }
+
+    #[test]
+    fn a_platform_without_watch_reports_unsupported_watch() {
+        let fs: Arc<dyn PlatformFs> = Arc::new(Minimal);
+        match fs.watch(Path::new("/")) {
+            Err(PlatformError::Unsupported { operation }) => assert_eq!(operation, "watch"),
+            Ok(_) => panic!("the default watch must not succeed"),
+            Err(other) => panic!("expected Unsupported, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_watch_event_is_plain_data() {
+        let mut names: Vec<RawWatchEvent> = vec![
+            RawWatchEvent::Created { name: "a".into() },
+            RawWatchEvent::Modified { name: "b".into() },
+            RawWatchEvent::Removed { name: "c".into() },
+            RawWatchEvent::MovedFrom {
+                name: "d".into(),
+                key: RenameKey(1),
+            },
+            RawWatchEvent::MovedTo {
+                name: "e".into(),
+                key: RenameKey(1),
+            },
+            RawWatchEvent::Overflow,
+            RawWatchEvent::WatchedGone {
+                reason: GoneReason::Unmounted,
+            },
+        ];
+        let cloned = names.clone();
+        assert_eq!(names, cloned);
+        assert_eq!(names[3].clone(), names[3]);
+        names.clear();
+        assert!(names.is_empty());
+    }
+
+    #[test]
+    fn gone_reasons_are_distinct_and_copy() {
+        let reasons = [
+            GoneReason::Deleted,
+            GoneReason::Moved,
+            GoneReason::Unmounted,
+            GoneReason::Revoked,
+        ];
+        for (index, reason) in reasons.iter().enumerate() {
+            assert_eq!(*reason, reasons[index]);
+            assert!(!reasons[index + 1..].contains(reason), "{reason:?} repeats");
+            assert!(!format!("{reason:?}").is_empty());
+        }
+        assert_eq!(RenameKey(7), RenameKey(7));
+        assert_ne!(RenameKey(7), RenameKey(8));
     }
 
     #[test]

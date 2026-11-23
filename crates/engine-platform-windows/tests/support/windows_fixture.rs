@@ -13,7 +13,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use engine_fs_local::testing::{Capabilities, Fixture, FixtureEnv, FixtureFactory, FixtureNode};
+use engine_fs_local::testing::{
+    Capabilities, Fixture, FixtureChange, FixtureEnv, FixtureFactory, FixtureNode, apply_on_disk,
+};
 use engine_platform_windows::WindowsPlatform;
 
 /// `FILE_ATTRIBUTE_HIDDEN`
@@ -167,6 +169,8 @@ fn probe_capabilities() -> Capabilities {
         // `WindowsPlatform::roots` reports the real machine's roots, so the
         // suite must not expect exactly one.
         controlled_roots: false,
+        // `WindowsPlatform` implements `watch` over `notify`.
+        watch: true,
     }
 }
 
@@ -258,6 +262,15 @@ impl FixtureFactory for WindowsFixtureFactory {
 
     fn capabilities(&self) -> Capabilities {
         self.capabilities
+    }
+
+    /// Applies a change with `std::fs`, so the platform sees a real file.
+    fn apply(
+        &self,
+        env: &FixtureEnv<WindowsPlatform>,
+        change: &FixtureChange,
+    ) -> Result<(), String> {
+        apply_on_disk(env.root(), change)
     }
 }
 

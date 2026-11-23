@@ -12,7 +12,11 @@ engine-fs-local.workspace = true
 # Only for drive enumeration: `GetLogicalDrives`, `GetDriveTypeW` and
 # `GetVolumeInformationW` have no `std` equivalent. Everything else this crate
 # needs, `std` already provides.
+#
+# `notify` supplies the `ReadDirectoryChangesW` wrapper that watching uses, so
+# the `unsafe` that call needs stays in that dependency rather than here.
 [target.'cfg(windows)'.dependencies]
+notify.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
@@ -20,3 +24,6 @@ engine-fs-local = { path = "../engine-fs-local", features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

@@ -39,7 +39,8 @@
 //!
 //! - `unsafe` is permitted in [`volumes`] only, because Win32 drive
 //!   enumeration has no `std` equivalent. Every block there carries a
-//!   `// SAFETY:` comment.
+//!   `// SAFETY:` comment. Watching uses `notify`, whose `unsafe` code lives in
+//!   that dependency and not in this crate.
 //! - No `unwrap` or `expect` on filesystem input outside tests.
 //! - Every public item carries a contract doc comment.
 
@@ -55,6 +56,8 @@ mod path;
 mod platform;
 #[cfg(windows)]
 mod volumes;
+#[cfg(windows)]
+mod watch;
 
 #[cfg(windows)]
 pub use platform::WindowsPlatform;

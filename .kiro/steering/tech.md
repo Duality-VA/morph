@@ -12,7 +12,7 @@ inclusion: always
 | UI | `iced` 0.14 | Rendering, input, and the application event loop |
 | Plugin scripting | Lua 5.4 via `mlua` 0.12 | Embedded in `plugin-host`; features pinned in its manifest |
 | Async | `tokio` 1.54 | No blocking work on the UI thread |
-| Watching | `notify` 8.2 (stable line) | Change notifications only after the read path is stable |
+| Watching | `rustix` 1.1 inotify on Linux; `notify` 9.0 (RDCW backend) on Windows | Change notifications only after the read path is stable |
 | Build | cargo workspace + `Makefile` + Nix flake | `make check`, `make test`, `make run` |
 
 `Cargo.toml` wins over this table. Check crates.io before adding a dependency; never copy a version from memory.
@@ -28,7 +28,7 @@ inclusion: always
 
 ## Environment facts
 
-- Development happens on Windows with PowerShell; CI targets both Windows and Linux.
+- Development happens on Windows with PowerShell; CI runs on Linux only, and Windows is verified through the VM harness (`tests/vm/windows/vm.sh`).
 - Anything that runs inside Kiro (hooks, scripts) must be portable — Node or Rust, not bash-only.
 - Do not hard-code Windows-only path separators in shared crates; `std::path` everywhere.
 
@@ -37,7 +37,7 @@ inclusion: always
 - Contract tests run against every `FileSystemProvider`, including an in-memory fake.
 - Property-based tests cover path normalisation, pagination invariants, and error mapping.
 - Tests never rely on OS enumeration order: sort before asserting.
-- CI runs the same suite on Linux and Windows.
+- CI runs on Linux only; Windows is verified through the VM harness (`tests/vm/windows/vm.sh`).
 
 ## Quality gates
 

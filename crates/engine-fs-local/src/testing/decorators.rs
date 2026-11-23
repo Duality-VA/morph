@@ -25,7 +25,7 @@ use engine_core::IoKind;
 
 use crate::spi::{
     DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
-    PlatformResult, PlatformRoot,
+    PlatformResult, PlatformRoot, PlatformWatch, RawWatchEvent, WatchWaker,
 };
 
 /// Locks `mutex`, recovering the data if another thread panicked while
@@ -47,6 +47,8 @@ pub enum PlatformOp {
     ReadAt,
     /// [`PlatformFs::canonicalize`]
     Canonicalize,
+    /// [`PlatformFs::watch`]
+    Watch,
 }
 
 /// One call that reached a [`CountingPlatform`].
@@ -145,6 +147,15 @@ impl<P: PlatformFs> PlatformFs for CountingPlatform<P> {
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
         self.record(PlatformOp::Canonicalize, Some(path));
         self.inner.canonicalize(path)
+    }
+
+    /// Records one call with the path as the caller passed it, then forwards.
+    ///
+    /// Nothing about the returned watch is recorded: `next_events`, `waker`
+    /// and `wake` are not platform calls for this decorator.
+    fn watch(&self, dir: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        self.record(PlatformOp::Watch, Some(dir));
+        self.inner.watch(dir)
     }
 }
 
@@ -270,16 +281,20 @@ impl Gate {
 }
 
 /// A [`PlatformFs`] decorator that blocks [`DirCursor::next_batch`] while its
-/// [`Gate`] is closed and counts how many cursors have been dropped.
+/// [`Gate`] is closed and counts how many cursors and watches have been
+/// dropped.
 ///
 /// The gate starts open, so a fresh `GatedPlatform` behaves like the platform
-/// it wraps. Only cursor reads block. Every other method forwards at once.
+/// it wraps. Only cursor reads block. Every other method, `watch` included,
+/// forwards at once.
 #[derive(Debug)]
 pub struct GatedPlatform<P> {
     inner: P,
     gate: Gate,
     opened: Arc<AtomicUsize>,
     dropped: Arc<AtomicUsize>,
+    watches_opened: Arc<AtomicUsize>,
+    watch_drops: Arc<AtomicUsize>,
 }
 
 impl<P: PlatformFs> GatedPlatform<P> {
@@ -296,6 +311,8 @@ impl<P: PlatformFs> GatedPlatform<P> {
             gate,
             opened: Arc::new(AtomicUsize::new(0)),
             dropped: Arc::new(AtomicUsize::new(0)),
+            watches_opened: Arc::new(AtomicUsize::new(0)),
+            watch_drops: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -319,6 +336,23 @@ impl<P: PlatformFs> GatedPlatform<P> {
     /// closed.
     pub fn cursor_drops(&self) -> usize {
         self.dropped.load(Ordering::SeqCst)
+    }
+
+    /// How many watches `watch` has handed out.
+    ///
+    /// A value above 1 for one open watch means the Provider opened more than
+    /// one Platform_Watch for it.
+    pub fn watches_opened(&self) -> usize {
+        self.watches_opened.load(Ordering::SeqCst)
+    }
+
+    /// How many handed-out watches have been dropped.
+    ///
+    /// This is the cross-platform leak proof: after `close()` or a dropped
+    /// handle it reaches 1, and it never exceeds [`watches_opened`](
+    /// Self::watches_opened).
+    pub fn watch_drops(&self) -> usize {
+        self.watch_drops.load(Ordering::SeqCst)
     }
 }
 
@@ -347,6 +381,20 @@ impl<P: PlatformFs> PlatformFs for GatedPlatform<P> {
 
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
         self.inner.canonicalize(path)
+    }
+
+    /// Forwards without waiting on the gate.
+    ///
+    /// An `Ok` is wrapped in a [`GatedWatch`], which counts its own drop, and
+    /// `watches_opened` rises before this returns. An `Err` passes through
+    /// unchanged and raises neither counter.
+    fn watch(&self, dir: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        let watch = self.inner.watch(dir)?;
+        self.watches_opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(GatedWatch {
+            inner: Some(watch),
+            drops: Arc::clone(&self.watch_drops),
+        }))
     }
 }
 
@@ -381,13 +429,65 @@ impl Drop for GatedCursor {
     }
 }
 
+/// A platform watch that reports its own drop.
+///
+/// It forwards both calls unchanged and never waits on the gate: a closed gate
+/// belongs to enumeration, and a watch must keep draining the OS queue while a
+/// test holds a listing.
+struct GatedWatch {
+    /// `None` only while `drop` runs, so the inner watch is released before the
+    /// drop is counted.
+    inner: Option<Box<dyn PlatformWatch>>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl PlatformWatch for GatedWatch {
+    fn next_events(
+        &mut self,
+        max: usize,
+        timeout: Option<Duration>,
+    ) -> PlatformResult<Vec<RawWatchEvent>> {
+        match self.inner.as_mut() {
+            Some(watch) => watch.next_events(max, timeout),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn waker(&self) -> Arc<dyn WatchWaker> {
+        match self.inner.as_ref() {
+            Some(watch) => watch.waker(),
+            None => Arc::new(NoopWaker),
+        }
+    }
+}
+
+impl Drop for GatedWatch {
+    fn drop(&mut self) {
+        drop(self.inner.take());
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A waker that does nothing, used only for the impossible state after a
+/// `GatedWatch`'s inner watch has been taken.
+struct NoopWaker;
+
+impl WatchWaker for NoopWaker {
+    fn wake(&self) {}
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::mpsc;
     use std::thread;
 
     use super::*;
+    use crate::spi::RenameKey;
     use crate::testing::FakePlatform;
+
+    /// The `(max, timeout)` arguments a scripted watch was called with.
+    type RecordedWatchCalls = Arc<Mutex<Vec<(usize, Option<Duration>)>>>;
 
     fn ok<T>(result: PlatformResult<T>) -> T {
         match result {
@@ -599,5 +699,249 @@ mod tests {
         drop(cursor);
         assert_eq!(stacked.count(PlatformOp::OpenDir), 1);
         assert_eq!(stacked.inner().cursor_drops(), 1);
+    }
+
+    // ---- watch forwarding ----
+
+    /// What a [`ScriptPlatform`] answers for `watch`.
+    enum WatchAnswer {
+        Ok,
+        Unsupported,
+    }
+
+    /// A watch with scripted events that records the arguments it was given.
+    struct ScriptWatch {
+        events: Arc<Mutex<VecDeque<RawWatchEvent>>>,
+        calls: RecordedWatchCalls,
+        logger: Arc<Mutex<Vec<&'static str>>>,
+        /// The decorator counter, read at drop time to observe drop order.
+        drops_at_drop: Arc<AtomicUsize>,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl PlatformWatch for ScriptWatch {
+        fn next_events(
+            &mut self,
+            max: usize,
+            timeout: Option<Duration>,
+        ) -> PlatformResult<Vec<RawWatchEvent>> {
+            lock(&self.calls).push((max, timeout));
+            let mut events = lock(&self.events);
+            let take = max.min(events.len());
+            Ok(events.drain(..take).collect())
+        }
+
+        fn waker(&self) -> Arc<dyn WatchWaker> {
+            Arc::new(NoopWaker)
+        }
+    }
+
+    impl Drop for ScriptWatch {
+        fn drop(&mut self) {
+            lock(&self.logger).push("inner dropped");
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+            // The decorator must count its own drop after this one.
+            lock(&self.logger).push(if self.drops_at_drop.load(Ordering::SeqCst) == 0 {
+                "counter still 0"
+            } else {
+                "counter already 1"
+            });
+        }
+    }
+
+    /// A platform whose `watch` returns a [`ScriptWatch`].
+    struct ScriptPlatform {
+        answer: WatchAnswer,
+        events: Arc<Mutex<VecDeque<RawWatchEvent>>>,
+        calls: RecordedWatchCalls,
+        logger: Arc<Mutex<Vec<&'static str>>>,
+        watches: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+        opens: Arc<AtomicUsize>,
+        watch_calls: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl ScriptPlatform {
+        fn new(answer: WatchAnswer) -> Self {
+            Self {
+                answer,
+                events: Arc::new(Mutex::new(VecDeque::new())),
+                calls: Arc::new(Mutex::new(Vec::new())),
+                logger: Arc::new(Mutex::new(Vec::new())),
+                watches: Arc::new(AtomicUsize::new(0)),
+                drops: Arc::new(AtomicUsize::new(0)),
+                opens: Arc::new(AtomicUsize::new(0)),
+                watch_calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn queue(&self, events: impl IntoIterator<Item = RawWatchEvent>) {
+            lock(&self.events).extend(events);
+        }
+    }
+
+    impl PlatformFs for ScriptPlatform {
+        fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
+            Ok(Vec::new())
+        }
+
+        fn open_dir(&self, _path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
+            Err(PlatformError::NotFound)
+        }
+
+        fn lstat(&self, _path: &Path) -> PlatformResult<PlatformMeta> {
+            Err(PlatformError::NotFound)
+        }
+
+        fn read_at(&self, _: &Path, _: u64, _: u64) -> PlatformResult<PlatformRead> {
+            Err(PlatformError::NotFound)
+        }
+
+        fn canonicalize(&self, _path: &Path) -> PlatformResult<PathBuf> {
+            Err(PlatformError::NotFound)
+        }
+
+        fn watch(&self, dir: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+            lock(&self.watch_calls).push(dir.to_path_buf());
+            match self.answer {
+                WatchAnswer::Unsupported => Err(PlatformError::Unsupported {
+                    operation: "watch.network_filesystem".to_owned(),
+                }),
+                WatchAnswer::Ok => {
+                    self.opens.fetch_add(1, Ordering::SeqCst);
+                    Ok(Box::new(ScriptWatch {
+                        events: Arc::clone(&self.events),
+                        calls: Arc::clone(&self.calls),
+                        logger: Arc::clone(&self.logger),
+                        drops_at_drop: Arc::clone(&self.drops),
+                        dropped: Arc::clone(&self.watches),
+                    }))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn counting_records_watch_once_with_the_callers_path_and_forwards() {
+        let platform = ScriptPlatform::new(WatchAnswer::Ok);
+        platform.queue([RawWatchEvent::Created { name: "x".into() }]);
+        let fs = CountingPlatform::new(platform);
+
+        let mut watch = ok(fs.watch(Path::new("/a")));
+        assert_eq!(
+            fs.calls(),
+            [RecordedCall {
+                op: PlatformOp::Watch,
+                path: Some(PathBuf::from("/a")),
+            }]
+        );
+        assert_eq!(fs.inner().opens.load(Ordering::SeqCst), 1);
+
+        // Watch calls are not platform calls for the decorator.
+        let events = ok(watch.next_events(4, Some(Duration::ZERO)));
+        assert_eq!(events.len(), 1);
+        let _ = watch.waker();
+        assert_eq!(fs.total(), 1);
+        assert_eq!(fs.count(PlatformOp::Watch), 1);
+    }
+
+    #[test]
+    fn counting_forwards_a_watch_error_unchanged() {
+        let fs = CountingPlatform::new(ScriptPlatform::new(WatchAnswer::Unsupported));
+        assert_eq!(
+            fs.watch(Path::new("/a")).err(),
+            Some(PlatformError::Unsupported {
+                operation: "watch.network_filesystem".to_owned(),
+            })
+        );
+        assert_eq!(fs.count(PlatformOp::Watch), 1);
+    }
+
+    #[test]
+    fn gated_wraps_an_ok_watch_and_counts_open_and_drop() {
+        let fs = GatedPlatform::new(ScriptPlatform::new(WatchAnswer::Ok));
+        assert_eq!((fs.watches_opened(), fs.watch_drops()), (0, 0));
+        let watch = ok(fs.watch(Path::new("/a")));
+        assert_eq!((fs.watches_opened(), fs.watch_drops()), (1, 0));
+        drop(watch);
+        assert_eq!((fs.watches_opened(), fs.watch_drops()), (1, 1));
+    }
+
+    #[test]
+    fn gated_passes_a_watch_error_through_without_counting() {
+        let fs = GatedPlatform::new(ScriptPlatform::new(WatchAnswer::Unsupported));
+        assert_eq!(
+            fs.watch(Path::new("/a")).err(),
+            Some(PlatformError::Unsupported {
+                operation: "watch.network_filesystem".to_owned(),
+            })
+        );
+        assert_eq!((fs.watches_opened(), fs.watch_drops()), (0, 0));
+    }
+
+    #[test]
+    fn gated_watch_forwards_arguments_results_and_waker_without_the_gate() {
+        let platform = ScriptPlatform::new(WatchAnswer::Ok);
+        let events = Arc::clone(&platform.events);
+        let calls = Arc::clone(&platform.calls);
+        platform.queue([
+            RawWatchEvent::Created { name: "a".into() },
+            RawWatchEvent::MovedTo {
+                name: "b".into(),
+                key: RenameKey(3),
+            },
+        ]);
+        let fs = GatedPlatform::new(platform);
+        fs.gate().close();
+
+        let mut watch = ok(fs.watch(Path::new("/a")));
+        assert_eq!(fs.gate().waiting(), 0, "watch must not wait on the gate");
+
+        let first = ok(watch.next_events(1, Some(Duration::from_millis(7))));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0], RawWatchEvent::Created { name: "a".into() });
+        let second = ok(watch.next_events(8, None));
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            second[0],
+            RawWatchEvent::MovedTo {
+                name: "b".into(),
+                key: RenameKey(3)
+            }
+        );
+        assert_eq!(
+            lock(&calls).as_slice(),
+            [(1, Some(Duration::from_millis(7))), (8, None),]
+        );
+        assert!(lock(&events).is_empty());
+        let _ = watch.waker();
+        assert_eq!(fs.gate().waiting(), 0);
+    }
+
+    #[test]
+    fn gated_watch_drops_the_inner_watch_before_counting() {
+        let platform = ScriptPlatform::new(WatchAnswer::Ok);
+        let logger = Arc::clone(&platform.logger);
+        let inner_drops = Arc::clone(&platform.watches);
+        let fs = GatedPlatform::new(platform);
+
+        let watch = ok(fs.watch(Path::new("/a")));
+        drop(watch);
+
+        assert_eq!(inner_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(fs.watch_drops(), 1);
+        assert_eq!(
+            lock(&logger).as_slice(),
+            ["inner dropped", "counter still 0"],
+            "the inner watch must be released before the drop is counted"
+        );
+    }
+
+    #[test]
+    fn gated_does_not_report_a_failed_watch_as_a_drop() {
+        let fs = GatedPlatform::new(ScriptPlatform::new(WatchAnswer::Unsupported));
+        assert!(fs.watch(Path::new("/a")).is_err());
+        assert_eq!(fs.watch_drops(), 0);
+        assert_eq!(fs.watches_opened(), 0);
     }
 }

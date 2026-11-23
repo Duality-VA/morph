@@ -13,8 +13,11 @@ mod support;
 use engine_fs_local::testing::{Fixture, FixtureFactory, SuiteReport, run_contract_suite};
 use support::{LinuxFixtureFactory, denial_capable};
 
-/// The only case a process that is not denial-capable may skip.
-const ALLOWED_SKIP: &str = "denied_path_is_permission_denied";
+/// The only cases a process that is not denial-capable may skip.
+const ALLOWED_SKIPS: [&str; 2] = [
+    "denied_path_is_permission_denied",
+    "watch_denied_is_permission_denied",
+];
 
 #[test]
 fn contract_suite_passes_on_real_disk() {
@@ -30,16 +33,18 @@ fn contract_suite_passes_on_real_disk() {
 
     for (case, reason) in &report.skipped {
         assert!(
-            *case == ALLOWED_SKIP && !capable,
+            ALLOWED_SKIPS.contains(case) && !capable,
             "unexpected skip of `{case}`: {reason}"
         );
     }
     if capable {
         assert!(report.is_complete(), "skipped: {:?}", report.skipped);
-        assert!(
-            report.did_pass(ALLOWED_SKIP),
-            "the denial case did not run on a denial-capable host"
-        );
+        for case in ALLOWED_SKIPS {
+            assert!(
+                report.did_pass(case),
+                "case `{case}` did not run on a denial-capable host"
+            );
+        }
     }
 }
 

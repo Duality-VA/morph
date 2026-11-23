@@ -1,10 +1,10 @@
 //! `WindowsPlatform`: the [`PlatformFs`] implementation for NTFS and Win32
 //! volumes.
 //!
-//! The five SPI methods, and nothing else: drive and profile discovery, directory
-//! enumeration, metadata, bounded reads, and path resolution. Everything portable
-//! — paging, hidden filtering, scope checks, identity, async dispatch — lives in
-//! `engine-fs-local`.
+//! The six SPI methods, and nothing else: drive and profile discovery,
+//! directory enumeration, metadata, bounded reads, path resolution, and
+//! watching. Everything portable — paging, hidden filtering, scope checks,
+//! identity, async dispatch, merging, and timing — lives in `engine-fs-local`.
 
 use std::fs::File;
 use std::os::windows::fs::FileExt;
@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 
 use engine_fs_local::spi::{
     DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
+    PlatformWatch,
 };
 
 use crate::cursor::WindowsDirCursor;
 use crate::error::platform_error;
 use crate::meta::to_platform_meta;
 use crate::path::{strip_verbatim, to_verbatim};
+use crate::watch::WindowsWatch;
 
 /// Upper bound on one `read_at` allocation.
 ///
@@ -168,6 +170,17 @@ impl PlatformFs for WindowsPlatform {
             bytes: buffer,
             file_size,
         })
+    }
+
+    /// Opens one non-recursive `ReadDirectoryChangesW` watch on `path`.
+    ///
+    /// The directory is opened with the share mode
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` by `notify`, so
+    /// another program can still rename or delete it while it is watched. A
+    /// filesystem that cannot notify reports `Unsupported` with operation
+    /// `watch.filesystem`.
+    fn watch(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        Ok(Box::new(WindowsWatch::open(path)?))
     }
 
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {

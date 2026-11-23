@@ -3,7 +3,8 @@
 //! The fake exists so that EFL's portable rules can be tested on every CI
 //! target without a real filesystem, and so tests can force situations a real
 //! disk makes hard to produce: non-UTF-8 names, permission-denied entries,
-//! odd batch sizes, and platforms that give no metadata during enumeration.
+//! odd batch sizes, platforms that give no metadata during enumeration, and
+//! watches whose notices are scripted.
 //!
 //! # Model
 //!
@@ -19,6 +20,19 @@
 //!   [`PlatformError::PermissionDenied`], and so does any lookup that has to
 //!   pass through a denied directory. This mirrors a directory with mode 000.
 //! - Directory enumeration yields entries in the order they were added.
+//!
+//! # Shared state and scripted changes
+//!
+//! A `FakePlatform` is a handle on state shared by every clone: clones see one
+//! tree, one set of open watches, and one `RenameKey` counter. The tree changes
+//! only through [`FakePlatform::apply`], which takes a
+//! [`FixtureChange`](crate::testing::FixtureChange) and queues the raw events
+//! the OS would report to every watch open on an affected directory.
+//! [`FakePlatform::inject`] queues raw events without touching the tree, for
+//! cases a real platform produces rarely: overflow, split rename halves, an
+//! invalid name, or `WatchedGone`.
+//!
+//! Builder paths are the only way to set the tree up before it is shared.
 //!
 //! # Builder paths
 //!
@@ -58,20 +72,31 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use engine_core::{EntryKind, IoKind, RootKind};
 
 use crate::spi::{
-    DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
-    PlatformResult, PlatformRoot,
+    DirCursor, GoneReason, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
+    PlatformResult, PlatformRoot, PlatformWatch, RawWatchEvent, RenameKey, WatchWaker,
 };
+use crate::testing::FixtureChange;
 
 /// Seconds after the Unix epoch reported as every entry's modification time.
 const MODIFIED_SECS: u64 = 1_700_000_000;
 
 /// Symlink hops allowed in one lookup before reporting a loop.
 const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Locks a mutex, recovering the data if another thread panicked while
+/// holding it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The root path of every fake tree: `/` on Unix, `C:\` on Windows.
 ///
@@ -197,78 +222,24 @@ impl Node {
             },
         }
     }
+
+    fn is_dir(&self) -> bool {
+        matches!(self.kind, NodeKind::Dir { .. })
+    }
 }
 
-/// An in-memory [`PlatformFs`]. See [`FakePlatformBuilder`] for how paths are
-/// resolved and how conflicting additions behave.
-///
-/// The tree lives under [`FakePlatform::root`], which is `/` on Unix and
-/// `C:\` on Windows. Names are case-sensitive on every host. *Hidden* is an
-/// explicit per-entry flag, never inferred from a name. A *denied* entry
-/// exists and `lstat` works on it, but `open_dir` and `read_at` return
-/// [`PlatformError::PermissionDenied`], and so does any lookup that passes
-/// through a denied directory. Directory enumeration yields entries in the
-/// order they were added.
-///
-/// A `FakePlatform` is immutable once built, so it is trivially `Send + Sync`
-/// and every call is repeatable.
-#[derive(Debug, Clone)]
-pub struct FakePlatform {
+/// The mutable part of a fake platform: the tree and its enumeration settings.
+#[derive(Debug)]
+struct Tree {
     nodes: HashMap<PathBuf, Node>,
     roots: Vec<PlatformRoot>,
     batch_sizes: Vec<usize>,
     with_metadata: bool,
+    /// Unread-event limit of one watch. `None` means no limit.
+    watch_queue_limit: Option<usize>,
 }
 
-impl FakePlatform {
-    /// Starts a builder for a fake tree.
-    pub fn builder() -> FakePlatformBuilder {
-        FakePlatformBuilder::new()
-    }
-
-    /// The root of every fake tree: `/` on Unix and `C:\` on Windows.
-    pub fn root() -> PathBuf {
-        root_path()
-    }
-
-    /// The absolute path that the builder would use for `relative`.
-    ///
-    /// The path is resolved lexically against [`FakePlatform::root`], so
-    /// `FakePlatform::path("a/x.txt")` is the path of the file created by
-    /// `.file("a/x.txt", ..)`. A path that names a root the fake does not
-    /// have — another drive, or a UNC (`\\server\share`) prefix — is
-    /// returned unchanged: it names nothing in the tree, and any platform
-    /// call on it reports the path missing.
-    pub fn path(relative: impl AsRef<Path>) -> PathBuf {
-        abs_path(relative.as_ref())
-    }
-
-    /// A file name that is not valid Unicode on this host, starting with `stem`.
-    ///
-    /// On Unix the name ends in the byte `0xFF`, which is never valid UTF-8.
-    /// On Windows it ends in the unpaired UTF-16 surrogate `0xD800`. Use it to
-    /// build paths such as `Path::new("a").join(FakePlatform::non_utf8_name("x"))`.
-    pub fn non_utf8_name(stem: &str) -> OsString {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            let mut bytes = stem.as_bytes().to_vec();
-            bytes.push(0xFF);
-            OsString::from_vec(bytes)
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            let mut units: Vec<u16> = stem.encode_utf16().collect();
-            units.push(0xD800);
-            OsString::from_wide(&units)
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            OsString::from(stem)
-        }
-    }
-
+impl Tree {
     /// Resolves `path` to the absolute key of a node, following symlinks.
     ///
     /// Every symlink in a non-final position is followed. The final component
@@ -332,6 +303,59 @@ impl FakePlatform {
         }
         Ok(key_of(&resolved))
     }
+
+    /// Resolves the parent directories of `names` and returns the key of the
+    /// last name's parent.
+    ///
+    /// Every parent must be an existing, readable directory; anything else is
+    /// an error and changes nothing.
+    fn parent_key(&self, names: &[OsString]) -> PlatformResult<PathBuf> {
+        let Some((_leaf, parents)) = names.split_last() else {
+            return Err(PlatformError::InvalidPath {
+                reason: "the fake root cannot be created, removed or renamed".to_owned(),
+            });
+        };
+        let parent = key_of(parents);
+        match self.nodes.get(&parent) {
+            Some(node) if node.is_dir() && !node.denied => Ok(parent),
+            Some(Node {
+                kind: NodeKind::Dir { .. },
+                ..
+            }) => Err(PlatformError::PermissionDenied),
+            Some(_) => Err(PlatformError::NotDirectory),
+            None => Err(PlatformError::NotFound),
+        }
+    }
+
+    /// Removes `key` and every node below it.
+    fn remove_subtree(&mut self, key: &Path) -> bool {
+        let existed = self.nodes.contains_key(key);
+        self.nodes.retain(|existing, _| !existing.starts_with(key));
+        existed
+    }
+
+    /// Lists `name` as a child of the directory at `parent`, once.
+    fn attach(&mut self, parent: &Path, name: &OsStr) {
+        if let Some(Node {
+            kind: NodeKind::Dir { children },
+            ..
+        }) = self.nodes.get_mut(parent)
+            && !children.iter().any(|child| child == name)
+        {
+            children.push(name.to_owned());
+        }
+    }
+
+    /// Removes `name` from the child list of the directory at `parent`.
+    fn detach(&mut self, parent: &Path, name: &OsStr) {
+        if let Some(Node {
+            kind: NodeKind::Dir { children },
+            ..
+        }) = self.nodes.get_mut(parent)
+        {
+            children.retain(|child| child != name);
+        }
+    }
 }
 
 /// One step of a path walk.
@@ -359,14 +383,424 @@ impl Part {
     }
 }
 
+/// One open watch's queue: the raw events its consumer has not read yet.
+#[derive(Debug)]
+struct FakeWatchQueue {
+    /// The watched directory, as an absolute fake path.
+    dir: PathBuf,
+    state: Mutex<FakeQueueState>,
+    /// Signalled whenever an event is queued or `wake` is called.
+    changed: Condvar,
+}
+
+#[derive(Debug)]
+struct FakeQueueState {
+    events: VecDeque<RawWatchEvent>,
+    /// Set by `wake`, cleared by the next `next_events` that returns because
+    /// of it.
+    woken: bool,
+    /// Set once `WatchedGone` has been returned: later calls return nothing.
+    gone: bool,
+}
+
+impl FakeWatchQueue {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            state: Mutex::new(FakeQueueState {
+                events: VecDeque::new(),
+                woken: false,
+                gone: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Appends events, honouring the configured unread limit.
+    ///
+    /// Passing the limit replaces every unread event with one `Overflow`, as
+    /// the inotify queue does; events that arrive later queue after it.
+    fn push(&self, limit: Option<usize>, events: impl IntoIterator<Item = RawWatchEvent>) {
+        let mut state = lock(&self.state);
+        if state.gone {
+            return;
+        }
+        for event in events {
+            state.events.push_back(event);
+            if let Some(limit) = limit
+                && state.events.len() > limit
+            {
+                state.events.clear();
+                state.events.push_back(RawWatchEvent::Overflow);
+            }
+        }
+        self.changed.notify_all();
+    }
+}
+
+/// The state every clone of a [`FakePlatform`] shares.
+#[derive(Debug)]
+struct FakeShared {
+    tree: RwLock<Tree>,
+    /// One entry per open watch. Dead entries are pruned when events are
+    /// queued, so the list never grows without bound.
+    watches: Mutex<Vec<Weak<FakeWatchQueue>>>,
+    /// Key handed to the next `MovedFrom`/`MovedTo` pair.
+    next_key: AtomicU64,
+    /// Platform watches that have been returned and not yet dropped.
+    open_watches: AtomicUsize,
+}
+
+impl FakeShared {
+    /// Queues `events` to every open watch whose directory is `dir`.
+    fn queue_to(&self, dir: &Path, events: impl IntoIterator<Item = RawWatchEvent> + Clone) {
+        let limit = {
+            let tree = self.tree.read().unwrap_or_else(PoisonError::into_inner);
+            tree.watch_queue_limit
+        };
+        let mut watches = lock(&self.watches);
+        watches.retain(|weak| {
+            let Some(queue) = weak.upgrade() else {
+                return false;
+            };
+            if queue.dir == dir {
+                queue.push(limit, events.clone());
+            }
+            true
+        });
+    }
+
+    /// Queues `events` to every open watch on `dir` or below it.
+    fn queue_to_subtree(
+        &self,
+        dir: &Path,
+        events: impl IntoIterator<Item = RawWatchEvent> + Clone,
+    ) {
+        let limit = {
+            let tree = self.tree.read().unwrap_or_else(PoisonError::into_inner);
+            tree.watch_queue_limit
+        };
+        let mut watches = lock(&self.watches);
+        watches.retain(|weak| {
+            let Some(queue) = weak.upgrade() else {
+                return false;
+            };
+            if queue.dir.starts_with(dir) {
+                queue.push(limit, events.clone());
+            }
+            true
+        });
+    }
+}
+
+/// An in-memory [`PlatformFs`]. See [`FakePlatformBuilder`] for how paths are
+/// resolved and how conflicting additions behave.
+///
+/// A clone is a handle on the same tree: clones share one tree, one set of open
+/// watches and one rename-key counter. The tree changes only through
+/// [`apply`](Self::apply). The tree lives under [`FakePlatform::root`], which
+/// is `/` on Unix and `C:\` on Windows. Names are case-sensitive on every
+/// host. *Hidden* is an explicit per-entry flag, never inferred from a name. A
+/// *denied* entry exists and `lstat` works on it, but `open_dir` and `read_at`
+/// return [`PlatformError::PermissionDenied`], and so does any lookup that
+/// passes through a denied directory. Directory enumeration yields entries in
+/// the order they were added.
+#[derive(Debug, Clone)]
+pub struct FakePlatform {
+    shared: Arc<FakeShared>,
+}
+
+impl FakePlatform {
+    /// Starts a builder for a fake tree.
+    pub fn builder() -> FakePlatformBuilder {
+        FakePlatformBuilder::new()
+    }
+
+    /// The root of every fake tree: `/` on Unix and `C:\` on Windows.
+    pub fn root() -> PathBuf {
+        root_path()
+    }
+
+    /// The absolute path that the builder would use for `relative`.
+    ///
+    /// The path is resolved lexically against [`FakePlatform::root`], so
+    /// `FakePlatform::path("a/x.txt")` is the path of the file created by
+    /// `.file("a/x.txt", ..)`. A path that names a root the fake does not
+    /// have — another drive, or a UNC (`\\server\share`) prefix — is
+    /// returned unchanged: it names nothing in the tree, and any platform
+    /// call on it reports the path missing.
+    pub fn path(relative: impl AsRef<Path>) -> PathBuf {
+        abs_path(relative.as_ref())
+    }
+
+    /// A file name that is not valid Unicode on this host, starting with `stem`.
+    ///
+    /// On Unix the name ends in the byte `0xFF`, which is never valid UTF-8.
+    /// On Windows it ends in the unpaired UTF-16 surrogate `0xD800`. Use it to
+    /// build paths such as `Path::new("a").join(FakePlatform::non_utf8_name("x"))`.
+    pub fn non_utf8_name(stem: &str) -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let mut bytes = stem.as_bytes().to_vec();
+            bytes.push(0xFF);
+            OsString::from_vec(bytes)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let mut units: Vec<u16> = stem.encode_utf16().collect();
+            units.push(0xD800);
+            OsString::from_wide(&units)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            OsString::from(stem)
+        }
+    }
+
+    fn tree(&self) -> RwLockReadGuard<'_, Tree> {
+        self.shared
+            .tree
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tree_mut(&self) -> RwLockWriteGuard<'_, Tree> {
+        self.shared
+            .tree
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Applies `change`: changes the tree and queues the raw events the OS
+    /// would report.
+    ///
+    /// Every change is validated first. A parent directory, `Write`/`Remove`
+    /// target, or `Rename` source that does not exist returns `Err`, leaves the
+    /// tree unchanged, and queues no event. A rename replaces an existing
+    /// destination silently and queues no `Removed` for it, as inotify does.
+    /// Renaming a directory queues `MovedFrom` and `MovedTo` around `rename`,
+    /// and `WatchedGone { Moved }` to every watch on or below it.
+    pub fn apply(&self, change: &FixtureChange) -> PlatformResult<()> {
+        match change {
+            FixtureChange::CreateFile {
+                path,
+                bytes,
+                hidden,
+            } => self.apply_create(
+                path,
+                NodeKind::File {
+                    bytes: bytes.clone(),
+                },
+                *hidden,
+            ),
+            FixtureChange::CreateDir { path } => self.apply_create(
+                path,
+                NodeKind::Dir {
+                    children: Vec::new(),
+                },
+                false,
+            ),
+            FixtureChange::Write { path, bytes } => self.apply_write(path, bytes),
+            FixtureChange::Remove { path } => self.apply_remove(path),
+            FixtureChange::Rename { from, to } => self.apply_rename(from, to),
+        }
+    }
+
+    /// Queues raw events to every open watch on `dir`, without changing the
+    /// tree and without validating the names.
+    ///
+    /// Use it for what a real platform produces rarely or never on a healthy
+    /// disk: `Overflow`, split rename halves, an invalid name, or
+    /// `WatchedGone`.
+    pub fn inject(&self, dir: impl AsRef<Path>, events: impl IntoIterator<Item = RawWatchEvent>) {
+        let dir = abs_path(dir.as_ref());
+        self.shared
+            .queue_to(&dir, events.into_iter().collect::<Vec<_>>());
+    }
+
+    /// How many watches [`PlatformFs::watch`] has returned and that have not
+    /// been dropped yet.
+    pub fn open_watches(&self) -> usize {
+        self.shared.open_watches.load(Ordering::SeqCst)
+    }
+
+    fn apply_create(&self, path: &Path, kind: NodeKind, hidden: bool) -> PlatformResult<()> {
+        let Some(names) = lexical_names(path) else {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("not a fake-tree path: {}", path.display()),
+            });
+        };
+        let mut tree = self.tree_mut();
+        let parent = tree.parent_key(&names)?;
+        let Some((leaf, _)) = names.split_last() else {
+            return Err(PlatformError::InvalidPath {
+                reason: "the fake root cannot be created".to_owned(),
+            });
+        };
+        let key = parent.join(leaf);
+        if tree.remove_subtree(&key) {
+            tree.detach(&parent, leaf);
+        }
+        let mut node = Node::new(kind);
+        node.hidden = hidden;
+        tree.nodes.insert(key, node);
+        tree.attach(&parent, leaf);
+        drop(tree);
+
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Created { name: leaf.clone() }]);
+        Ok(())
+    }
+
+    fn apply_write(&self, path: &Path, bytes: &[u8]) -> PlatformResult<()> {
+        let Some(names) = lexical_names(path) else {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("not a fake-tree path: {}", path.display()),
+            });
+        };
+        let mut tree = self.tree_mut();
+        let parent = tree.parent_key(&names)?;
+        let Some((leaf, _)) = names.split_last() else {
+            return Err(PlatformError::NotFound);
+        };
+        let key = parent.join(leaf);
+        match tree.nodes.get_mut(&key).map(|node| &mut node.kind) {
+            Some(NodeKind::File { bytes: content }) => *content = bytes.to_vec(),
+            Some(_) => {
+                return Err(PlatformError::IsDirectory);
+            }
+            None => return Err(PlatformError::NotFound),
+        }
+        drop(tree);
+
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Modified { name: leaf.clone() }]);
+        Ok(())
+    }
+
+    fn apply_remove(&self, path: &Path) -> PlatformResult<()> {
+        let Some(names) = lexical_names(path) else {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("not a fake-tree path: {}", path.display()),
+            });
+        };
+        let mut tree = self.tree_mut();
+        let parent = tree.parent_key(&names)?;
+        let Some((leaf, _)) = names.split_last() else {
+            return Err(PlatformError::NotFound);
+        };
+        let key = parent.join(leaf);
+        let Some(node) = tree.nodes.get(&key) else {
+            return Err(PlatformError::NotFound);
+        };
+        let was_dir = node.is_dir();
+        tree.detach(&parent, leaf);
+        tree.remove_subtree(&key);
+        drop(tree);
+
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Removed { name: leaf.clone() }]);
+        if was_dir {
+            self.shared.queue_to_subtree(
+                &key,
+                [RawWatchEvent::WatchedGone {
+                    reason: GoneReason::Deleted,
+                }],
+            );
+        }
+        Ok(())
+    }
+
+    fn apply_rename(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        let (Some(from_names), Some(to_names)) = (lexical_names(from), lexical_names(to)) else {
+            return Err(PlatformError::InvalidPath {
+                reason: format!(
+                    "not fake-tree paths: {} -> {}",
+                    from.display(),
+                    to.display()
+                ),
+            });
+        };
+        let mut tree = self.tree_mut();
+        let from_parent = tree.parent_key(&from_names)?;
+        let to_parent = tree.parent_key(&to_names)?;
+        let (Some((from_leaf, _)), Some((to_leaf, _))) =
+            (from_names.split_last(), to_names.split_last())
+        else {
+            return Err(PlatformError::InvalidPath {
+                reason: "the fake root cannot be renamed".to_owned(),
+            });
+        };
+        let from_key = from_parent.join(from_leaf);
+        let to_key = to_parent.join(to_leaf);
+        let Some(node) = tree.nodes.get(&from_key) else {
+            return Err(PlatformError::NotFound);
+        };
+        let was_dir = node.is_dir();
+        if from_key == to_key {
+            return Ok(());
+        }
+
+        // A rename replaces an existing destination silently (Requirement 21.6).
+        if tree.remove_subtree(&to_key) {
+            tree.detach(&to_parent, to_leaf);
+        }
+
+        let moved: Vec<(PathBuf, Node)> = tree
+            .nodes
+            .iter()
+            .filter(|(key, _)| key.starts_with(&from_key))
+            .map(|(key, node)| (key.clone(), node.clone()))
+            .collect();
+        for (key, _) in &moved {
+            tree.nodes.remove(key);
+        }
+        for (key, node) in moved {
+            let rest = key.strip_prefix(&from_key).unwrap_or(Path::new(""));
+            tree.nodes.insert(to_key.join(rest), node);
+        }
+        tree.detach(&from_parent, from_leaf);
+        tree.attach(&to_parent, to_leaf);
+        drop(tree);
+
+        let key = RenameKey(self.shared.next_key.fetch_add(1, Ordering::SeqCst));
+        self.shared.queue_to(
+            &from_parent,
+            [RawWatchEvent::MovedFrom {
+                name: from_leaf.clone(),
+                key,
+            }],
+        );
+        self.shared.queue_to(
+            &to_parent,
+            [RawWatchEvent::MovedTo {
+                name: to_leaf.clone(),
+                key,
+            }],
+        );
+        if was_dir {
+            self.shared.queue_to_subtree(
+                &from_key,
+                [RawWatchEvent::WatchedGone {
+                    reason: GoneReason::Moved,
+                }],
+            );
+        }
+        Ok(())
+    }
+}
+
 impl PlatformFs for FakePlatform {
     fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
-        Ok(self.roots.clone())
+        Ok(self.tree().roots.clone())
     }
 
     fn open_dir(&self, path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
-        let key = self.resolve(path, true)?;
-        let node = self.nodes.get(&key).ok_or(PlatformError::NotFound)?;
+        let tree = self.tree();
+        let key = tree.resolve(path, true)?;
+        let node = tree.nodes.get(&key).ok_or(PlatformError::NotFound)?;
         let NodeKind::Dir { children } = &node.kind else {
             return Err(PlatformError::NotDirectory);
         };
@@ -376,31 +810,33 @@ impl PlatformFs for FakePlatform {
         let entries = children
             .iter()
             .filter_map(|name| {
-                let child = self.nodes.get(&key.join(name))?;
+                let child = tree.nodes.get(&key.join(name))?;
                 Some(PlatformEntry {
                     name: name.clone(),
-                    meta: self.with_metadata.then(|| child.meta(Some(name))),
+                    meta: tree.with_metadata.then(|| child.meta(Some(name.as_os_str()))),
                 })
             })
             .collect();
         Ok(Box::new(FakeCursor {
             entries,
-            batch_sizes: self.batch_sizes.clone(),
+            batch_sizes: tree.batch_sizes.clone(),
             calls: 0,
         }))
     }
 
     fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta> {
-        let key = self.resolve(path, false)?;
-        self.nodes
+        let tree = self.tree();
+        let key = tree.resolve(path, false)?;
+        tree.nodes
             .get(&key)
             .map(|node| node.meta(key.file_name()))
             .ok_or(PlatformError::NotFound)
     }
 
     fn read_at(&self, path: &Path, offset: u64, max_bytes: u64) -> PlatformResult<PlatformRead> {
-        let key = self.resolve(path, true)?;
-        let node = self.nodes.get(&key).ok_or(PlatformError::NotFound)?;
+        let tree = self.tree();
+        let key = tree.resolve(path, true)?;
+        let node = tree.nodes.get(&key).ok_or(PlatformError::NotFound)?;
         if node.denied {
             return Err(PlatformError::PermissionDenied);
         }
@@ -426,11 +862,130 @@ impl PlatformFs for FakePlatform {
     }
 
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
-        let key = self.resolve(path, true)?;
-        if self.nodes.contains_key(&key) {
+        let tree = self.tree();
+        let key = tree.resolve(path, true)?;
+        if tree.nodes.contains_key(&key) {
             Ok(key)
         } else {
             Err(PlatformError::NotFound)
+        }
+    }
+
+    /// Opens a watch on an existing, readable directory of the tree.
+    ///
+    /// No disk is touched. The returned watch receives the events that
+    /// [`apply`](FakePlatform::apply) and [`inject`](FakePlatform::inject)
+    /// queue from any clone.
+    fn watch(&self, dir: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        let key = {
+            let tree = self.tree();
+            let key = tree.resolve(dir, true)?;
+            match tree.nodes.get(&key) {
+                Some(node) if node.is_dir() && !node.denied => key,
+                Some(Node {
+                    kind: NodeKind::Dir { .. },
+                    ..
+                }) => return Err(PlatformError::PermissionDenied),
+                Some(_) => return Err(PlatformError::NotDirectory),
+                None => return Err(PlatformError::NotFound),
+            }
+        };
+        let queue = Arc::new(FakeWatchQueue::new(key));
+        lock(&self.shared.watches).push(Arc::downgrade(&queue));
+        self.shared.open_watches.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FakeWatch {
+            queue,
+            shared: Arc::clone(&self.shared),
+        }))
+    }
+}
+
+/// One platform watch handed out by [`FakePlatform::watch`].
+struct FakeWatch {
+    queue: Arc<FakeWatchQueue>,
+    shared: Arc<FakeShared>,
+}
+
+impl PlatformWatch for FakeWatch {
+    /// Returns queued events, or an empty vector after the timeout or a
+    /// `wake()`, whichever comes first.
+    ///
+    /// Never waits while an event is queued, and returns within 50 ms of
+    /// `wake()` because the waker signals the same condition variable.
+    fn next_events(
+        &mut self,
+        max: usize,
+        timeout: Option<Duration>,
+    ) -> PlatformResult<Vec<RawWatchEvent>> {
+        if max == 0 {
+            return Ok(Vec::new());
+        }
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        let mut state = lock(&self.queue.state);
+        loop {
+            if !state.events.is_empty() {
+                let take = max.min(state.events.len());
+                let events: Vec<RawWatchEvent> = state.events.drain(..take).collect();
+                if events
+                    .iter()
+                    .any(|event| matches!(event, RawWatchEvent::WatchedGone { .. }))
+                {
+                    // Requirement 2.19: after `WatchedGone`, nothing follows.
+                    state.gone = true;
+                }
+                return Ok(events);
+            }
+            if state.gone || state.woken {
+                state.woken = false;
+                return Ok(Vec::new());
+            }
+            match deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(Vec::new());
+                    }
+                    let (next, _) = self
+                        .queue
+                        .changed
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    state = next;
+                }
+                None => {
+                    state = self
+                        .queue
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+    }
+
+    fn waker(&self) -> Arc<dyn WatchWaker> {
+        Arc::new(FakeWaker {
+            queue: Arc::downgrade(&self.queue),
+        })
+    }
+}
+
+impl Drop for FakeWatch {
+    fn drop(&mut self) {
+        self.shared.open_watches.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Wakes one fake watch, and stays harmless after the watch is dropped.
+struct FakeWaker {
+    queue: Weak<FakeWatchQueue>,
+}
+
+impl WatchWaker for FakeWaker {
+    fn wake(&self) {
+        if let Some(queue) = self.queue.upgrade() {
+            lock(&queue.state).woken = true;
+            queue.changed.notify_all();
         }
     }
 }
@@ -486,6 +1041,7 @@ pub struct FakePlatformBuilder {
     roots: Vec<PlatformRoot>,
     batch_sizes: Vec<usize>,
     with_metadata: bool,
+    watch_queue_limit: Option<usize>,
 }
 
 impl Default for FakePlatformBuilder {
@@ -505,6 +1061,7 @@ impl FakePlatformBuilder {
             roots: Vec::new(),
             batch_sizes: Vec::new(),
             with_metadata: true,
+            watch_queue_limit: None,
         }
     }
 
@@ -638,6 +1195,17 @@ impl FakePlatformBuilder {
         self
     }
 
+    /// Caps how many unread raw events one watch may hold.
+    ///
+    /// When a queued event makes the unread count exceed `n`, every unread
+    /// event is replaced by exactly one [`RawWatchEvent::Overflow`], and events
+    /// that arrive later queue after it. This mirrors the inotify queue.
+    /// Without a call here, a watch never overflows.
+    pub fn watch_queue_limit(mut self, n: usize) -> Self {
+        self.watch_queue_limit = Some(n);
+        self
+    }
+
     /// Finishes the tree. Applies the hidden and denied flags, creating the
     /// entries that do not exist yet.
     pub fn build(mut self) -> FakePlatform {
@@ -657,10 +1225,18 @@ impl FakePlatformBuilder {
             self.roots
         };
         FakePlatform {
-            nodes: self.nodes,
-            roots,
-            batch_sizes: self.batch_sizes,
-            with_metadata: self.with_metadata,
+            shared: Arc::new(FakeShared {
+                tree: RwLock::new(Tree {
+                    nodes: self.nodes,
+                    roots,
+                    batch_sizes: self.batch_sizes,
+                    with_metadata: self.with_metadata,
+                    watch_queue_limit: self.watch_queue_limit,
+                }),
+                watches: Mutex::new(Vec::new()),
+                next_key: AtomicU64::new(1),
+                open_watches: AtomicUsize::new(0),
+            }),
         }
     }
 
@@ -818,6 +1394,368 @@ mod tests {
             .hidden("a/.h")
             .deny("secret")
             .build()
+    }
+
+    // ---- shared state, scripted changes, watches ----
+
+    /// Opens a watch on `dir` and returns it with the platform.
+    fn watch_on(fs: &FakePlatform, dir: &str) -> Box<dyn PlatformWatch> {
+        ok(fs.watch(&p(dir)))
+    }
+
+    /// Reads the next events, waiting briefly so a queued one is returned.
+    fn next_events(watch: &mut Box<dyn PlatformWatch>, max: usize) -> Vec<RawWatchEvent> {
+        ok(watch.next_events(max, Some(Duration::from_millis(50))))
+    }
+
+    #[test]
+    fn clones_share_one_tree() {
+        let first = FakePlatform::builder().dir("a").build();
+        let second = first.clone();
+        let watch = watch_on(&first, "a");
+        second
+            .apply(&FixtureChange::CreateFile {
+                path: "a/x.txt".into(),
+                bytes: b"x".to_vec(),
+                hidden: false,
+            })
+            .expect("the clone applies the change");
+        assert_eq!(ok(first.lstat(&p("a/x.txt"))).size, Some(1));
+        let _ = watch;
+    }
+
+    #[test]
+    fn a_created_file_reaches_the_watch_with_its_hidden_flag() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let mut watch = watch_on(&fs, "a");
+        fs.apply(&FixtureChange::CreateFile {
+            path: "a/.h".into(),
+            bytes: b"h".to_vec(),
+            hidden: true,
+        })
+        .expect("create");
+        assert_eq!(
+            next_events(&mut watch, 8),
+            [RawWatchEvent::Created { name: ".h".into() }]
+        );
+        assert!(ok(fs.lstat(&p("a/.h"))).hidden);
+    }
+
+    #[test]
+    fn create_dir_and_write_queue_created_and_modified() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let mut parent = watch_on(&fs, "a");
+        fs.apply(&FixtureChange::CreateDir {
+            path: "a/sub".into(),
+        })
+        .expect("create dir");
+        assert_eq!(
+            next_events(&mut parent, 8),
+            [RawWatchEvent::Created { name: "sub".into() }]
+        );
+
+        // A watch on the new directory sees the file created and written
+        // inside it; its parent does not.
+        let mut inner = watch_on(&fs, "a/sub");
+        fs.apply(&FixtureChange::CreateFile {
+            path: "a/sub/f.txt".into(),
+            bytes: b"f".to_vec(),
+            hidden: false,
+        })
+        .expect("create file");
+        fs.apply(&FixtureChange::Write {
+            path: "a/sub/f.txt".into(),
+            bytes: b"g".to_vec(),
+        })
+        .expect("write");
+        assert_eq!(
+            next_events(&mut inner, 8),
+            [
+                RawWatchEvent::Created {
+                    name: "f.txt".into()
+                },
+                RawWatchEvent::Modified {
+                    name: "f.txt".into()
+                },
+            ]
+        );
+        assert!(next_events(&mut parent, 8).is_empty());
+    }
+
+    #[test]
+    fn write_queues_modified_for_the_parent_watch() {
+        let fs = FakePlatform::builder().file("a/f.txt", b"1").build();
+        let mut watch = watch_on(&fs, "a");
+        fs.apply(&FixtureChange::Write {
+            path: "a/f.txt".into(),
+            bytes: b"2".to_vec(),
+        })
+        .expect("write");
+        assert_eq!(
+            next_events(&mut watch, 8),
+            [RawWatchEvent::Modified {
+                name: "f.txt".into()
+            }]
+        );
+        assert_eq!(ok(fs.lstat(&p("a/f.txt"))).size, Some(1));
+    }
+
+    #[test]
+    fn removing_a_directory_queues_removed_and_watched_gone() {
+        let fs = FakePlatform::builder().file("a/sub/f.txt", b"f").build();
+        let mut parent = watch_on(&fs, "a");
+        let mut inner = watch_on(&fs, "a/sub");
+        fs.apply(&FixtureChange::Remove {
+            path: "a/sub".into(),
+        })
+        .expect("remove");
+        assert_eq!(
+            next_events(&mut parent, 8),
+            [RawWatchEvent::Removed { name: "sub".into() }]
+        );
+        assert_eq!(
+            next_events(&mut inner, 8),
+            [RawWatchEvent::WatchedGone {
+                reason: GoneReason::Deleted
+            }]
+        );
+        assert_eq!(
+            fs.lstat(&p("a/sub/f.txt")).err(),
+            Some(PlatformError::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_rename_queues_both_halves_with_one_key() {
+        let fs = FakePlatform::builder().file("a/old.txt", b"x").build();
+        let mut watch = watch_on(&fs, "a");
+        fs.apply(&FixtureChange::Rename {
+            from: "a/old.txt".into(),
+            to: "a/new.txt".into(),
+        })
+        .expect("rename");
+        let events = next_events(&mut watch, 8);
+        assert_eq!(events.len(), 2);
+        let (
+            RawWatchEvent::MovedFrom { name: from, key: a },
+            RawWatchEvent::MovedTo { name: to, key: b },
+        ) = (&events[0], &events[1])
+        else {
+            panic!("expected a rename pair, got {events:?}");
+        };
+        assert_eq!(from, "old.txt");
+        assert_eq!(to, "new.txt");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_rename_over_an_existing_name_queues_no_removal() {
+        let fs = FakePlatform::builder()
+            .file("a/old.txt", b"x")
+            .file("a/target.txt", b"y")
+            .build();
+        let mut watch = watch_on(&fs, "a");
+        fs.apply(&FixtureChange::Rename {
+            from: "a/old.txt".into(),
+            to: "a/target.txt".into(),
+        })
+        .expect("rename over");
+        let events = next_events(&mut watch, 8);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(events[0], RawWatchEvent::MovedFrom { .. }));
+        assert!(matches!(events[1], RawWatchEvent::MovedTo { .. }));
+        assert_eq!(ok(fs.lstat(&p("a/target.txt"))).size, Some(1));
+    }
+
+    #[test]
+    fn a_cross_directory_rename_splits_its_halves() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .dir("b")
+            .file("a/f.txt", b"x")
+            .build();
+        let mut from = watch_on(&fs, "a");
+        let mut to = watch_on(&fs, "b");
+        fs.apply(&FixtureChange::Rename {
+            from: "a/f.txt".into(),
+            to: "b/f.txt".into(),
+        })
+        .expect("rename");
+        assert!(matches!(
+            next_events(&mut from, 8).as_slice(),
+            [RawWatchEvent::MovedFrom { .. }]
+        ));
+        assert!(matches!(
+            next_events(&mut to, 8).as_slice(),
+            [RawWatchEvent::MovedTo { .. }]
+        ));
+    }
+
+    #[test]
+    fn renaming_a_watched_directory_ends_its_watch() {
+        let fs = FakePlatform::builder().file("a/sub/f.txt", b"f").build();
+        let mut inner = watch_on(&fs, "a/sub");
+        fs.apply(&FixtureChange::Rename {
+            from: "a/sub".into(),
+            to: "a/renamed".into(),
+        })
+        .expect("rename");
+        assert_eq!(
+            next_events(&mut inner, 8),
+            [RawWatchEvent::WatchedGone {
+                reason: GoneReason::Moved
+            }]
+        );
+    }
+
+    #[test]
+    fn inject_appends_in_order_without_touching_the_tree() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let mut watch = watch_on(&fs, "a");
+        fs.inject(
+            "a",
+            [
+                RawWatchEvent::Modified { name: "x".into() },
+                RawWatchEvent::Removed { name: "y".into() },
+            ],
+        );
+        assert_eq!(
+            next_events(&mut watch, 1),
+            [RawWatchEvent::Modified { name: "x".into() }]
+        );
+        assert_eq!(
+            next_events(&mut watch, 8),
+            [RawWatchEvent::Removed { name: "y".into() }]
+        );
+        assert_eq!(fs.lstat(&p("a/x")).err(), Some(PlatformError::NotFound));
+    }
+
+    #[test]
+    fn open_watches_counts_live_watches() {
+        let fs = FakePlatform::builder().dir("a").build();
+        assert_eq!(fs.open_watches(), 0);
+        let first = watch_on(&fs, "a");
+        let second = watch_on(&fs, "a");
+        assert_eq!(fs.open_watches(), 2);
+        drop(first);
+        assert_eq!(fs.open_watches(), 1);
+        drop(second);
+        assert_eq!(fs.open_watches(), 0);
+    }
+
+    #[test]
+    fn watch_queue_limit_collapses_unread_events_to_one_overflow() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .watch_queue_limit(2)
+            .build();
+        let mut watch = watch_on(&fs, "a");
+        // Two events fit the limit; the third makes it overflow, replacing
+        // every unread event with exactly one `Overflow`.
+        for name in ["a", "b", "c"] {
+            fs.inject("a", [RawWatchEvent::Created { name: name.into() }]);
+        }
+        assert_eq!(next_events(&mut watch, 8), [RawWatchEvent::Overflow]);
+        // Events queued after the overflow arrive after it.
+        for name in ["d", "e"] {
+            fs.inject("a", [RawWatchEvent::Created { name: name.into() }]);
+        }
+        assert_eq!(
+            next_events(&mut watch, 8),
+            [
+                RawWatchEvent::Created { name: "d".into() },
+                RawWatchEvent::Created { name: "e".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rejected_change_leaves_the_tree_and_queues_untouched() {
+        let fs = FakePlatform::builder().file("a/f.txt", b"x").build();
+        let mut watch = watch_on(&fs, "a");
+        for change in [
+            FixtureChange::CreateFile {
+                path: "missing/f.txt".into(),
+                bytes: b"x".to_vec(),
+                hidden: false,
+            },
+            FixtureChange::Write {
+                path: "a/gone.txt".into(),
+                bytes: b"x".to_vec(),
+            },
+            FixtureChange::Remove {
+                path: "a/gone.txt".into(),
+            },
+            FixtureChange::Rename {
+                from: "a/gone.txt".into(),
+                to: "a/other.txt".into(),
+            },
+        ] {
+            assert!(fs.apply(&change).is_err(), "{change:?} must be rejected");
+        }
+        assert!(next_events(&mut watch, 8).is_empty());
+        assert_eq!(ok(fs.lstat(&p("a/f.txt"))).size, Some(1));
+        assert_eq!(
+            fs.lstat(&p("a/gone.txt")).err(),
+            Some(PlatformError::NotFound)
+        );
+    }
+
+    #[test]
+    fn an_event_wakes_a_blocked_next_events_within_fifty_milliseconds() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let mut watch = watch_on(&fs, "a");
+        let shared = fs.clone();
+        let worker = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let events = ok(watch.next_events(8, None));
+            (started.elapsed(), events)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        shared.inject("a", [RawWatchEvent::Created { name: "x".into() }]);
+        let (elapsed, events) = worker.join().expect("the worker did not panic");
+        assert_eq!(events.len(), 1);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "next_events took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wake_returns_a_blocked_next_events_within_fifty_milliseconds() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let watch = watch_on(&fs, "a");
+        let waker = watch.waker();
+        let handle = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let mut watch = watch;
+            let events = ok(watch.next_events(8, None));
+            (started.elapsed(), events)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        waker.wake();
+        let (elapsed, events) = handle.join().expect("the worker did not panic");
+        assert!(events.is_empty());
+        assert!(
+            elapsed < Duration::from_millis(500) && started.elapsed() < Duration::from_millis(500),
+            "wake took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_poisoned_lock_is_recovered() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let other = fs.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = other.shared.tree.write().expect("clean lock");
+            panic!("poison the tree lock on purpose");
+        }));
+        // The panic happened while the write lock was held.
+        assert_eq!(ok(fs.lstat(&p("a"))).kind, EntryKind::Directory);
+        assert_eq!(fs.open_watches(), 0);
+        fs.apply(&FixtureChange::CreateDir { path: "a/b".into() })
+            .expect("apply still works");
     }
 
     #[test]

@@ -2,11 +2,22 @@
 resolver = "3"
 members = ["crates/*"]
 
+# `unsafe` is denied for the whole workspace. Three crates additionally
+# `forbid` it in their crate roots; `engine-platform-windows` relaxes the lint
+# in `src/volumes.rs`, which is why the workspace uses `deny` rather than
+# `forbid`. `crates/engine-core/tests/unsafe_policy.rs` keeps the set of
+# approved files honest.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.91"
 
 [workspace.dependencies]
 engine-core = { path = "crates/engine-core" }
@@ -19,7 +30,12 @@ view-host = { path = "crates/view-host" }
 # Third-party dependencies. Declared once here so every crate pins the same version.
 async-trait = "0.1"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
+# `notify` 9.0 wraps `ReadDirectoryChangesW` for `engine-platform-windows`, and
+# `rustix` 1.1 provides safe inotify, eventfd and poll for
+# `engine-platform-linux`. Each is declared only by the crate that needs it.
+notify = { version = "9.0", default-features = false }
 proptest = "1.12"
+rustix = { version = "1.1", features = ["fs", "event"] }
 serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"
 thiserror = "2.0"

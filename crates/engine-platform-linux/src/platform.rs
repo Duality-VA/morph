@@ -9,11 +9,13 @@ use std::path::{Path, PathBuf};
 use engine_core::IoKind;
 use engine_fs_local::spi::{
     DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
+    PlatformWatch,
 };
 
 use crate::cursor::LinuxDirCursor;
 use crate::meta::meta_from;
 use crate::roots;
+use crate::watch::LinuxWatch;
 
 /// The Linux implementation of [`PlatformFs`].
 ///
@@ -69,6 +71,27 @@ impl PlatformFs for LinuxPlatform {
         // `realpath` always returns an absolute path; a missing path or a
         // dangling symlink gives `NotFound`.
         fs::canonicalize(path).map_err(|err| PlatformError::from_io(&err))
+    }
+
+    /// Opens one inotify watch on `path`.
+    ///
+    /// A directory on a mount whose type is a network filesystem is refused
+    /// with `Unsupported { operation: "watch.network_filesystem" }` before any
+    /// descriptor is created, because inotify on such a mount would silently
+    /// miss changes made by other machines. An unreadable mountinfo does not
+    /// block the watch. Each call creates its own inotify instance and eventfd,
+    /// so the platform stays stateless.
+    fn watch(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        // Read as bytes, like `roots` does: a mount point may hold bytes that
+        // are not valid UTF-8.
+        if let Ok(mountinfo) = fs::read("/proc/self/mountinfo")
+            && roots::is_network_mount(&mountinfo, path)
+        {
+            return Err(PlatformError::Unsupported {
+                operation: "watch.network_filesystem".to_owned(),
+            });
+        }
+        Ok(Box::new(LinuxWatch::open(path)?))
     }
 }
 

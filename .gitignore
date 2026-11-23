@@ -5,3 +5,5 @@ docs/jira_stories/
 
 # Generated at mkseed.sh time from the developer's own key — never committed
 tests/vm/windows/seed/authorized_keys
+
+worktrees/

@@ -18,6 +18,9 @@ engine-core item they rely on comes from MOR-5, which is still in review;
 Out of scope: OS syscalls (E3/E4), change notification (E6), sorting, caching,
 UI, plugins, and any change to `engine-core`.
 
+> Superseded: only the item "change notification (E6)" is superseded by the
+> `engine-watch` spec. Every other item of this sentence still applies.
+
 ## Glossary
 
 - **EFL** — the `engine-fs-local` crate.
@@ -223,6 +226,7 @@ UI, plugins, and any change to `engine-core`.
 4. WHEN a `list` future is dropped THEN THE Provider SHALL NOT panic and SHALL leave every other parked cursor usable (MOR-6 AC-11).
 
 ### Requirement 15: Watch placeholder
+> Superseded in full by the `engine-watch` spec: `watch` now returns a working handle.
 
 **User Story:** As a caller, I want a clear typed answer that watching is not available yet, so that I can fall back to manual refresh.
 

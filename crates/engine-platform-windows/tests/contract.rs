@@ -28,6 +28,7 @@ fn capability_is_absent(capabilities: Capabilities, name: &str) -> bool {
         "permission_denied" => !capabilities.permission_denied,
         "non_utf8_names" => !capabilities.non_utf8_names,
         "controlled_roots" => !capabilities.controlled_roots,
+        "watch" => !capabilities.watch,
         _ => false,
     }
 }
