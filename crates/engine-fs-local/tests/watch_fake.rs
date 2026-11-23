@@ -374,8 +374,8 @@ async fn the_liveness_probe_runs_once_per_interval() {
     let canonicalizes = platform.count(PlatformOp::Canonicalize);
     let lstats = platform.count(PlatformOp::Lstat);
     assert!(
-        (2..=8).contains(&canonicalizes),
-        "expected a few liveness probes, got {canonicalizes} canonicalizes"
+        (3..=6).contains(&canonicalizes),
+        "expected about four liveness probes in 450 ms at a 100 ms interval, got {canonicalizes}"
     );
     assert!(
         lstats >= 2,

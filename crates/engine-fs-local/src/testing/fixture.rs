@@ -342,26 +342,34 @@ pub fn apply_on_disk(root: &Path, change: &FixtureChange) -> Result<(), String> 
                 }
             }
             let full = root.join(path);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    format!(
-                        "CreateFile {}: cannot create the parent directory: {err}",
-                        full.display()
-                    )
-                })?;
+            if let Some(parent) = full.parent()
+                && !parent.is_dir()
+            {
+                return Err(format!(
+                    "CreateFile {}: the parent directory does not exist",
+                    full.display()
+                ));
             }
-            write_file(&full, bytes, *hidden).map_err(fail)
+            create_file(&full, bytes, *hidden).map_err(fail)
         }
         FixtureChange::CreateDir { path } => {
             let full = root.join(path);
-            fs::create_dir_all(&full).map_err(fail)
+            if let Some(parent) = full.parent()
+                && !parent.is_dir()
+            {
+                return Err(format!(
+                    "CreateDir {}: the parent directory does not exist",
+                    full.display()
+                ));
+            }
+            fs::create_dir(&full).map_err(fail)
         }
         FixtureChange::Write { path, bytes } => {
             let full = root.join(path);
             if !full.is_file() {
                 return Err(format!("Write {}: the file does not exist", full.display()));
             }
-            write_file(&full, bytes, false).map_err(fail)
+            fs::write(&full, bytes).map_err(fail)
         }
         FixtureChange::Remove { path } => {
             let full = root.join(path);
@@ -397,9 +405,10 @@ pub fn apply_on_disk(root: &Path, change: &FixtureChange) -> Result<(), String> 
 }
 
 /// Writes a file, replacing its content, with the hidden attribute when asked.
-fn write_file(path: &Path, bytes: &[u8], hidden: bool) -> std::io::Result<()> {
+/// Creates a new file, failing when one already exists (Requirement 22.3).
+fn create_file(path: &Path, bytes: &[u8], hidden: bool) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(windows)]
     if hidden {
         use std::os::windows::fs::OpenOptionsExt;
@@ -782,6 +791,14 @@ mod tests {
 
         apply_on_disk(
             root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("a"),
+            },
+        )
+        .expect("CreateDir for the parent");
+
+        apply_on_disk(
+            root,
             &FixtureChange::CreateFile {
                 path: PathBuf::from("a/f.txt"),
                 bytes: b"one".to_vec(),
@@ -850,6 +867,14 @@ mod tests {
 
         apply_on_disk(
             root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("a"),
+            },
+        )
+        .expect("CreateDir for the parent");
+
+        apply_on_disk(
+            root,
             &FixtureChange::CreateFile {
                 path: PathBuf::from("a/.hidden"),
                 bytes: b"x".to_vec(),
@@ -887,6 +912,60 @@ mod tests {
         .expect_err("renaming a missing file must fail");
         assert!(err.contains("Rename"), "{err}");
         assert!(err.contains("gone.txt"), "{err}");
+    }
+
+    #[test]
+    fn a_create_with_a_missing_parent_fails_like_the_fake() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("missing/f.txt"),
+                bytes: b"x".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect_err("a CreateFile with a missing parent must fail");
+        assert!(err.contains("CreateFile"), "{err}");
+        assert!(err.contains("missing"), "{err}");
+        assert!(!root.join("missing").exists(), "no directory was created");
+
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateDir {
+                path: PathBuf::from("missing/sub"),
+            },
+        )
+        .expect_err("a CreateDir with a missing parent must fail");
+        assert!(err.contains("CreateDir"), "{err}");
+        assert!(!root.join("missing").exists(), "no directory was created");
+    }
+
+    #[test]
+    fn create_file_does_not_replace_an_existing_file() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("f.txt"),
+                bytes: b"old".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect("the first CreateFile");
+        let err = apply_on_disk(
+            root,
+            &FixtureChange::CreateFile {
+                path: PathBuf::from("f.txt"),
+                bytes: b"new".to_vec(),
+                hidden: false,
+            },
+        )
+        .expect_err("a second CreateFile must not replace the file");
+        assert!(err.contains("CreateFile"), "{err}");
+        assert_eq!(fs::read(root.join("f.txt")).expect("read"), b"old");
     }
 
     #[test]

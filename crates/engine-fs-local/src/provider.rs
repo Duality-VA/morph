@@ -1089,6 +1089,7 @@ mod tests {
                 readonly: false,
                 hidden: false,
                 link_target: None,
+                on_disk_name: None,
             })
         }
         fn read_at(&self, _path: &Path, _offset: u64, _max: u64) -> PlatformResult<PlatformRead> {
@@ -1116,6 +1117,63 @@ mod tests {
         // One `canonicalize` and one `lstat`: the opening steps ran, and the
         // default `watch` body was reached without a platform call of its own.
         assert_eq!(platform.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn watch_opens_with_canonicalize_then_lstat_then_watch() {
+        use crate::testing::{CountingPlatform as RecordingPlatform, FakePlatform, PlatformOp};
+
+        let fake = FakePlatform::builder().dir("a").build();
+        let platform = Arc::new(RecordingPlatform::new(fake));
+        let fs = LocalFs::new(ProviderId::new("local"), Arc::clone(&platform));
+        let dir =
+            VfsPath::new(ProviderId::new("local"), FakePlatform::path("a")).expect("fixture path");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let mut handle = fs
+                .watch(&dir, WatchOptions::default())
+                .await
+                .expect("watch must open");
+            let ops: Vec<PlatformOp> = platform.calls().into_iter().map(|call| call.op).collect();
+            assert_eq!(
+                ops,
+                [
+                    PlatformOp::Canonicalize,
+                    PlatformOp::Lstat,
+                    PlatformOp::Watch
+                ],
+                "the open steps must run once each and in this order"
+            );
+            handle.close();
+        });
+    }
+
+    #[test]
+    fn watch_without_a_runtime_reports_internal() {
+        use crate::testing::FakePlatform;
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let fs = LocalFs::new(
+            ProviderId::new("local"),
+            Arc::new(FakePlatform::builder().dir("a").build()),
+        );
+        let dir =
+            VfsPath::new(ProviderId::new("local"), FakePlatform::path("a")).expect("fixture path");
+        let mut future = std::pin::pin!(fs.watch(&dir, WatchOptions::default()));
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(Err(EngineError::Internal { message })) => {
+                assert!(message.contains("watch"), "{message}");
+                assert!(message.contains("no tokio runtime"), "{message}");
+            }
+            other => panic!("expected a ready Internal, got {other:?}"),
+        }
     }
 
     // ---- stat ----

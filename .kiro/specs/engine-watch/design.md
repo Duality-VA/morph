@@ -462,11 +462,12 @@ Configuration: `notify::Config::default().with_event_kinds(EventKindMask::CORE).
 | `Modify(Name(To))` | `MovedTo { key: last_from.take().unwrap_or(fresh) }` |
 | any other `Modify(_)` | `Modified` |
 | `Err(e)` with raw OS error 1 (`ERROR_INVALID_FUNCTION`) | `Err(Unsupported { "watch.filesystem" })` |
+| `Err(e)` whose kind is `ErrorKind::Io(InvalidData)` | `Overflow`: notify reports a malformed notification record this way, then emits a rescan and keeps watching, so the watch is alive |
 | any other `Err(e)` | `Err(platform_error(e))` (the crate's existing mapping, `src/error.rs:23`) |
 
 The rows apply top to bottom, and the first matching row wins. `Access` events and `Other` events without a rescan are therefore dropped before the parent check, so they never become `Overflow` (Requirements 12.6 and 13.6). A `Remove` of the Canonical_Directory itself maps to `WatchedGone { Deleted }` before the parent check can turn it into `Overflow` (Requirements 13.6 and 20.3).
 
-Any event other than `MovedTo` clears `last_from`, so a file moved out of the folder becomes an unpaired `MovedFrom`, which EFL turns into `Removed`. RDCW writes the old and new names of one rename next to each other in the same buffer; that adjacency is why the per-watch counter is enough (**unverified** on build 26300, VM item V5).
+Any event other than `MovedTo` clears `last_from` — including the `Access` and `Other` events the table drops, which is why the early return clears it first — so a file moved out of the folder becomes an unpaired `MovedFrom`, which EFL turns into `Removed`. RDCW writes the old and new names of one rename next to each other in the same buffer; that adjacency is why the per-watch counter is enough (verified on build 26300, VM item V5: 200 of 200 renames paired).
 
 ---
 
@@ -633,7 +634,7 @@ Otherwise the pair is decomposed: the `MovedFrom` counts as a removal of `a` and
 
 **Rename onto an existing name (atomic save, gap 4).** inotify reports no deletion for the file that a rename overwrites, and on Windows the behaviour is **unverified** (V6). The design does not need to know: `new_entry.id` is derived from `canonical_dir + name`, so it equals the replaced entry's id, and the upsert in §6.1 replaces it. No snapshot of the directory is kept. The upsert's label depends on what the platform reports: `Created` when no removal of the replaced file arrives (the target's first operation is `MovedTo`), `Modified` when a removal arrives before the `MovedTo`. The apply rule treats both alike.
 
-**Split pairs.** inotify(7) warns that the two halves are not guaranteed to be adjacent or even in the same `read`. Pairing therefore looks across the whole window, not at neighbours. When a window is flushed by the `max_latency` cap while an unpaired `MovedFrom` is younger than `pair_grace`, that name (with all its later operations) is carried into the next window instead of being emitted as a removal.
+**Split pairs.** inotify(7) warns that the two halves are not guaranteed to be adjacent or even in the same `read`. Pairing therefore looks across the whole window, not at neighbours. When a window is flushed by the `max_latency` cap while an unpaired `MovedFrom` is younger than `pair_grace`, that name (with all its operations in the window, earlier and later) is carried into the next window instead of being emitted as a removal. The earlier operations are kept deliberately: they carry whether the name existed before the window, so a `Created` earlier in the same window still prevents a phantom rename for an id the consumer never saw.
 
 **Output order.** Within one flush every name appears at most once, so order does not affect the state. For deterministic tests the flush is sorted: renames, deletes, creates, modifies, each by native name.
 
@@ -1231,7 +1232,7 @@ Supports story AC S5.
 
 Run with `./tests/vm/windows/vm.sh test` (or `-p engine-platform-windows` while iterating); record results in the spec when observed.
 
-**Observed 2026-11-23** on Windows 11 Pro build 26300 (guest `MORPH-W11`), on the single `MOR-15: implement change notifications (engine-watch)` commit — the same commit the final verification of Requirement 18 ran on. Commands: `./tests/vm/windows/vm.sh test` (full workspace) and `./tests/vm/windows/vm.sh ssh '… cargo test -p engine-platform-windows … -- --nocapture'` for the exploratory probes. Raw evidence: `~/VMs/morph-windows/logs/test-20261123-*.log`.
+**Observed 2026-11-23** on Windows 11 Pro build 26300 (guest `MORPH-W11`), on the MOR-15 branch (the feature commit plus the review fixes); the final verification of Requirement 29 ran on the branch head. Commands: `./tests/vm/windows/vm.sh test` (full workspace) and `./tests/vm/windows/vm.sh ssh '… cargo test -p engine-platform-windows … -- --nocapture'` for the exploratory probes. Raw evidence: `~/VMs/morph-windows/logs/test-20261123-*.log`, with the harness output that names the commit it packed saved alongside as `*.harness.txt`.
 
 | # | Question | How to check | Design impact if the answer differs | Observed answer |
 |---|---|---|---|---|

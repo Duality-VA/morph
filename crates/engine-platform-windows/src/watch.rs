@@ -192,6 +192,14 @@ impl PlatformWatch for WindowsWatch {
                                 reason: GoneReason::Deleted,
                             }]);
                         }
+                        // notify reports a malformed notification record as
+                        // `InvalidData` and keeps watching: it emits a rescan
+                        // right after. That is a loss of records, not a dead
+                        // watch, so report `Overflow` (Requirement 13.5).
+                        if is_loss(&err) {
+                            self.overflowed.store(true, Ordering::SeqCst);
+                            continue;
+                        }
                         // Any other backend error is fatal for this watch.
                         return Err(map_error(&err));
                     }
@@ -246,6 +254,16 @@ impl KeyState {
     }
 }
 
+/// Whether a `notify` error means "some records were lost", which notify
+/// follows with a rescan while it keeps watching, rather than "the watch is
+/// dead".
+pub(crate) fn is_loss(err: &notify::Error) -> bool {
+    matches!(
+        &err.kind,
+        notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::InvalidData
+    )
+}
+
 /// Maps one `notify` event, applying the rows of the mapping table top to
 /// bottom; the first matching row wins.
 ///
@@ -265,9 +283,16 @@ pub(crate) fn map_event(
     }
 
     match &event.kind {
-        // Access-only notices are never reported.
-        EventKind::Access(_) => return None,
-        EventKind::Other => return None,
+        // Access-only notices are never reported, but they still forget the
+        // remembered rename key (Requirement 20.5).
+        EventKind::Access(_) => {
+            keys.last_from = None;
+            return None;
+        }
+        EventKind::Other => {
+            keys.last_from = None;
+            return None;
+        }
         _ => {}
     }
 
@@ -364,6 +389,61 @@ mod tests {
 
     fn key_state() -> KeyState {
         KeyState::default()
+    }
+
+    #[test]
+    fn a_malformed_record_is_a_loss_not_a_dead_watch() {
+        let malformed = notify::Error::io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid directory notification record",
+        ));
+        assert!(is_loss(&malformed));
+        let denied = notify::Error::io(std::io::Error::from_raw_os_error(5));
+        assert!(!is_loss(&denied));
+    }
+
+    #[test]
+    fn an_access_or_other_event_forgets_the_rename_key() {
+        let mut keys = key_state();
+        assert_eq!(
+            map_event(
+                &event(EventKind::Create(CreateKind::File), "a.txt"),
+                &dir(),
+                &mut keys
+            ),
+            Some(RawWatchEvent::Created {
+                name: "a.txt".into()
+            })
+        );
+        assert_eq!(
+            map_event(
+                &event(
+                    EventKind::Modify(notify::event::ModifyKind::Name(
+                        notify::event::RenameMode::From
+                    )),
+                    "a.txt"
+                ),
+                &dir(),
+                &mut keys
+            ),
+            Some(RawWatchEvent::MovedFrom {
+                name: "a.txt".into(),
+                key: RenameKey(1)
+            })
+        );
+        assert!(keys.last_from.is_some(), "the key must be remembered");
+        assert_eq!(
+            map_event(
+                &event(EventKind::Access(AccessKind::Any), "a.txt"),
+                &dir(),
+                &mut keys
+            ),
+            None
+        );
+        assert!(
+            keys.last_from.is_none(),
+            "an access notice must forget the remembered key"
+        );
     }
 
     #[test]

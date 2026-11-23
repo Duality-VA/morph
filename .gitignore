@@ -7,3 +7,4 @@ docs/jira_stories/
 tests/vm/windows/seed/authorized_keys
 
 worktrees/
+semantic-review/

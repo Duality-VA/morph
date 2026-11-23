@@ -15,9 +15,9 @@ use engine_core::{
 
 use super::support::{
     CaseResult, Harness, OTHER_PROVIDER, PROVIDER, WATCH_TIMEOUT, all_entries, apply_rule,
-    collect_for_window, ensure, ensure_eq, entry_named, event_name, expect_invalid_path,
-    expect_not_found, identity_triples, ids_by_name, list_ok, opts, page_all, provider, read_ok,
-    sorted_names, stat_ok, wait_for, wait_for_counter, wait_for_end,
+    collect_for_window, collect_quiet, ensure, ensure_eq, entry_named, event_name,
+    expect_invalid_path, expect_not_found, identity_triples, ids_by_name, list_ok, opts, page_all,
+    provider, read_ok, sorted_names, stat_ok, wait_for, wait_for_counter, wait_for_end,
 };
 use crate::spi::PlatformFs;
 use crate::testing::{Fixture, FixtureChange, FixtureFactory, PlatformOp};
@@ -769,9 +769,23 @@ fn upserts(event: &ChangeEvent, name: &str) -> bool {
         if entry.display_name == name)
 }
 
-/// Whether `event` is any of the events a rename over `name` can produce.
+/// Whether `event` names `name` in any of its paths, including the source of
+/// a `Renamed` (a rename over a temporary name must be caught).
 fn mentions(event: &ChangeEvent, name: &str) -> bool {
-    event_name(event).is_some_and(|found| found == name)
+    match event {
+        ChangeEvent::Renamed {
+            old_path,
+            new_entry,
+            ..
+        } => {
+            new_entry.display_name == name
+                || old_path
+                    .as_path()
+                    .file_name()
+                    .is_some_and(|found| found == std::ffi::OsStr::new(name))
+        }
+        _ => event_name(event).is_some_and(|found| found == name),
+    }
 }
 
 pub(super) async fn watch_recursive_is_unsupported<F: FixtureFactory>(factory: &F) -> CaseResult {
@@ -960,6 +974,60 @@ pub(super) async fn watch_event_identity_matches_list<F: FixtureFactory>(
         path,
         &a_before.path,
         "the Removed path against the earlier listing",
+    )?;
+
+    // Requirements 9.8 and 9.9: a `Renamed` names the old entry and the new
+    // entry exactly as `list` does, on both sides.
+    let renamed = FixtureChange::Rename {
+        from: "w/b.txt".into(),
+        to: "w/c.txt".into(),
+    };
+    h.apply(factory, &renamed)?;
+    let moved = wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Renamed { .. }),
+        "Renamed for c.txt",
+    )
+    .await?;
+    let after_rename = list_ok(h.fs(), &dir, opts(true, None, None)).await?;
+    let c_after = entry_named(&after_rename.entries, "c.txt")?.clone();
+    let Some(ChangeEvent::Renamed {
+        old_id,
+        old_path,
+        new_entry,
+    }) = moved
+        .iter()
+        .find(|event| matches!(event, ChangeEvent::Renamed { .. }))
+    else {
+        return Err("the Renamed event for c.txt is missing".to_owned());
+    };
+    ensure_eq(
+        old_id,
+        &b_after.id,
+        "the Renamed old_id against the earlier listing",
+    )?;
+    ensure_eq(
+        old_path,
+        &b_after.path,
+        "the Renamed old_path against the earlier listing",
+    )?;
+    ensure_eq(
+        (
+            new_entry.display_name.clone(),
+            new_entry.id.clone(),
+            new_entry.kind,
+        ),
+        (
+            c_after.display_name.clone(),
+            c_after.id.clone(),
+            c_after.kind,
+        ),
+        "the Renamed new_entry against list",
+    )?;
+    ensure_eq(
+        new_entry.path.clone(),
+        c_after.path.clone(),
+        "the Renamed new path against list",
     )
 }
 
@@ -1005,7 +1073,14 @@ pub(super) async fn watch_atomic_save_upserts_target<F: FixtureFactory>(factory:
         .map(|entry| (entry.id.as_str().to_owned(), entry))
         .collect();
 
-    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+    // 1000 ms, like the burst case: a slow machine must not split the save
+    // into two windows, which would legitimately deliver `Created tmp.txt`
+    // first (Requirement 7.4).
+    let options = WatchOptions {
+        recursive: false,
+        debounce_ms: Some(1000),
+    };
+    let mut handle = open_watch(h.fs(), &dir, options).await?;
 
     for change in [
         FixtureChange::CreateFile {
@@ -1025,16 +1100,32 @@ pub(super) async fn watch_atomic_save_upserts_target<F: FixtureFactory>(factory:
         h.apply(factory, &change)?;
     }
 
+    // Requirement 7.2: exactly one upsert for the target — `Created` when the
+    // platform reports no removal, `Modified` when it does — and never a
+    // `Renamed` from the temporary name.
     let events = wait_for(
         &mut handle,
-        |event| {
-            upserts(event, "target.txt")
-                || matches!(event, ChangeEvent::Renamed { new_entry, .. } if new_entry.display_name == "target.txt")
-        },
+        |event| upserts(event, "target.txt"),
         "an upsert for target.txt after the atomic save",
     )
     .await?;
+    let mut events = events;
+    events.extend(collect_quiet(&mut handle, Duration::from_millis(1200)).await);
 
+    ensure_eq(
+        events
+            .iter()
+            .filter(|event| upserts(event, "target.txt"))
+            .count(),
+        1,
+        "upserts for target.txt after the atomic save",
+    )?;
+    ensure(
+        !events
+            .iter()
+            .any(|event| matches!(event, ChangeEvent::Renamed { .. })),
+        || format!("a rename over an existing target must not be a Renamed: {events:?}"),
+    )?;
     ensure(
         !events.iter().any(|event| mentions(event, "tmp.txt")),
         || format!("an event names the temporary file: {events:?}"),

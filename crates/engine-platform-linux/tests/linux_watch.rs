@@ -117,6 +117,72 @@ fn renaming_the_watched_directory_reports_watched_gone_moved_last() {
 }
 
 #[test]
+fn nothing_follows_watched_gone_in_the_same_batch() {
+    let scratch = TempDir::new().expect("temp dir");
+    let watched = scratch.path().join("watched");
+    fs::create_dir(&watched).expect("create");
+    let mut watch = open(&watched);
+
+    // Move the watched directory, then touch a file through its new path. Both
+    // records are queued before the read, so one batch would hold the named
+    // record after `MOVE_SELF`; the backend must stop at `WatchedGone`.
+    let moved = scratch.path().join("moved");
+    fs::rename(&watched, &moved).expect("rename");
+    fs::write(moved.join("after.txt"), b"x").expect("write");
+
+    let mut all = Vec::new();
+    let deadline = Instant::now() + LIMIT;
+    while Instant::now() < deadline {
+        let events = watch
+            .next_events(256, Some(Duration::from_millis(50)))
+            .expect("next_events");
+        all.extend(events);
+        if all
+            .iter()
+            .any(|event| matches!(event, RawWatchEvent::WatchedGone { .. }))
+        {
+            break;
+        }
+    }
+    let position = all
+        .iter()
+        .position(|event| matches!(event, RawWatchEvent::WatchedGone { .. }))
+        .unwrap_or_else(|| panic!("no WatchedGone in {all:?}"));
+    assert_eq!(
+        position,
+        all.len() - 1,
+        "an event follows WatchedGone: {all:?}"
+    );
+    // The dropped record must not surface on a later read either.
+    assert!(
+        watch
+            .next_events(256, Some(Duration::ZERO))
+            .expect("next_events")
+            .is_empty(),
+        "events were returned after WatchedGone"
+    );
+}
+
+#[test]
+fn a_zero_timeout_reads_records_that_are_already_pending() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut watch = open(dir.path());
+    fs::write(dir.path().join("now.txt"), b"x").expect("write");
+
+    // The kernel queues the record before `write` returns, so a zero timeout
+    // must return it instead of reporting "nothing yet".
+    let events = watch
+        .next_events(8, Some(Duration::ZERO))
+        .expect("next_events");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, RawWatchEvent::Created { name } if name == "now.txt")),
+        "a pending record was skipped: {events:?}"
+    );
+}
+
+#[test]
 fn removing_the_watched_directory_reports_watched_gone_deleted_last() {
     let scratch = TempDir::new().expect("temp dir");
     let watched = scratch.path().join("watched");
@@ -185,36 +251,9 @@ fn a_non_utf8_name_round_trips_byte_for_byte() {
     assert_eq!(reported.as_bytes(), name.as_bytes());
 }
 
-#[test]
-fn a_network_filesystem_is_refused_with_its_own_operation() {
-    // The live mount table decides whether this host has a network mount to
-    // watch; the pure helper's classification is covered by the unit tests.
-    let mountinfo = match fs::read("/proc/self/mountinfo") {
-        Ok(bytes) => bytes,
-        Err(_) => return,
-    };
-    let platform = platform();
-    for line in mountinfo.split(|&byte| byte == b'\n') {
-        let Some(point) = std::str::from_utf8(line)
-            .ok()
-            .and_then(|text| text.split(' ').nth(4))
-        else {
-            continue;
-        };
-        let path = PathBuf::from(point);
-        if !path.is_dir() {
-            continue;
-        }
-        match platform.watch(&path) {
-            Err(PlatformError::Unsupported { operation })
-                if operation == "watch.network_filesystem" =>
-            {
-                return;
-            }
-            _ => continue,
-        }
-    }
-}
+// The network-mount refusal is covered by `refuse_network_mount`'s unit test in
+// `src/platform.rs`, which uses a synthetic mount table: a live test here would
+// pass vacuously on any host without a network mount.
 
 // ---------------------------------------------------------------------------
 // Provider level
@@ -340,7 +379,6 @@ fn a_non_utf8_event_path_matches_list() {
     use std::ffi::OsStr;
     let (fs, dir) = provider();
     let native = OsStr::from_bytes(b"bad\xffname");
-    fs::write(dir.path().join(native), b"x").expect("write");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -351,17 +389,39 @@ fn a_non_utf8_event_path_matches_list() {
             .watch(&dir_path, WatchOptions::default())
             .await
             .expect("watch must open");
-        fs::write(dir.path().join("plain"), b"x").expect("write");
+        // Created *after* opening, so the event itself carries the name.
+        fs::write(dir.path().join(native), b"x").expect("write");
 
         let events = wait_change(
             &mut handle,
-            |event| matches!(event, ChangeEvent::Created { entry } if entry.display_name == "plain"),
-            "Created for plain",
+            |event| {
+                matches!(event, ChangeEvent::Created { entry }
+                    if entry.path.as_path().file_name() == Some(native))
+            },
+            "Created for the non-UTF-8 name",
         )
         .await;
-        // The listing and the events must agree about the non-UTF-8 name.
+        let created = events
+            .iter()
+            .find_map(|event| match event {
+                ChangeEvent::Created { entry }
+                    if entry.path.as_path().file_name() == Some(native) =>
+                {
+                    Some(entry)
+                }
+                _ => None,
+            })
+            .expect("the Created entry for the non-UTF-8 name");
+
+        // The listing and the event must agree, byte for byte.
         let page = fs
-            .list(&dir_path, ListOptions { include_hidden: true, ..ListOptions::default() })
+            .list(
+                &dir_path,
+                ListOptions {
+                    include_hidden: true,
+                    ..ListOptions::default()
+                },
+            )
             .await
             .expect("list");
         let listed = page
@@ -369,13 +429,9 @@ fn a_non_utf8_event_path_matches_list() {
             .iter()
             .find(|entry| entry.path.as_path().file_name() == Some(native))
             .expect("the non-UTF-8 entry in the listing");
-        let summary = format!("{events:?}");
-        assert!(summary.contains("plain"), "{summary}");
-        assert_eq!(
-            listed.path.as_path().file_name(),
-            Some(native),
-            "the listing keeps the native name"
-        );
+        assert_eq!(listed.path.as_path().file_name(), Some(native));
+        assert_eq!(created.id, listed.id, "the event id against list");
+        assert_eq!(created.path, listed.path, "the event path against list");
     });
 }
 

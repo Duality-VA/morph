@@ -17,7 +17,6 @@ engine-core item they rely on comes from MOR-5, which is still in review;
 
 Out of scope: OS syscalls (E3/E4), change notification (E6), sorting, caching,
 UI, plugins, and any change to `engine-core`.
-
 > Superseded: only the item "change notification (E6)" is superseded by the
 > `engine-watch` spec. Every other item of this sentence still applies.
 

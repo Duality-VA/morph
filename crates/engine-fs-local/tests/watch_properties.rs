@@ -330,21 +330,92 @@ proptest! {
             tokio::time::sleep(Duration::from_millis(200)).await;
 
             let events = ok_events(drain(&mut handle).await);
-            let rescans = events
+            let names: Vec<String> = (0..burst).map(|index| format!("f{index:02}.txt")).collect();
+
+            // Requirement 14.3: the received sequence is a prefix of the full
+            // sequence, then exactly one `RescanRequired` when anything was
+            // dropped, then events from later flushes. A pipeline that
+            // silently drops events without a rescan must fail here.
+            let rescans: Vec<usize> = events
                 .iter()
-                .filter(|event| matches!(event, ChangeEvent::RescanRequired { .. }))
-                .count();
-            prop_assert!(rescans <= 1, "at most one rescan, got {rescans}: {events:?}");
+                .enumerate()
+                .filter(|(_, event)| matches!(event, ChangeEvent::RescanRequired { .. }))
+                .map(|(index, _)| index)
+                .collect();
+            prop_assert!(
+                rescans.len() <= 1,
+                "at most one rescan, got {:?}: {:?}",
+                rescans,
+                events
+            );
+            let rescan_at = rescans.first().copied().unwrap_or(events.len());
+
+            let created: Vec<(usize, String)> = events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| match event {
+                    ChangeEvent::Created { entry } => Some((index, entry.display_name.clone())),
+                    _ => None,
+                })
+                .collect();
+
+            let before: Vec<&String> = created
+                .iter()
+                .filter(|(index, _)| *index < rescan_at)
+                .map(|(_, name)| name)
+                .collect();
+            prop_assert!(
+                names.iter().take(before.len()).eq(before.iter().copied()),
+                "the events before the rescan are not a prefix of the burst: {before:?}"
+            );
+
+            let after: Vec<&String> = created
+                .iter()
+                .filter(|(index, _)| *index > rescan_at)
+                .map(|(_, name)| name)
+                .collect();
+            let mut last = None;
+            for name in &after {
+                let position = names
+                    .iter()
+                    .position(|candidate| candidate == *name)
+                    .unwrap_or_else(|| panic!("unexpected name {name}"));
+                prop_assert!(
+                    position >= before.len(),
+                    "{} repeats an event from before the rescan: {after:?}",
+                    name
+                );
+                prop_assert!(
+                    last.is_none_or(|previous| position > previous),
+                    "the events after the rescan are out of order: {after:?}"
+                );
+                last = Some(position);
+            }
 
             let mut seen: BTreeSet<String> = BTreeSet::new();
-            for event in &events {
-                if let ChangeEvent::Created { entry } = event {
-                    prop_assert!(
-                        seen.insert(entry.id.as_str().to_owned()),
-                        "{} was delivered twice",
-                        entry.display_name
-                    );
-                }
+            for (_, name) in &created {
+                prop_assert!(seen.insert(name.clone()), "{} was delivered twice", name);
+            }
+            // Every file produced exactly one `Created`; a short count means
+            // events were dropped, and that must come with a rescan.
+            if created.len() == burst {
+                prop_assert!(
+                    rescans.is_empty(),
+                    "nothing was dropped, so no rescan: {:?}",
+                    events
+                );
+                prop_assert_eq!(
+                    created.iter().map(|(_, name)| name).collect::<Vec<_>>(),
+                    names.iter().collect::<Vec<_>>(),
+                    "the full burst is delivered in order"
+                );
+            } else {
+                prop_assert_eq!(
+                    rescans.len(),
+                    1,
+                    "events were dropped, so exactly one rescan: {:?}",
+                    events
+                );
             }
             Ok(())
         }).unwrap_or_else(|err: TestCaseError| panic!("{err}"));

@@ -133,8 +133,13 @@ pub(crate) fn is_network_mount(mountinfo: &[u8], dir: &Path) -> bool {
         if !dir.starts_with(&line.mount_point) {
             continue;
         }
+        // `>=`, not `>`: mountinfo lists stacked mounts in mount order and the
+        // visible mount is the last one. A systemd automount appears first as
+        // `autofs` and then as the real `nfs4` mount on the same point, so a
+        // strict `>` would keep the `autofs` placeholder and call an NFS
+        // directory local.
         let longer = best.as_ref().is_none_or(|best| {
-            line.mount_point.components().count() > best.mount_point.components().count()
+            line.mount_point.components().count() >= best.mount_point.components().count()
         });
         if longer {
             best = Some(line);
@@ -366,6 +371,21 @@ mod tests {
         // Not a component prefix.
         assert!(!is_network_mount(mountinfo, Path::new("/mnt/nfsdata")));
         assert!(!is_network_mount(mountinfo, Path::new("/home/user")));
+    }
+
+    #[test]
+    fn a_stacked_mount_uses_the_visible_mount_not_the_automount() {
+        // A systemd automount (`x-systemd.automount`) is listed first as
+        // `autofs`, then as the `nfs4` mount stacked on the same point. The
+        // visible mount is the last one.
+        let mountinfo = b"\
+30 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+31 30 0:40 / /mnt/share rw - autofs systemd-1 rw\n\
+32 31 0:41 / /mnt/share rw - nfs4 10.0.0.7:/export rw\n";
+
+        assert!(is_network_mount(mountinfo, Path::new("/mnt/share")));
+        assert!(is_network_mount(mountinfo, Path::new("/mnt/share/file")));
+        assert!(!is_network_mount(mountinfo, Path::new("/mnt")));
     }
 
     #[test]

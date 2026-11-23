@@ -84,15 +84,25 @@ impl PlatformFs for LinuxPlatform {
     fn watch(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
         // Read as bytes, like `roots` does: a mount point may hold bytes that
         // are not valid UTF-8.
-        if let Ok(mountinfo) = fs::read("/proc/self/mountinfo")
-            && roots::is_network_mount(&mountinfo, path)
-        {
-            return Err(PlatformError::Unsupported {
-                operation: "watch.network_filesystem".to_owned(),
-            });
+        if let Ok(mountinfo) = fs::read("/proc/self/mountinfo") {
+            refuse_network_mount(&mountinfo, path)?;
         }
         Ok(Box::new(LinuxWatch::open(path)?))
     }
+}
+
+/// Refuses a directory whose mount is a network filesystem (D15).
+///
+/// Split from [`LinuxPlatform::watch`] so the refusal can be tested with a
+/// synthetic mount table; inotify on an NFS mount silently never sees another
+/// machine's changes, which is worse than an `Unsupported` error.
+fn refuse_network_mount(mountinfo: &[u8], path: &Path) -> PlatformResult<()> {
+    if roots::is_network_mount(mountinfo, path) {
+        return Err(PlatformError::Unsupported {
+            operation: "watch.network_filesystem".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// A bounded positional read, following symlinks.
@@ -502,6 +512,26 @@ mod tests {
             }
             other => panic!("expected Unsupported, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_network_mount_is_refused_with_its_own_operation() {
+        // The mount table is synthetic: a live network mount is not required,
+        // so this test cannot pass vacuously on a host without one.
+        let mountinfo = b"\
+40 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+41 40 0:2 / /mnt/share rw - nfs4 10.0.0.7:/export rw\n";
+
+        match refuse_network_mount(mountinfo, Path::new("/mnt/share")) {
+            Err(PlatformError::Unsupported { operation }) => {
+                assert_eq!(operation, "watch.network_filesystem");
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        assert!(
+            refuse_network_mount(mountinfo, Path::new("/home/user")).is_ok(),
+            "a local directory must not be refused"
+        );
     }
 
     #[test]

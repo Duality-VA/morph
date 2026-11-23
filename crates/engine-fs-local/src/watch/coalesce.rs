@@ -66,6 +66,9 @@ pub(crate) struct Flush {
     pub(crate) changes: Vec<NetChange>,
     /// Set once any `WatchedGone` has been pushed, and never cleared.
     pub(crate) gone: Option<GoneReason>,
+    /// Names whose operations were carried into the next window instead of
+    /// being folded into this flush.
+    pub(crate) carried: BTreeSet<OsString>,
 }
 
 impl Flush {
@@ -211,6 +214,7 @@ impl Coalescer {
             return Flush {
                 changes: vec![NetChange::Rescan],
                 gone,
+                carried: BTreeSet::new(),
             };
         }
 
@@ -238,7 +242,11 @@ impl Coalescer {
             self.last = Some(now);
         }
 
-        Flush { changes, gone }
+        Flush {
+            changes,
+            gone,
+            carried,
+        }
     }
 
     /// Opens the window at `now` when nothing is pending, and moves its
@@ -343,6 +351,11 @@ impl Coalescer {
             pairs.push((from.clone(), name.clone()));
             consumed.insert(from);
             consumed.insert(name);
+            // A key pairs once: a second `MovedTo` with the same key would
+            // otherwise produce a second rename from the same source, which
+            // Property 3 forbids. Real platforms never reuse a key; `inject`
+            // can.
+            sources.remove(key);
         }
         pairs.sort();
 
@@ -536,6 +549,16 @@ mod tests {
         assert_eq!(
             one_window(vec![moved_from("a", 7), moved_to("b", 7)]).changes,
             [renamed("a", "b")]
+        );
+    }
+
+    #[test]
+    fn one_key_pairs_with_one_source_only() {
+        // `inject` can hand out a duplicate key. The second destination must
+        // not become a second rename from the same source (Property 3).
+        assert_eq!(
+            one_window(vec![moved_from("a", 7), moved_to("b", 7), moved_to("c", 7)]).changes,
+            [renamed("a", "b"), upsert("c", UpsertLabel::Created)]
         );
     }
 
@@ -1003,7 +1026,7 @@ mod tests {
             any::<u32>(),
             prop_vec((0u8..7, any::<u16>(), any::<u16>()), 0..=64),
             prop_vec(1usize..=16, 1..=8),
-            prop_vec(0u64..=4000, 1..=8),
+            prop_vec(0u64..=40_000, 1..=8),
             10u64..=2000,
             any::<u64>(),
         )
@@ -1017,8 +1040,21 @@ mod tests {
     struct Recorded {
         at_ms: u64,
         changes: Vec<NetChange>,
-        /// Raw-event index range folded into this flush, after carries.
-        events: std::ops::Range<usize>,
+        /// Raw-event indices folded into this flush, including operations that
+        /// were carried into it from an earlier flush.
+        events: Vec<usize>,
+    }
+
+    /// The name a raw event is about, when it has one.
+    fn raw_name(event: &RawWatchEvent) -> Option<&OsString> {
+        match event {
+            RawWatchEvent::Created { name }
+            | RawWatchEvent::Modified { name }
+            | RawWatchEvent::Removed { name }
+            | RawWatchEvent::MovedFrom { name, .. }
+            | RawWatchEvent::MovedTo { name, .. } => Some(name),
+            RawWatchEvent::Overflow | RawWatchEvent::WatchedGone { .. } => None,
+        }
     }
 
     /// Replays a scenario and records every flush with synthetic time.
@@ -1033,24 +1069,36 @@ mod tests {
         let mut records = Vec::new();
         let mut at_ms = 0u64;
         let mut index = 0usize;
-        let mut window_start = 0usize;
+        // Raw indices per name that no flush has folded yet. A carried name
+        // keeps its indices until the flush that finally folds them, so a
+        // carried event is attributed to the flush that delivered it.
+        let mut unfolded: BTreeMap<OsString, Vec<usize>> = BTreeMap::new();
         let mut batch_cursor = 0usize;
 
         fn record(
             coalescer: &mut Coalescer,
             records: &mut Vec<Recorded>,
-            window_start: &mut usize,
-            end: usize,
+            unfolded: &mut BTreeMap<OsString, Vec<usize>>,
             at_ms: u64,
             base: Instant,
         ) {
             let flush = coalescer.flush(base + Duration::from_millis(at_ms));
+            let mut events = Vec::new();
+            let mut keep = BTreeMap::new();
+            for (name, indices) in std::mem::take(unfolded) {
+                if flush.carried.contains(&name) {
+                    keep.insert(name, indices);
+                } else {
+                    events.extend(indices);
+                }
+            }
+            *unfolded = keep;
+            events.sort_unstable();
             records.push(Recorded {
                 at_ms,
                 changes: flush.changes,
-                events: *window_start..end,
+                events,
             });
-            *window_start = end;
         }
 
         while index < scenario.raw.len() {
@@ -1069,8 +1117,7 @@ mod tests {
                 record(
                     &mut coalescer,
                     &mut records,
-                    &mut window_start,
-                    index,
+                    &mut unfolded,
                     deadline_ms,
                     base,
                 );
@@ -1078,6 +1125,14 @@ mod tests {
 
             at_ms = next;
             let end = (index + size).min(scenario.raw.len());
+            for (offset, (_, event)) in scenario.raw[index..end].iter().enumerate() {
+                if let Some(name) = raw_name(event) {
+                    unfolded
+                        .entry(name.clone())
+                        .or_default()
+                        .push(index + offset);
+                }
+            }
             let events: Vec<RawWatchEvent> = scenario.raw[index..end]
                 .iter()
                 .map(|(_, event)| event.clone())
@@ -1086,14 +1141,7 @@ mod tests {
             index = end;
 
             if coalescer.is_due(base + Duration::from_millis(at_ms)) {
-                record(
-                    &mut coalescer,
-                    &mut records,
-                    &mut window_start,
-                    end,
-                    at_ms,
-                    base,
-                );
+                record(&mut coalescer, &mut records, &mut unfolded, at_ms, base);
             }
         }
 
@@ -1103,14 +1151,7 @@ mod tests {
             guard += 1;
             assert!(guard < 8, "the coalescer never drained");
             let at_ms = deadline.saturating_duration_since(base).as_millis() as u64;
-            record(
-                &mut coalescer,
-                &mut records,
-                &mut window_start,
-                scenario.raw.len(),
-                at_ms,
-                base,
-            );
+            record(&mut coalescer, &mut records, &mut unfolded, at_ms, base);
         }
 
         records
@@ -1162,14 +1203,11 @@ mod tests {
         names
     }
 
-    /// The last raw event for `name` within `range`.
-    fn last_op(
-        scenario: &Scenario,
-        range: std::ops::Range<usize>,
-        name: &OsString,
-    ) -> Option<RawWatchEvent> {
+    /// The last raw event for `name` among `indices`.
+    fn last_op(scenario: &Scenario, indices: &[usize], name: &OsString) -> Option<RawWatchEvent> {
         let mut found = None;
-        for (_, event) in &scenario.raw[range] {
+        for &index in indices {
+            let (_, event) = &scenario.raw[index];
             let event_name = match event {
                 RawWatchEvent::Created { name }
                 | RawWatchEvent::Modified { name }
@@ -1196,10 +1234,11 @@ mod tests {
         )
     }
 
-    /// The names touched by the raw events in `range`.
-    fn touched(scenario: &Scenario, range: std::ops::Range<usize>) -> Vec<(usize, OsString)> {
+    /// The names touched by the raw events at `indices`.
+    fn touched(scenario: &Scenario, indices: &[usize]) -> Vec<(usize, OsString)> {
         let mut seen = Vec::new();
-        for (_, event) in &scenario.raw[range] {
+        for &index in indices {
+            let (_, event) = &scenario.raw[index];
             let name = match event {
                 RawWatchEvent::Created { name }
                 | RawWatchEvent::Modified { name }
@@ -1236,8 +1275,6 @@ mod tests {
         #[test]
         fn net_changes_reproduce_the_raw_state(
             scenario in scenario_strategy(),
-            // A generated final flush, so the last window always ends.
-            drain_gap in 0u64..=4000,
         ) {
             let mut records = replay(&scenario);
             if records.is_empty() && scenario.raw.is_empty() {
@@ -1245,9 +1282,6 @@ mod tests {
                 return Ok(());
             }
             let before = apply_net(scenario.initial, &records);
-            // `drain_gap` only forces the comparison to happen after at least
-            // one full flush, which `replay` already guarantees.
-            let _ = drain_gap;
             prop_assert_eq!(before, apply_naive(&scenario));
             prop_assert_eq!(before, scenario.after.last().copied().unwrap_or(scenario.initial));
             records.clear();
@@ -1265,12 +1299,12 @@ mod tests {
                 }
                 let reported = upserted(&record.changes);
                 let mut seen: Vec<OsString> = Vec::new();
-                for (_, name) in touched(&scenario, record.events.clone()) {
+                for (_, name) in touched(&scenario, &record.events) {
                     if seen.contains(&name) {
                         continue;
                     }
                     seen.push(name.clone());
-                    let present = last_op(&scenario, record.events.clone(), &name)
+                    let present = last_op(&scenario, &record.events, &name)
                         .as_ref()
                         .is_some_and(event_implies_present);
                     if present {
@@ -1327,13 +1361,13 @@ mod tests {
                         continue;
                     };
                     prop_assert_ne!(from, to);
-                    let from_last = last_op(&scenario, record.events.clone(), from);
+                    let from_last = last_op(&scenario, &record.events, from);
                     prop_assert!(
                         matches!(from_last, Some(RawWatchEvent::MovedFrom { .. })),
                         "the last operation on {} is not a `MovedFrom`: {from_last:?}",
                         from.to_string_lossy()
                     );
-                    let to_last = last_op(&scenario, record.events.clone(), to);
+                    let to_last = last_op(&scenario, &record.events, to);
                     prop_assert!(
                         to_last.as_ref().is_some_and(event_implies_present),
                         "the last operation on {} does not imply it exists: {to_last:?}",
@@ -1407,7 +1441,10 @@ mod tests {
         #[test]
         fn interleaving_other_names_does_not_change_a_pair(
             other_events in prop_vec((0u8..5, any::<u16>()), 0..=12),
-            split in 0usize..=12,
+            // Two independent positions: the halves must be split apart, with
+            // other names between them, not inserted side by side.
+            split_from in 0usize..=12,
+            split_to in 0usize..=12,
         ) {
             let start = base();
             let pair = [moved_from("a", 99), moved_to("b", 99)];
@@ -1426,15 +1463,31 @@ mod tests {
                 });
             }
 
-            let mut combined = others.clone();
-            let insert_at = split.min(combined.len());
-            combined.splice(insert_at..insert_at, pair.iter().cloned());
+            let len = others.len();
+            let from_at = split_from.min(len);
+            let to_at = split_to.min(len);
+            let (from_at, to_at) = (from_at.min(to_at), from_at.max(to_at));
+            let mut combined: Vec<RawWatchEvent> = Vec::with_capacity(len + 2);
+            for (index, event) in others.iter().enumerate() {
+                if index == from_at {
+                    combined.push(pair[0].clone());
+                }
+                if index == to_at {
+                    combined.push(pair[1].clone());
+                }
+                combined.push(event.clone());
+            }
+            if from_at == len {
+                combined.push(pair[0].clone());
+            }
+            if to_at == len {
+                combined.push(pair[1].clone());
+            }
+
             let mut coalescer = Coalescer::new(timing());
             coalescer.push(start, combined);
             let combined_flush = coalescer.flush(start).changes;
 
-            let mut together = pair.to_vec();
-            together.extend(others.clone());
             let mut pair_coalescer = Coalescer::new(timing());
             pair_coalescer.push(start, pair.to_vec());
             let pair_changes = pair_coalescer.flush(start).changes;

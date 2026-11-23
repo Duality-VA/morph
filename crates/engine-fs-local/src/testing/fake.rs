@@ -813,7 +813,9 @@ impl PlatformFs for FakePlatform {
                 let child = tree.nodes.get(&key.join(name))?;
                 Some(PlatformEntry {
                     name: name.clone(),
-                    meta: tree.with_metadata.then(|| child.meta(Some(name.as_os_str()))),
+                    meta: tree
+                        .with_metadata
+                        .then(|| child.meta(Some(name.as_os_str()))),
                 })
             })
             .collect();

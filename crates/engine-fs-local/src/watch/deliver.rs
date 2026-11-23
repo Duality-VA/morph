@@ -58,6 +58,9 @@ pub(crate) fn materialize<P: PlatformFs + ?Sized>(
                             Err(err) => {
                                 events.clear();
                                 events.push(Err(err));
+                                // The rest of the flush was dropped; a rescan heals the
+                                // consumer's map instead of leaving it stale.
+                                events.push(Ok(rescan(dir)));
                                 return events;
                             }
                         }
@@ -70,6 +73,9 @@ pub(crate) fn materialize<P: PlatformFs + ?Sized>(
                     Err(EntryError::Invalid(err)) => {
                         events.clear();
                         events.push(Err(err));
+                        // The rest of the flush was dropped; a rescan heals the
+                        // consumer's map instead of leaving it stale.
+                        events.push(Ok(rescan(dir)));
                         return events;
                     }
                 }
@@ -79,6 +85,9 @@ pub(crate) fn materialize<P: PlatformFs + ?Sized>(
                 Err(err) => {
                     events.clear();
                     events.push(Err(err));
+                    // The rest of the flush was dropped; a rescan heals the
+                    // consumer's map instead of leaving it stale.
+                    events.push(Ok(rescan(dir)));
                     return events;
                 }
             },
@@ -93,6 +102,9 @@ pub(crate) fn materialize<P: PlatformFs + ?Sized>(
                         Err(err) => {
                             events.clear();
                             events.push(Err(err));
+                            // The rest of the flush was dropped; a rescan heals the
+                            // consumer's map instead of leaving it stale.
+                            events.push(Ok(rescan(dir)));
                             return events;
                         }
                     },
@@ -103,6 +115,9 @@ pub(crate) fn materialize<P: PlatformFs + ?Sized>(
                             Err(err) => {
                                 events.clear();
                                 events.push(Err(err));
+                                // The rest of the flush was dropped; a rescan heals the
+                                // consumer's map instead of leaving it stale.
+                                events.push(Ok(rescan(dir)));
                                 return events;
                             }
                         }
@@ -115,6 +130,9 @@ pub(crate) fn materialize<P: PlatformFs + ?Sized>(
                     Err(EntryError::Invalid(err)) => {
                         events.clear();
                         events.push(Err(err));
+                        // The rest of the flush was dropped; a rescan heals the
+                        // consumer's map instead of leaving it stale.
+                        events.push(Ok(rescan(dir)));
                         return events;
                     }
                 }
@@ -181,4 +199,211 @@ pub(crate) fn try_send_rescan(
 /// Maps a platform error found while running a watch.
 pub(crate) fn engine_error(err: PlatformError, dir: &VfsPath) -> EngineError {
     to_engine(err, "watch", dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use engine_core::EntryKind;
+
+    use super::*;
+    use crate::spi::{DirCursor, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot};
+    use crate::testing::FakePlatform;
+
+    /// `lstat` results in order, one per call; everything else is unused by
+    /// delivery and panics if reached.
+    struct Scripted {
+        results: Mutex<VecDeque<PlatformResult<PlatformMeta>>>,
+        calls: AtomicUsize,
+    }
+
+    impl Scripted {
+        fn new(results: Vec<PlatformResult<PlatformMeta>>) -> Self {
+            Self {
+                results: Mutex::new(results.into()),
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl PlatformFs for Scripted {
+        fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
+            unreachable!("roots is not part of delivery")
+        }
+
+        fn open_dir(&self, _path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
+            unreachable!("open_dir is not part of delivery")
+        }
+
+        fn lstat(&self, _path: &Path) -> PlatformResult<PlatformMeta> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.results
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or(Err(PlatformError::NotFound))
+        }
+
+        fn read_at(&self, _path: &Path, _offset: u64, _max: u64) -> PlatformResult<PlatformRead> {
+            unreachable!("read_at is not part of delivery")
+        }
+
+        fn canonicalize(&self, _path: &Path) -> PlatformResult<PathBuf> {
+            unreachable!("canonicalize is not part of delivery")
+        }
+    }
+
+    fn meta() -> PlatformMeta {
+        PlatformMeta {
+            kind: EntryKind::File,
+            size: Some(1),
+            modified: None,
+            created: None,
+            accessed: None,
+            readonly: false,
+            hidden: false,
+            link_target: None,
+            on_disk_name: None,
+        }
+    }
+
+    fn provider() -> ProviderId {
+        ProviderId::new("local")
+    }
+
+    fn watched() -> (VfsPath, PathBuf) {
+        let native = FakePlatform::path("watched");
+        let path = VfsPath::new(provider(), &native).expect("fixture path");
+        (path, native)
+    }
+
+    fn name(text: &str) -> std::ffi::OsString {
+        text.into()
+    }
+
+    fn run(platform: &Scripted, changes: Vec<NetChange>) -> Vec<Result<ChangeEvent>> {
+        let (dir, canonical) = watched();
+        materialize(platform, &provider(), &dir, &canonical, changes)
+    }
+
+    #[test]
+    fn an_upsert_that_vanished_becomes_one_removed() {
+        let platform = Scripted::new(vec![Err(PlatformError::NotFound)]);
+        let events = run(
+            &platform,
+            vec![NetChange::Upsert {
+                name: name("gone.txt"),
+                label: UpsertLabel::Created,
+            }],
+        );
+        let (dir, canonical) = watched();
+        assert_eq!(platform.calls(), 1);
+        assert_eq!(events.len(), 1, "{events:?}");
+        let Ok(ChangeEvent::Removed { id, path }) = &events[0] else {
+            panic!("expected Removed, got {:?}", events[0]);
+        };
+        assert_eq!(path, &dir.join("gone.txt").expect("join"));
+        assert_eq!(
+            id,
+            &entry_id(&provider(), &canonical, &name("gone.txt")).expect("id")
+        );
+    }
+
+    #[test]
+    fn a_rename_whose_destination_vanished_removes_the_source() {
+        let platform = Scripted::new(vec![Err(PlatformError::NotFound)]);
+        let events = run(
+            &platform,
+            vec![NetChange::Rename {
+                from: name("source.txt"),
+                to: name("target.txt"),
+            }],
+        );
+        let (dir, canonical) = watched();
+        assert_eq!(platform.calls(), 1, "only the destination is read");
+        assert_eq!(events.len(), 1, "{events:?}");
+        let Ok(ChangeEvent::Removed { id, path }) = &events[0] else {
+            panic!("expected Removed of the source, got {:?}", events[0]);
+        };
+        assert_eq!(path, &dir.join("source.txt").expect("join"));
+        assert_eq!(
+            id,
+            &entry_id(&provider(), &canonical, &name("source.txt")).expect("id")
+        );
+    }
+
+    #[test]
+    fn a_delete_makes_no_platform_call() {
+        let platform = Scripted::new(Vec::new());
+        let events = run(
+            &platform,
+            vec![NetChange::Delete {
+                name: name("gone.txt"),
+            }],
+        );
+        assert_eq!(platform.calls(), 0);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(matches!(events[0], Ok(ChangeEvent::Removed { .. })));
+    }
+
+    #[test]
+    fn a_delivered_entry_matches_the_lists_rule() {
+        let platform = Scripted::new(vec![Ok(meta())]);
+        let events = run(
+            &platform,
+            vec![NetChange::Upsert {
+                name: name("kept.txt"),
+                label: UpsertLabel::Modified,
+            }],
+        );
+        let (dir, canonical) = watched();
+        assert_eq!(platform.calls(), 1);
+        let Ok(ChangeEvent::Modified { entry }) = &events[0] else {
+            panic!("expected Modified, got {:?}", events[0]);
+        };
+        assert_eq!(entry.path, dir.join("kept.txt").expect("join"));
+        assert_eq!(
+            entry.id,
+            entry_id(&provider(), &canonical, &name("kept.txt")).expect("id")
+        );
+        assert_eq!(entry.display_name, "kept.txt");
+    }
+
+    #[test]
+    fn an_unidentifiable_name_keeps_the_error_and_adds_a_rescan() {
+        // A platform that returns a relative canonical directory breaks the
+        // identity contract; the consumer's map must still be healed.
+        let platform = Scripted::new(vec![Ok(meta())]);
+        let (dir, _) = watched();
+        let events = materialize(
+            &platform,
+            &provider(),
+            &dir,
+            Path::new("relative"),
+            vec![NetChange::Upsert {
+                name: name("kept.txt"),
+                label: UpsertLabel::Created,
+            }],
+        );
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(events[0], Err(EngineError::Internal { .. })));
+        assert_eq!(events[1], Ok(ChangeEvent::RescanRequired { path: dir }));
+    }
+
+    #[test]
+    fn a_rescan_change_is_one_rescan_event() {
+        let platform = Scripted::new(Vec::new());
+        let events = run(&platform, vec![NetChange::Rescan]);
+        let (dir, _) = watched();
+        assert_eq!(platform.calls(), 0);
+        assert_eq!(events, [Ok(ChangeEvent::RescanRequired { path: dir })]);
+    }
 }

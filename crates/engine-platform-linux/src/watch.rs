@@ -109,7 +109,11 @@ pub(crate) fn add_watch_error(raw: i32) -> PlatformError {
 pub(crate) struct LinuxWatch {
     /// The inotify instance. Closing it removes the watch.
     inotify: OwnedFd,
-    /// The eventfd `wake()` writes to, shared with every cloned waker.
+    /// The eventfd `wake()` writes to. The watch owns the descriptor; the
+    /// wakers hold a `Weak` to it, so it closes with the watch rather than with
+    /// the last `WatchWaker` clone (Requirement 2.22).
+    wake_fd: Arc<OwnedFd>,
+    /// The waker handed to the stream; holds only a `Weak` of `wake_fd`.
     waker: Arc<EventFdWaker>,
     /// Read buffer for the kernel's records.
     buffer: Box<[std::mem::MaybeUninit<u8>]>,
@@ -135,9 +139,13 @@ impl LinuxWatch {
 
         let mut buffer = vec![std::mem::MaybeUninit::<u8>::uninit(); READ_BUFFER];
         buffer.truncate(READ_BUFFER);
+        let wake_fd = Arc::new(wake_fd);
         Ok(Self {
             inotify,
-            waker: Arc::new(EventFdWaker { fd: wake_fd }),
+            waker: Arc::new(EventFdWaker {
+                fd: Arc::downgrade(&wake_fd),
+            }),
+            wake_fd,
             buffer: buffer.into_boxed_slice(),
             backlog: VecDeque::new(),
             gone: false,
@@ -153,9 +161,15 @@ impl LinuxWatch {
         {
             let mut reader = inotify::Reader::new(&self.inotify, &mut self.buffer);
             loop {
+                // Requirement 2.19: `WatchedGone` is the last event of the
+                // batch. `IN_MOVE_SELF` keeps the watch active, so named
+                // records for the moved directory can follow in this read.
+                if self.gone || saw_gone {
+                    break;
+                }
                 match reader.next() {
                     Ok(event) => {
-                        if let Some(raw) = translate(&event, self.gone || saw_gone) {
+                        if let Some(raw) = translate(&event, false) {
                             if matches!(raw, RawWatchEvent::WatchedGone { .. }) {
                                 saw_gone = true;
                             }
@@ -184,7 +198,7 @@ impl LinuxWatch {
     fn reset_wake(&self) {
         let mut counter = [0u8; 8];
         // `EAGAIN` and `EINTR` are harmless: the next wake starts a new count.
-        let _ = read(&self.waker.fd, &mut counter);
+        let _ = read(&self.wake_fd, &mut counter);
     }
 }
 
@@ -266,17 +280,16 @@ impl PlatformWatch for LinuxWatch {
             let timespec = match deadline {
                 None => None,
                 Some(deadline) => {
+                    // A zero remaining time still polls once, so records that
+                    // are already pending are read now (Requirement 2.11).
                     let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Ok(Vec::new());
-                    }
                     Some(timespec(left.min(MAX_POLL_WAIT)))
                 }
             };
 
             let mut fds = [
                 PollFd::new(&self.inotify, PollFlags::IN),
-                PollFd::new(&self.waker.fd, PollFlags::IN),
+                PollFd::new(self.wake_fd.as_ref(), PollFlags::IN),
             ];
             match poll(&mut fds, timespec.as_ref()) {
                 Ok(0) => return Ok(Vec::new()),
@@ -316,17 +329,23 @@ impl PlatformWatch for LinuxWatch {
 }
 
 /// The eventfd behind [`LinuxWatch`]'s waker.
+///
+/// Holds a `Weak` so a `WatchWaker` clone kept by a consumer cannot keep the
+/// descriptor open after the watch is gone.
 pub(crate) struct EventFdWaker {
-    fd: OwnedFd,
+    fd: std::sync::Weak<OwnedFd>,
 }
 
 impl WatchWaker for EventFdWaker {
     /// Adds one to the eventfd counter, ignoring every error.
     ///
     /// `EAGAIN` means the counter is about to wrap, which wakes the poll
-    /// anyway; a closed descriptor after the watch was dropped is harmless.
+    /// anyway; a watch that has already been dropped is a no-op.
     fn wake(&self) {
-        let _ = write(&self.fd, &1u64.to_ne_bytes());
+        let Some(fd) = self.fd.upgrade() else {
+            return;
+        };
+        let _ = write(&fd, &1u64.to_ne_bytes());
     }
 }
 

@@ -39,6 +39,7 @@ fn dir_meta() -> PlatformMeta {
         readonly: false,
         hidden: false,
         link_target: None,
+        on_disk_name: None,
     }
 }
 
@@ -406,7 +407,10 @@ async fn a_panicking_watch_thread_reports_internal_and_keeps_the_provider_usable
     {
         Err(EngineError::Internal { message }) => {
             assert!(message.contains("panicked"), "{message}");
-            assert!(message.contains("a"), "{message}");
+            assert!(
+                message.contains(&vpath("a").display().to_string()),
+                "the message must name the watched directory: {message}"
+            );
         }
         other => panic!("expected Internal, got {other:?}"),
     }

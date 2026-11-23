@@ -105,6 +105,27 @@ fn rust_files(root: &Path, dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// The lines of the `header` table, up to the next table header.
+///
+/// Slicing matters: a `deny` under the wrong table, or in a comment, must not
+/// satisfy the check.
+fn table_body(manifest: &str, header: &str) -> String {
+    let mut body = String::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            inside = trimmed == header;
+            continue;
+        }
+        if inside {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    body
+}
+
 /// `text` with every ASCII whitespace character removed, so a lint spelled
 /// across lines is still found.
 fn without_whitespace(text: &str) -> String {
@@ -182,21 +203,24 @@ fn approved_files_are_the_only_ones() {
 #[test]
 fn the_root_manifest_denies_unsafe_code_in_the_workspace_lints() {
     let manifest = read_text(&repo_root().join("Cargo.toml"));
+    let rust = table_body(&manifest, "[workspace.lints.rust]");
     assert!(
-        manifest.contains("[workspace.lints.rust]"),
+        !rust.trim().is_empty(),
         "the root Cargo.toml has no [workspace.lints.rust] table"
     );
     assert!(
-        manifest.contains("[workspace.lints.clippy]"),
+        without_whitespace(&rust).contains(concat!("unsafe_code", "=\"deny\"")),
+        "the [workspace.lints.rust] table does not deny unsafe_code"
+    );
+
+    let clippy = table_body(&manifest, "[workspace.lints.clippy]");
+    assert!(
+        !clippy.trim().is_empty(),
         "the root Cargo.toml has no [workspace.lints.clippy] table"
     );
     assert!(
-        without_whitespace(&manifest).contains(concat!("unsafe_code", "=\"deny\"")),
-        "the root [workspace.lints.rust] table does not deny unsafe_code"
-    );
-    assert!(
-        without_whitespace(&manifest).contains(concat!("undocumented_unsafe_blocks", "=\"deny\"")),
-        "the root [workspace.lints.clippy] table does not deny undocumented_unsafe_blocks"
+        without_whitespace(&clippy).contains(concat!("undocumented_unsafe_blocks", "=\"deny\"")),
+        "the [workspace.lints.clippy] table does not deny undocumented_unsafe_blocks"
     );
 }
 

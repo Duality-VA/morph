@@ -177,9 +177,10 @@ fn deleting_the_parent_ends_the_stream() {
             .watch(&watched_path, WatchOptions::default())
             .await
             .expect("watch must open");
-        // `TempDir` owns the parent; keep it from cleaning up a second time.
-        let parent_copy = parent.clone();
-        std::mem::forget(root);
+        // `TempDir` owns the parent; keep the path so its `Drop` does not try
+        // to clean up a directory this test deletes itself.
+        let parent_copy = root.keep();
+        assert_eq!(parent_copy, parent);
         fs::remove_dir_all(&parent_copy).expect("deleting the parent must not be blocked");
         expect_gone(&mut handle, &watched_path, "the parent was deleted").await;
     });

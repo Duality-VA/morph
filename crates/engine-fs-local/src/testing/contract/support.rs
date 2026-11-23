@@ -357,6 +357,20 @@ pub(super) async fn collect_for_window(handle: &mut WatchHandle) -> Vec<ChangeEv
     }
 }
 
+/// Collects events until no event arrives for `quiet`, or the stream ends.
+///
+/// Used after a `wait_for` match, so the case can apply every event of the
+/// window instead of only those up to the first match.
+pub(super) async fn collect_quiet(handle: &mut WatchHandle, quiet: Duration) -> Vec<ChangeEvent> {
+    let mut received = Vec::new();
+    loop {
+        match tokio::time::timeout(quiet, handle.next()).await {
+            Ok(Some(Ok(event))) => received.push(event),
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => return received,
+        }
+    }
+}
+
 /// Polls `condition` until it holds or [`WATCH_TIMEOUT`] passes.
 pub(super) async fn wait_for_counter(
     mut condition: impl FnMut() -> bool,
