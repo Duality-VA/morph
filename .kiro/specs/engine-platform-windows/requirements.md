@@ -179,7 +179,8 @@ wrong entry cannot freeze a worker thread.
 2. IF `read_at` targets a directory, THEN THE Windows_Platform SHALL return
    `PlatformError::IsDirectory`.
 3. IF `read_at` targets a missing path or a broken link, THEN THE Windows_Platform
-   SHALL return `PlatformError::NotFound`.
+   SHALL return `PlatformError::NotFound`, unless the OS refuses traversal of the
+   link, in which case it SHALL return `PlatformError::PermissionDenied`.
 4. WHEN `read_at` has opened the file, THE Windows_Platform SHALL report
    `file_size` from the open handle.
 5. WHEN `max_bytes` is 0 or `offset` is at or past the end of the file, THE
@@ -212,13 +213,13 @@ offered as starting points, so that I can reach my files in one click.
    and optical drives as `RootKind::Removable`, and mapped network drives as
    `RootKind::Network`, in drive-letter order after the Home root.
 5. THE Windows_Platform SHALL skip `DRIVE_NO_ROOT_DIR` and `DRIVE_UNKNOWN`.
-6. WHEN a volume label is available for a fixed drive, THE Windows_Platform SHALL
-   report it as the root's label.
+6. WHEN a volume label is available for a fixed or removable drive, THE
+   Windows_Platform SHALL report it as the root's label.
 7. IF a volume label query fails, THEN THE Windows_Platform SHALL still list the
    drive, with no label.
-8. THE Windows_Platform SHALL NOT query a label for a mapped network drive, a
-   removable drive, or an optical drive, so a disconnected share or empty media
-   cannot stall startup.
+8. THE Windows_Platform SHALL NOT query a label for a mapped network drive or an
+   optical drive, so a disconnected share or empty optical media cannot stall;
+   a removable drive is queried under the critical-error guard.
 9. THE Windows_Platform SHALL return only absolute root paths.
 10. WHEN `roots` is called on a normal desktop, THE Windows_Platform SHALL return
     in under one second.
@@ -291,9 +292,11 @@ real folders.
 4. WHEN the Provider lists or stats a symlink to a file, a symlink to a directory,
    a broken symlink, and a junction, THE Provider SHALL report all four as
    `EntryKind::Symlink` with `symlink_target` set and SHALL NOT return an error.
-5. WHEN the Provider lists into a junction, THE Provider SHALL return the target's
-   entries if the OS allows traversal and `PermissionDenied` if it does not, and
-   SHALL agree with a direct `std::fs::read_dir` probe on the same host.
+5. WHEN the Provider lists or reads through a junction, including a broken one,
+   THE Provider SHALL return the target's entries when listing a live target,
+   `NotFound` when traversal is allowed and the target is missing, and
+   `PermissionDenied` when the OS refuses traversal; the expectation SHALL agree
+   with a probe of a live junction on the same host.
 6. WHEN the Provider stats and reads files whose full path exceeds 300
    characters, THE Provider SHALL succeed with the expected size and bytes.
 7. WHEN the Provider stats a file through a lowercased path and a verbatim path,
@@ -400,7 +403,8 @@ that the next story starts from a decision rather than rediscovering them.
    in a dot or space and reserved device names can be stat'ed.
 3. THE project SHALL track `SetThreadErrorMode` around volume-label queries and
    lazy labels for removable media (closed by MOR-14: the query runs under
-   `SEM_FAILCRITICALERRORS`, and removable and optical drives are not queried).
+   `SEM_FAILCRITICALERRORS`; removable labels are queried under that guard, and
+   optical and network drives are not queried).
 4. THE project SHALL track the real-NTFS fixtures that `engine.md` §9.2 lists but
    this story does not cover (closed by MOR-14: broken junction, Unicode names
    with spaces, and read boundaries are integration tests through `LocalFs`).

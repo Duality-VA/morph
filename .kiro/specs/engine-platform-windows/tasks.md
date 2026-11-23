@@ -164,14 +164,19 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 
 ## Follow-ups
 
-- [x] 16. Run the Windows suite in CI (Requirement 13)
-  - Third `default` pipeline step on a self-hosted Windows runner with the
-    `windows` label; fmt, scoped clippy, and `cargo test --workspace --locked`
-  - First run on 2026-11-23, through the custom pipeline before promotion:
-    62 unit, 3 contract, 19 integration, all green
-  - The promoted `default` run is pending the workspace's build-minute reset;
-    the quota was exhausted on 2026-11-23. The suite itself is proven
-  - Paste the run link in the PR; the runner must stay online for PR gating
+- [ ] 16. Run the Windows suite in CI (Requirement 13)
+  - Custom self-hosted Windows run on 2026-11-23 at `4801a79`: 62 unit,
+    3 contract, 19 integration, all green. The run does not record the machine
+    or account, and it can traverse junctions, so it is not the strict
+    standard-user environment.
+  - Reference Windows VM at `882b38c`: 311 passed, 1 failed
+    (`a_broken_junction_is_reported_and_its_target_is_missing`). The test now
+    probes traversal before deleting the target.
+  - The promoted `default` run is blocked by the workspace's build-minute
+    quota until the monthly reset; no cloud minutes are available before then.
+  - A GitHub Actions `windows-latest` job is added for a visible check. It runs
+    as an administrator, so the reference VM remains the strict standard-user
+    check. This task stays open until that job (or a promoted run) is green.
 
 - [x] 17. Final-component spelling for links (Requirement 14.1)
   - Design note: [`link-on-disk-name.md`](link-on-disk-name.md); approved as
@@ -183,7 +188,9 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
   - Integration covers a trailing-dot junction name, and a case-sensitive
     directory holding `MyLink` and `mylink` as two distinct entries
   - Contract suite: 19/19, 0 skipped when run elevated (the three symlink
-    cases); 16/19 with three explained skips as a standard user
+    cases); 16/19 with three explained skips as a standard user. It checks
+    `stat` and `list` agree on `display_name`; case-variant spelling is
+    Windows-only by nature and lives in the Windows integration test.
 
 - [x] 18. Verbatim paths at the syscall boundary (Requirement 14.2)
   - `path::to_verbatim` rewrites absolute disk and UNC paths for every OS call
@@ -198,14 +205,16 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 - [x] 19. Drive enumeration hardening (Requirement 14.3)
   - `SetThreadErrorMode(SEM_FAILCRITICALERRORS)` wraps every label query and
     restores the previous mode on drop
-  - Labels are queried only for fixed drives; removable and optical media are
-    offered without one
+  - Labels are queried for fixed and removable drives; optical and network
+    drives are offered without one, and every query runs under the guard
   - A scripted `VolumeSource` covers removable, optical, network, unmounted, and
     failing-label paths without hardware
 
 - [x] 20. Real-NTFS fixtures the spec lists (Requirement 14.4)
   - Broken junction: still listed with its target; `stat` reports the link;
-    `read` and `list` return `NotFound`; the parent keeps listing
+    `read` and `list` return `NotFound` when traversal is allowed and the target
+    is gone, or `PermissionDenied` when the OS refuses traversal; the parent
+    keeps listing. The test probes a live junction before deleting the target.
   - Unicode names and spaces: listed, stat'ed and read, with the native name
     preserved
   - Read boundaries through `LocalFs`: middle, at the end, past the end, and

@@ -752,6 +752,12 @@ fn a_broken_junction_is_reported_and_its_target_is_missing() {
     fs::create_dir(&target).expect("create target");
     let link = dir.path().join("broken");
     assert!(make_junction(&link, &target), "create the junction");
+
+    // Creating a junction and being allowed to walk through it are different
+    // policies. Probe while the target still exists: `read_dir` on a broken
+    // junction cannot tell "traversal refused" apart from "target gone".
+    let traversal_allowed = fs::read_dir(&link).is_ok();
+
     fs::remove_dir(&target).expect("delete the target");
 
     // The parent still lists the link, and it still reports where it pointed.
@@ -776,21 +782,32 @@ fn a_broken_junction_is_reported_and_its_target_is_missing() {
     assert_eq!(stat.kind, EntryKind::Symlink);
     assert_eq!(stat.id, listed.id, "list and stat agree on a broken link");
 
-    // Following it is `NotFound`, never a panic: `read` checks the followed
-    // metadata and `list` canonicalises the link.
-    match runtime.block_on(fs.read(
+    // Following it is `NotFound` when traversal is allowed and the target is
+    // gone, or `PermissionDenied` when the OS refuses traversal. The probe
+    // above decides which policy this host enforces; never assume either.
+    let read = runtime.block_on(fs.read(
         &vfs_path(&link),
         ReadOptions {
             offset: 0,
             max_bytes: 8,
         },
-    )) {
-        Err(EngineError::NotFound { .. }) => {}
-        other => panic!("expected NotFound from read, got {other:?}"),
+    ));
+    match (traversal_allowed, read) {
+        (true, Err(EngineError::NotFound { .. })) => {}
+        (false, Err(EngineError::PermissionDenied { .. })) => {}
+        (_, other) => panic!(
+            "traversal_allowed={traversal_allowed}, expected NotFound or \
+             PermissionDenied from read, got {other:?}"
+        ),
     }
-    match runtime.block_on(fs.list(&vfs_path(&link), default_listing())) {
-        Err(EngineError::NotFound { .. }) => {}
-        other => panic!("expected NotFound from list, got {other:?}"),
+    let list = runtime.block_on(fs.list(&vfs_path(&link), default_listing()));
+    match (traversal_allowed, list) {
+        (true, Err(EngineError::NotFound { .. })) => {}
+        (false, Err(EngineError::PermissionDenied { .. })) => {}
+        (_, other) => panic!(
+            "traversal_allowed={traversal_allowed}, expected NotFound or \
+             PermissionDenied from list, got {other:?}"
+        ),
     }
 
     // The listing of the parent is unaffected.

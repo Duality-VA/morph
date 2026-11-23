@@ -1,24 +1,24 @@
 # Bitbucket Pipelines — engine slices E5 groundwork.
 #
-# Two jobs, because the two things that keep going wrong are the two things this
-# machine cannot check: Unix-only code paths, and the Windows target.
+# Two default jobs, because the two things that keep going wrong are the two
+# things this machine cannot check: Unix-only code paths, and the Windows target.
 #
 #  1. Linux: run the whole test suite (this is where `#[cfg(unix)]` tests
-#     execute), lint every crate that has real code, and document `engine-core`.
+#     execute), lint the workspace, and document `engine-core`.
 #  2. Windows target: type-check `engine-core`, `engine-platform-linux` and
 #     `engine-platform-windows` for x86_64-pc-windows-gnu, and lint the platform
 #     crate that only compiles there.
 #
 # Windows tests need a real Windows host, which Bitbucket Cloud does not offer.
-# The third step runs on a self-hosted Windows runner; a cross-compile must never
-# stand in for executing the suite (E-FS-013).
+# The custom `windows-tests` pipeline runs them on a self-hosted Windows runner;
+# a cross-compile must never stand in for executing the suite (E-FS-013). It is
+# custom rather than a default step so the default pipeline does not depend on
+# that runner being online, and so it can run while the workspace's cloud
+# build-minute quota is exhausted. GitHub Actions (`.github/workflows/ci.yml`)
+# is the automatic, visible cross-platform check.
 #
-# Clippy is scoped to the crates that have real code: `engine-core`,
-# `engine-fs-local` (slice E2), `engine-platform-linux` (E3) and
-# `engine-platform-windows` (E4). It is not workspace-wide on purpose: the
-# remaining scaffold crates declare dependencies they do not consume yet, so a
-# workspace-wide `-D warnings` fails on "unused dependency" before any real
-# lint. Widen it as each crate gains code.
+# Clippy is workspace-wide: every crate now has real code, and the story's
+# definition of done asks for `cargo clippy --workspace`.
 
 image: rust:1
 
@@ -37,9 +37,7 @@ pipelines:
           - cargo --version
           - cargo test --workspace
           - rustup component add clippy
-          - cargo clippy -p engine-core -p engine-fs-local
-            -p engine-platform-linux -p engine-platform-windows
-            --all-targets -- -D warnings
+          - cargo clippy --workspace --all-targets -- -D warnings
           - cargo doc -p engine-core --no-deps
 
     - step:
@@ -57,18 +55,19 @@ pipelines:
           - cargo clippy -p engine-platform-windows --all-targets
             --target x86_64-pc-windows-gnu -- -D warnings
 
-    # Runs on a self-hosted runner on a Windows machine. The runner's user
-    # environment must have `cargo`, `rustfmt`, and `clippy`; the host executes
-    # the tests directly, so no container image is used.
-    - step:
-        name: Test on Windows (self-hosted)
-        runs-on:
-          - self.hosted
-          - windows
-        script:
-          - cargo --version
-          - cargo fmt --all --check
-          - cargo clippy -p engine-core -p engine-fs-local
-            -p engine-platform-linux -p engine-platform-windows
-            --all-targets -- -D warnings
-          - cargo test --workspace --locked
+  # Manual job for the self-hosted Windows host. It runs only the tests, so it
+  # consumes no cloud build minutes and can be used while the default pipeline's
+  # quota is exhausted. The runner's user environment must have `cargo`,
+  # `rustfmt`, and `clippy`; the host executes the tests directly.
+  custom:
+    windows-tests:
+      - step:
+          name: Test on Windows (self-hosted)
+          runs-on:
+            - self.hosted
+            - windows
+          script:
+            - cargo --version
+            - cargo fmt --all --check
+            - cargo clippy --workspace --all-targets -- -D warnings
+            - cargo test --workspace --locked

@@ -114,10 +114,16 @@ change.
 
 ```text
 canonical_parent = canonicalize(parent)
-name  = meta.on_disk_name.clone().unwrap_or(typed)
+name  = meta.on_disk_name.clone()
+            .filter(is_plain_component)   // a name, never a path
+            .unwrap_or(typed)
 id    = entry_id(provider, canonical_parent, name)
 display_name = name
 ```
+
+A platform that returned a path-like value would otherwise be able to steer a
+link's identity to a different entry, so the engine accepts only one plain
+component and falls back to the caller's spelling otherwise.
 
 `list` is unchanged: enumeration already returns stored names. Files and
 directories are unchanged.

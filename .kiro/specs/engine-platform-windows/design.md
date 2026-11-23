@@ -84,8 +84,11 @@ number of `LocalFs` values and is trivially `Send + Sync`.
    24H2+ can create a junction and the OS may then refuse traversal with
    `ERROR_UNTRUSTED_MOUNT_POINT` (os error 448). The engine reports what the OS
    does: contents when traversal is allowed, `PermissionDenied` when it is not.
-   The integration test probes `std::fs::read_dir` on the link and asserts the
-   engine agrees, so the test is green on both policies and never skips silently.
+   A broken junction follows the same policy: `NotFound` when traversal is
+   allowed and the target is gone, `PermissionDenied` when it is refused. The
+   integration test probes a live junction before deleting the target, because
+   `read_dir` on a broken junction cannot distinguish "refused" from "target
+   gone", so the test is green on both policies and never skips silently.
 
 8. **Errors 32 and 33 are `Busy`.** `ERROR_SHARING_VIOLATION` and
    `ERROR_LOCK_VIOLATION` mean another process holds the file. Every path in the
@@ -102,9 +105,9 @@ number of `LocalFs` values and is trivially `Send + Sync`.
 10. **Roots never stall.** Home is first and only when `USERPROFILE` is absolute;
     `LocalFs::roots` fails the whole call for one relative root, so one odd
     variable must not empty the sidebar. Drives follow in letter order. Labels are
-    queried only for fixed drives. A mapped network drive may be disconnected,
-    and removable or optical media may be empty, so neither is queried at all and
-    both are offered without a label. Every label query also runs under
+    queried for fixed and removable drives; a USB stick keeps its label. Optical
+    and mapped network drives are not queried, because empty media and a
+    disconnected share can block. Every label query also runs under
     `SEM_FAILCRITICALERRORS`, so even a fixed volume that fails cannot raise a
     "There is no disk in the drive" dialog on a thread the user cannot see.
 
@@ -170,8 +173,10 @@ number of `LocalFs` values and is trivially `Send + Sync`.
 check_scope
 meta = blocking("stat", path, |p| p.lstat(native))
 if meta.kind == Symlink:
-    name      = meta.on_disk_name or typed_name        // stored spelling when known
-    canonical = p.canonicalize(parent) / name          // a link keeps its own name
+    name      = meta.on_disk_name
+                    .filter(one plain component)
+                    .unwrap_or(typed_name)          // stored spelling when known
+    canonical = p.canonicalize(parent) / name           // a link keeps its own name
 else:
     canonical = p.canonicalize(native)                 // on-disk spelling, case included
     name      = canonical.file_name() or typed_name

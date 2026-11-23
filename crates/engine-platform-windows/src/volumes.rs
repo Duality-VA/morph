@@ -30,7 +30,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FindClose, FindFirstFileW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
     WIN32_FIND_DATAW,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode,
+};
 // The drive-type constants live in WindowsProgramming while the enumeration
 // functions live in Storage::FileSystem; windows-sys splits them by header.
 use windows_sys::Win32::System::WindowsProgramming::{
@@ -157,10 +159,12 @@ impl NoCriticalErrors {
     /// Enters the mode, returning `None` when the OS refused and nothing was
     /// changed.
     fn enter() -> Option<Self> {
+        // SAFETY: `GetThreadErrorMode` takes no arguments and writes nothing.
+        let current = unsafe { GetThreadErrorMode() };
         let mut previous = 0u32;
         // SAFETY: `previous` is a valid out-parameter and the call writes only
         // through it.
-        let ok = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut previous) };
+        let ok = unsafe { SetThreadErrorMode(current | SEM_FAILCRITICALERRORS, &mut previous) };
         (ok != 0).then_some(Self { previous })
     }
 }
@@ -175,14 +179,18 @@ impl Drop for NoCriticalErrors {
     }
 }
 
-/// Whether a name contains a character the find API would read as a wildcard.
+/// The characters the find API reads as wildcards.
 ///
-/// NTFS can store `*` and `?` through the POSIX namespace, but Windows itself
-/// will not create a link with one. Such a name is left without a claim rather
-/// than risk matching a different entry.
+/// `*` and `?` are the documented ones; `<`, `>` and `"` are legacy DOS
+/// wildcards. NTFS can store all of them through the POSIX namespace, though
+/// Windows itself will not create a link with one. A name containing any of them
+/// gets no claim rather than risking a match against a different entry.
+const FIND_WILDCARDS: &[u8] = b"*?<>\"";
+
+/// Whether a name contains a character the find API would read as a wildcard.
 fn is_find_pattern(name: &OsStr) -> bool {
     name.encode_wide()
-        .any(|unit| unit == u16::from(b'*') || unit == u16::from(b'?'))
+        .any(|unit| FIND_WILDCARDS.iter().any(|c| unit == u16::from(*c)))
 }
 
 /// The final component as stored on disk, read without following the entry.
@@ -230,9 +238,8 @@ pub(crate) fn on_disk_name(path: &Path) -> Option<OsString> {
 
 /// Every mounted drive that is worth offering as a root, in drive-letter order.
 ///
-/// Skips drive letters with no root directory and unknown types. Only a fixed
-/// drive is asked for a label: isolated media can stall the query and, without
-/// the error-mode guard, raise a system dialog.
+/// Skips drive letters with no root directory and unknown types. Fixed and
+/// removable drives are asked for a label; optical and network drives are not.
 pub(crate) fn drive_roots() -> Vec<PlatformRoot> {
     drive_roots_from(&Win32Volumes)
 }
@@ -251,16 +258,21 @@ fn drive_roots_from(source: &impl VolumeSource) -> Vec<PlatformRoot> {
         }
         let letter = b'A' + u8::try_from(index).unwrap_or(0);
 
-        let Some(kind) = drive_kind(source.drive_type(letter)) else {
+        let drive_type = source.drive_type(letter);
+        let Some(kind) = drive_kind(drive_type) else {
             continue;
         };
 
-        let label = match kind {
-            // A fixed volume is always present, so its label cannot block. A
-            // removable or optical drive may be empty, and a network share may
-            // be disconnected; both are offered without a label.
-            RootKind::Drive => source.volume_label(letter),
-            _ => None,
+        // A fixed volume is always present. A USB stick is present even when it
+        // is empty, and the critical-error guard already prevents a dialog, so
+        // its label is safe to query. Optical media can be absent; a network
+        // share can be disconnected. Both are offered without a label.
+        let label = if kind == RootKind::Drive
+            || (kind == RootKind::Removable && drive_type != DRIVE_CDROM)
+        {
+            source.volume_label(letter)
+        } else {
+            None
         };
 
         roots.push(PlatformRoot {
@@ -351,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_are_queried_only_for_fixed_drives() {
+    fn labels_are_queried_for_fixed_and_removable_drives() {
         let fake = FakeVolumes::new(
             b"CDEZ",
             &[
@@ -378,9 +390,9 @@ mod tests {
         assert_eq!(find(b'C').label.as_deref(), Some("System"));
         assert_eq!(find(b'D').kind, RootKind::Removable);
         assert_eq!(
-            find(b'D').label,
-            None,
-            "removable media must not be queried: it can be empty"
+            find(b'D').label.as_deref(),
+            Some("USB"),
+            "removable media is queried under the critical-error guard"
         );
         assert_eq!(find(b'E').kind, RootKind::Removable);
         assert_eq!(
@@ -393,8 +405,8 @@ mod tests {
 
         assert_eq!(
             *fake.label_calls.borrow(),
-            vec![b'C'],
-            "only the fixed drive may be asked for a label"
+            vec![b'C', b'D'],
+            "fixed and removable drives are asked for a label; optical and network are not"
         );
     }
 
