@@ -164,19 +164,16 @@ task leaves the workspace compiling. No task edits `crates/engine-core/` or
 
 ## Follow-ups
 
-- [ ] 16. Run the Windows suite in CI (Requirement 13)
-  - Custom self-hosted Windows run on 2026-11-23 at `4801a79`: 62 unit,
-    3 contract, 19 integration, all green. The run does not record the machine
-    or account, and it can traverse junctions, so it is not the strict
-    standard-user environment.
-  - Reference Windows VM at `882b38c`: 311 passed, 1 failed
-    (`a_broken_junction_is_reported_and_its_target_is_missing`). The test now
-    probes traversal before deleting the target.
-  - The promoted `default` run is blocked by the workspace's build-minute
-    quota until the monthly reset; no cloud minutes are available before then.
-  - A GitHub Actions `windows-latest` job is added for a visible check. It runs
-    as an administrator, so the reference VM remains the strict standard-user
-    check. This task stays open until that job (or a promoted run) is green.
+- [x] 16. Run the Windows suite in CI (Requirement 13)
+  - GitHub Actions run [45128042323](https://github.com/Duality-VA/morph/actions/runs/45128042323)
+    on `dc3ca83`: Linux and Windows jobs green; Windows took 2m50s.
+  - GitHub's Windows runner is an administrator, so the reference Windows VM
+    remains the strict standard-user check. The VM's one failing broken-junction
+    test is fixed by probing traversal before deleting the target.
+  - The Bitbucket `windows-tests` custom pipeline runs the same suite on a
+    self-hosted Windows host and consumes no cloud build minutes. The Bitbucket
+    `default` pipeline stays quota-blocked until the monthly reset; GitHub is the
+    visible cross-platform check.
 
 - [x] 17. Final-component spelling for links (Requirement 14.1)
   - Design note: [`link-on-disk-name.md`](link-on-disk-name.md); approved as
