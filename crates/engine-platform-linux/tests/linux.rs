@@ -206,7 +206,7 @@ async fn listing_hides_dotfiles_by_default_and_shows_them_on_request() {
 async fn large_directory_pages_cover_every_name_once() {
     let (_dir, root) = temp_tree();
     let mut created = Vec::new();
-    for index in 0..5_000 {
+    for index in 0..10_000 {
         let name = format!("e{index:05}");
         fs::write(root.join(&name), b"").expect("test setup: write");
         created.push(name);
@@ -231,6 +231,11 @@ async fn large_directory_pages_cover_every_name_once() {
             .await
             .expect("listing must succeed");
         pages += 1;
+        assert!(
+            page.entries.len() <= 500,
+            "page {pages} held {} entries",
+            page.entries.len()
+        );
         seen.extend(page.entries.iter().map(|entry| {
             entry
                 .path
@@ -244,7 +249,7 @@ async fn large_directory_pages_cover_every_name_once() {
         }
     }
 
-    assert_eq!(pages, 10, "5,000 entries at 500 per page");
+    assert_eq!(pages, 20, "10,000 entries at 500 per page");
     seen.sort();
     let mut expected: Vec<std::ffi::OsString> =
         created.iter().map(std::ffi::OsString::from).collect();
@@ -520,6 +525,56 @@ async fn missing_path_is_not_found() {
         .await,
         Err(EngineError::NotFound { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_path_over_path_max_is_invalid_not_a_panic() {
+    // 500 components of ten bytes each, plus separators: comfortably over 4096.
+    let mut path = PathBuf::from("/");
+    for _ in 0..500 {
+        path.push("abcdefghij");
+    }
+    assert!(
+        path.as_os_str().len() > 4096,
+        "fixture path is only {} bytes",
+        path.as_os_str().len()
+    );
+    let fs = provider();
+    let path = vpath(&path);
+    let options = ListOptions {
+        include_hidden: false,
+        follow_symlinks: false,
+        cursor: None,
+        limit: None,
+    };
+
+    match fs.stat(&path).await {
+        Err(EngineError::InvalidPath { reason, .. }) => {
+            assert!(!reason.is_empty(), "InvalidPath must explain the failure");
+        }
+        other => panic!("expected InvalidPath from stat, got {other:?}"),
+    }
+    match fs.list(&path, options).await {
+        Err(EngineError::InvalidPath { reason, .. }) => {
+            assert!(!reason.is_empty(), "InvalidPath must explain the failure");
+        }
+        other => panic!("expected InvalidPath from list, got {other:?}"),
+    }
+    match fs
+        .read(
+            &path,
+            ReadOptions {
+                offset: 0,
+                max_bytes: 1,
+            },
+        )
+        .await
+    {
+        Err(EngineError::InvalidPath { reason, .. }) => {
+            assert!(!reason.is_empty(), "InvalidPath must explain the failure");
+        }
+        other => panic!("expected InvalidPath from read, got {other:?}"),
+    }
 }
 
 #[tokio::test]

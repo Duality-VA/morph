@@ -170,11 +170,11 @@ fn a_volume_root_is_never_reported_hidden() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn five_thousand_entries_page_to_exhaustion() {
+fn ten_thousand_entries_page_to_exhaustion() {
     let (fs, runtime) = provider();
     let dir = tempfile::tempdir().expect("temp dir");
     let mut expected = Vec::new();
-    for index in 0..5_000 {
+    for index in 0..10_000 {
         let name = format!("e{index:05}");
         fs::write(dir.path().join(&name), b"").expect("write");
         expected.push(name);
@@ -196,6 +196,11 @@ fn five_thousand_entries_page_to_exhaustion() {
             ))
             .expect("list page");
         pages += 1;
+        assert!(
+            page.entries.len() <= 500,
+            "page {pages} held {} entries",
+            page.entries.len()
+        );
         collected.extend(page.entries.iter().map(|entry| entry.display_name.clone()));
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -204,7 +209,7 @@ fn five_thousand_entries_page_to_exhaustion() {
     }
 
     collected.sort();
-    assert_eq!(pages, 10, "5000 entries at 500 per page");
+    assert_eq!(pages, 20, "10,000 entries at 500 per page");
     assert_eq!(collected, expected);
 }
 

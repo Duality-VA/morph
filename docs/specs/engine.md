@@ -471,6 +471,9 @@ call twice.
   (2 s by default) and ends the stream after `RescanRequired`.
 - Each watch uses its own inotify instance.
 - Report `created_at` only when the filesystem provides it.
+- Reject a path whose bytes reach `PATH_MAX` (4096) with `InvalidPath` before
+  the syscall, so `stat`, `list` and `read` agree; never truncate or resolve a
+  different path.
 
 ### 7.2 Windows
 

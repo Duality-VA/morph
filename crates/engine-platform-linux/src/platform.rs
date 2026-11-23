@@ -31,6 +31,25 @@ impl LinuxPlatform {
     }
 }
 
+/// Linux's limit on one path string, including the terminating NUL.
+const PATH_MAX: usize = 4096;
+
+/// Rejects a path that cannot fit in the kernel's `PATH_MAX` before a syscall.
+///
+/// `realpath` may return `ENOENT` for a long path whose first missing component
+/// is reached before the length check, so relying on the syscall alone gives
+/// `NotFound` for some calls and `InvalidPath` for others. The explicit check
+/// makes `stat`, `list` and `read` agree.
+fn reject_overlong(path: &Path) -> PlatformResult<()> {
+    let len = path.as_os_str().len();
+    if len >= PATH_MAX {
+        return Err(PlatformError::InvalidPath {
+            reason: format!("path is {len} bytes; Linux PATH_MAX is {PATH_MAX} bytes"),
+        });
+    }
+    Ok(())
+}
+
 impl PlatformFs for LinuxPlatform {
     /// The home directory, `/`, and the useful mounts from
     /// `/proc/self/mountinfo`, in that order.
@@ -49,6 +68,7 @@ impl PlatformFs for LinuxPlatform {
     }
 
     fn open_dir(&self, path: &Path) -> PlatformResult<Box<dyn DirCursor>> {
+        reject_overlong(path)?;
         // `read_dir` follows a final symlink to a directory, which the SPI
         // requires: opening a directory is navigation. A regular file gives
         // `ENOTDIR` and therefore `NotDirectory`.
@@ -57,6 +77,7 @@ impl PlatformFs for LinuxPlatform {
     }
 
     fn lstat(&self, path: &Path) -> PlatformResult<PlatformMeta> {
+        reject_overlong(path)?;
         // `symlink_metadata` reports the link itself, never its target, so a
         // final-component symlink stays a symlink.
         let md = fs::symlink_metadata(path).map_err(|err| PlatformError::from_io(&err))?;
@@ -64,10 +85,12 @@ impl PlatformFs for LinuxPlatform {
     }
 
     fn read_at(&self, path: &Path, offset: u64, max_bytes: u64) -> PlatformResult<PlatformRead> {
+        reject_overlong(path)?;
         read_bounds(path, offset, max_bytes)
     }
 
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
+        reject_overlong(path)?;
         // `realpath` always returns an absolute path; a missing path or a
         // dangling symlink gives `NotFound`.
         fs::canonicalize(path).map_err(|err| PlatformError::from_io(&err))
