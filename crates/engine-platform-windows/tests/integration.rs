@@ -173,13 +173,24 @@ fn a_volume_root_is_never_reported_hidden() {
 fn ten_thousand_entries_page_to_exhaustion() {
     let (fs, runtime) = provider();
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut expected = Vec::new();
-    for index in 0..10_000 {
-        let name = format!("e{index:05}");
-        fs::write(dir.path().join(&name), b"").expect("write");
-        expected.push(name);
-    }
-    expected.sort();
+    let expected: Vec<String> = {
+        let names: Vec<String> = (0..10_000).map(|index| format!("e{index:05}")).collect();
+        // Real-disk creation, eight chunks in parallel: 10,000 serial `create`
+        // syscalls dominate this test's wall time otherwise.
+        std::thread::scope(|scope| {
+            let dir = dir.path();
+            for chunk in names.chunks(1_250) {
+                scope.spawn(move || {
+                    for name in chunk {
+                        fs::write(dir.join(name), b"").expect("write");
+                    }
+                });
+            }
+        });
+        let mut names = names;
+        names.sort();
+        names
+    };
 
     let mut collected = Vec::new();
     let mut pages = 0;

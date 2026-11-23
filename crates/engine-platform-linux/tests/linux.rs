@@ -205,12 +205,19 @@ async fn listing_hides_dotfiles_by_default_and_shows_them_on_request() {
 #[tokio::test]
 async fn large_directory_pages_cover_every_name_once() {
     let (_dir, root) = temp_tree();
-    let mut created = Vec::new();
-    for index in 0..10_000 {
-        let name = format!("e{index:05}");
-        fs::write(root.join(&name), b"").expect("test setup: write");
-        created.push(name);
-    }
+    let created: Vec<String> = (0..10_000).map(|index| format!("e{index:05}")).collect();
+    // Real-disk creation, eight chunks in parallel: 10,000 serial `create`
+    // syscalls dominate this test's wall time otherwise.
+    std::thread::scope(|scope| {
+        let root = &root;
+        for chunk in created.chunks(1_250) {
+            scope.spawn(move || {
+                for name in chunk {
+                    fs::write(root.join(name), b"").expect("test setup: write");
+                }
+            });
+        }
+    });
 
     let fs = provider();
     let dir = vpath(&root);
@@ -527,6 +534,15 @@ async fn missing_path_is_not_found() {
     ));
 }
 
+/// Requirement 1.1: `InvalidPath` must carry a reason that names the limit,
+/// not just any non-empty text.
+fn assert_reason_names_limit(reason: &str) {
+    assert!(
+        reason.contains("PATH_MAX") && reason.contains("4096"),
+        "InvalidPath must name the 4096-byte PATH_MAX limit, got {reason:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_path_over_path_max_is_invalid_not_a_panic() {
     // 500 components of ten bytes each, plus separators: comfortably over 4096.
@@ -549,15 +565,11 @@ async fn a_path_over_path_max_is_invalid_not_a_panic() {
     };
 
     match fs.stat(&path).await {
-        Err(EngineError::InvalidPath { reason, .. }) => {
-            assert!(!reason.is_empty(), "InvalidPath must explain the failure");
-        }
+        Err(EngineError::InvalidPath { reason, .. }) => assert_reason_names_limit(&reason),
         other => panic!("expected InvalidPath from stat, got {other:?}"),
     }
     match fs.list(&path, options).await {
-        Err(EngineError::InvalidPath { reason, .. }) => {
-            assert!(!reason.is_empty(), "InvalidPath must explain the failure");
-        }
+        Err(EngineError::InvalidPath { reason, .. }) => assert_reason_names_limit(&reason),
         other => panic!("expected InvalidPath from list, got {other:?}"),
     }
     match fs
@@ -570,9 +582,7 @@ async fn a_path_over_path_max_is_invalid_not_a_panic() {
         )
         .await
     {
-        Err(EngineError::InvalidPath { reason, .. }) => {
-            assert!(!reason.is_empty(), "InvalidPath must explain the failure");
-        }
+        Err(EngineError::InvalidPath { reason, .. }) => assert_reason_names_limit(&reason),
         other => panic!("expected InvalidPath from read, got {other:?}"),
     }
 }

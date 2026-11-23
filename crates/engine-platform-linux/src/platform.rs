@@ -105,6 +105,9 @@ impl PlatformFs for LinuxPlatform {
     /// block the watch. Each call creates its own inotify instance and eventfd,
     /// so the platform stays stateless.
     fn watch(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWatch>> {
+        // Like every other path-taking syscall, so `watch` agrees with `stat`,
+        // `list` and `read` instead of relying on the `ENAMETOOLONG` mapping.
+        reject_overlong(path)?;
         // Read as bytes, like `roots` does: a mount point may hold bytes that
         // are not valid UTF-8.
         if let Ok(mountinfo) = fs::read("/proc/self/mountinfo") {

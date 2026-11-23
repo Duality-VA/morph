@@ -22,11 +22,11 @@ gaps without changing the public `Vfs` shape:
    long path whose first missing component is reached first, `realpath` can
    return `ENOENT`, so `list` would say `NotFound` while `stat` says
    `InvalidPath`. `LinuxPlatform` therefore checks the byte length before each
-   path-taking syscall (`canonicalize`, `open_dir`, `lstat`, `read_at`) and
-   returns `PlatformError::InvalidPath { reason }` naming 4096 bytes. The
-   provider maps it to `EngineError::InvalidPath`. The test builds a
-   >4096-byte absolute path and asserts the typed error for `stat`, `list` and
-   `read`.
+   path-taking syscall (`canonicalize`, `open_dir`, `lstat`, `read_at` and
+   `watch`) and returns `PlatformError::InvalidPath { reason }` naming 4096
+   bytes. The provider maps it to `EngineError::InvalidPath`. The test builds a
+   >4096-byte absolute path and asserts the typed error for `stat`, `list`,
+   `read` and `watch`.
 
 2. **10,000 real entries, 500 per page.** The existing tests create 5,000 files.
    Raise both to 10,000 and assert 20 pages, each at most 500 entries, with the

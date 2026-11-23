@@ -457,6 +457,9 @@ call twice.
 - Treat names as byte sequences internally; expose lossy UTF-8 display strings.
 - Treat dotfiles as hidden.
 - Report symlinks and their targets without following them by default.
+- Reject a path whose bytes reach `PATH_MAX` (4096) with `InvalidPath` before
+  the syscall, so `stat`, `list`, `read` and `watch` agree; never truncate or
+  resolve a different path.
 - Watching uses the safe `rustix` inotify API.
 - The registered mask is exactly `IN_CREATE | IN_DELETE | IN_MODIFY |
   IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF |
@@ -471,9 +474,6 @@ call twice.
   (2 s by default) and ends the stream after `RescanRequired`.
 - Each watch uses its own inotify instance.
 - Report `created_at` only when the filesystem provides it.
-- Reject a path whose bytes reach `PATH_MAX` (4096) with `InvalidPath` before
-  the syscall, so `stat`, `list` and `read` agree; never truncate or resolve a
-  different path.
 
 ### 7.2 Windows
 

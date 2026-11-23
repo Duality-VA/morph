@@ -13,16 +13,18 @@ drop-based cancellation for `stat`, `read` and `roots`, and correct the stale
 
 - [x] 1. Spec and stale doc
   - Add `.kiro/specs/engine-hardening/` with requirements, design and tasks
-  - Change the `EngineError::Cancelled` doc to name
-    `engine-fs-local/src/blocking.rs` and runtime shutdown as the producer
+  - Change the `EngineError::Cancelled` doc to state that `LocalFs` produces it
+    when runtime shutdown cancels the blocking task behind a call — the
+    producer lives in `engine-fs-local/src/blocking.rs` — and that a caller
+    that drops its own future does not receive it
   - _Requirements: 3.5, 3.6_
 
 - [x] 2. Linux paths over `PATH_MAX`
   - Add `reject_overlong` to `LinuxPlatform` and call it before
-    `canonicalize`, `open_dir`, `lstat` and `read_at`; return
+    `canonicalize`, `open_dir`, `lstat`, `read_at` and `watch`; return
     `PlatformError::InvalidPath` with the limit in the reason
-  - Add a test with a >4096-byte absolute path; assert `stat`, `list` and `read`
-    return `InvalidPath` and do not panic
+  - Add a test with a >4096-byte absolute path; assert `stat`, `list`, `read`
+    and `watch` return `InvalidPath` and do not panic
   - Record the rejection in `docs/specs/engine.md` §7.1
   - _Requirements: 1.1–1.5_
 

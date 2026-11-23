@@ -82,8 +82,10 @@ root request without stalling or leaking, so that navigation stays responsive.
    the future, release the platform, and assert the completion and a subsequent
    successful request.
 5. THE `Cancelled` doc comment in `engine-core/src/error/mod.rs` SHALL state
-   that `engine-fs-local/src/blocking.rs` produces it when runtime shutdown
-   cancels the blocking task; it SHALL NOT say nothing produces it.
+   that `LocalFs` produces it when runtime shutdown cancels the blocking task
+   behind a call — the producer lives in `engine-fs-local/src/blocking.rs` —
+   and that a caller that drops its own future does not receive it; it SHALL
+   NOT say nothing produces it.
 6. THE existing `blocking.rs` test for runtime shutdown SHALL continue to pass.
 
 ### Requirement 4: Quality gates
