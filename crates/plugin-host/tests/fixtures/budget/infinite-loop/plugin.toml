@@ -1,0 +1,5 @@
+id = "infinite-loop"
+name = "infinite-loop"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"

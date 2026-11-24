@@ -472,9 +472,12 @@ version = "0.1.0"
 dependencies = [
  "engine-core",
  "mlua",
+ "plugin-host",
  "proptest",
  "serde",
+ "tempfile",
  "thiserror",
+ "tokio",
  "toml",
 ]
 
