@@ -122,6 +122,15 @@ fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Clears the write bit so the platform reports the file as read-only.
+fn make_readonly(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(true);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
 fn make_parent(path: &Path) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -171,6 +180,12 @@ fn probe_capabilities() -> Capabilities {
         controlled_roots: false,
         // `WindowsPlatform` implements `watch` over `notify`.
         watch: true,
+        operations: true,
+        // A FIFO is not expressible on NTFS, and the VM has one volume.
+        special_files: false,
+        cross_device: false,
+        // The suite must never fill the user's Recycle Bin.
+        trash: false,
     }
 }
 
@@ -233,6 +248,16 @@ impl FixtureFactory for WindowsFixtureFactory {
                     let full = root.join(path);
                     fs::create_dir_all(&full).expect("test setup: create denied dir");
                     denied.push(full);
+                }
+                FixtureNode::Special { .. } | FixtureNode::OtherDevice { .. } => {
+                    // The capabilities say `false`, so the suite never sends
+                    // these; ignore one defensively.
+                }
+                FixtureNode::ReadOnlyFile { path, bytes } => {
+                    let full = root.join(path);
+                    make_parent(&full);
+                    write_file(&full, bytes, false).expect("test setup: write file");
+                    make_readonly(&full);
                 }
                 FixtureNode::RawName {
                     dir: parent,

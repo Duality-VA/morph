@@ -41,6 +41,42 @@ fn contract_suite_passes_against_the_std_double() {
             | "watched_dir_renamed_ends_stream"
             | "watch_close_releases_the_platform_watch"
             | "watch_does_not_block_the_runtime" => !capabilities.watch,
+            // `StdPlatform` keeps the default `Unsupported` body for every
+            // operation method, so its factory reports `operations: false`.
+            "create_dir_returns_entry_matching_stat"
+            | "create_dir_refuses_a_taken_name"
+            | "create_dir_reports_the_broken_name_rule"
+            | "create_dir_missing_or_file_parent"
+            | "create_dir_foreign_provider_never_reaches_platform"
+            | "create_dir_is_reported_by_the_watch"
+            | "rename_returns_an_entry_with_a_new_id"
+            | "rename_never_replaces"
+            | "rename_to_the_same_name_is_a_noop"
+            | "rename_case_only_leaves_one_entry"
+            | "rename_of_a_link_renames_the_link"
+            | "rename_root_and_missing_path"
+            | "rename_is_reported_by_the_watch_as_renamed"
+            | "start_rejects_a_destination_inside_a_source"
+            | "start_rejects_bad_destinations"
+            | "start_collapses_duplicates_and_nesting"
+            | "start_with_no_sources_finishes_at_once"
+            | "copy_into_its_own_folder_keeps_both"
+            | "copy_conflict_names_follow_the_table"
+            | "copy_of_a_tree_is_exact"
+            | "copy_recreates_links_as_links"
+            | "copy_skips_a_special_file_without_opening_it"
+            | "copy_keeps_the_readonly_flag"
+            | "copy_missing_source_fails_only_that_item"
+            | "operation_finishes_exactly_once_and_last"
+            | "move_on_one_device_is_a_rename"
+            | "move_into_its_own_folder_is_a_noop"
+            | "move_keeps_both_on_conflict"
+            | "move_across_devices_leaves_one_copy"
+            | "delete_permanently_removes_the_tree"
+            | "delete_permanently_keeps_link_targets"
+            | "delete_permanently_removes_a_readonly_file"
+            | "trash_removes_the_entry_from_its_folder"
+            | "cancel_twice_and_drop_are_harmless" => !capabilities.operations,
             _ => false,
         };
         assert!(expected, "unexpected skip of `{case}`: {reason}");

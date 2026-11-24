@@ -13,6 +13,7 @@ use crate::dto::{
     WatchOptions,
 };
 use crate::error::Result;
+use crate::operation::{OperationEvent, OperationRequest};
 use crate::path::VfsPath;
 
 /// A read-only window onto one filesystem namespace.
@@ -47,6 +48,44 @@ pub trait Vfs: Send + Sync {
     /// Opens a change watch. Providers that cannot watch return
     /// [`crate::EngineError::Unsupported`].
     async fn watch(&self, path: &VfsPath, options: WatchOptions) -> Result<WatchHandle>;
+
+    /// Creates the folder `name` inside `parent` and returns its entry.
+    ///
+    /// Called only by the application shell; plugins have no write access.
+    /// A name that breaks the platform's filename rules is refused with
+    /// [`crate::EngineError::InvalidName`] before any filesystem call, and an
+    /// existing entry of any kind with [`crate::EngineError::AlreadyExists`].
+    /// The name is never trimmed or normalised and no other name is chosen.
+    /// A provider that cannot create folders returns
+    /// [`crate::EngineError::Unsupported`].
+    async fn create_dir(&self, parent: &VfsPath, name: &str) -> Result<Entry> {
+        let _ = (parent, name);
+        Err(crate::EngineError::unsupported("create_dir"))
+    }
+
+    /// Renames the entry at `path` within its folder, never replacing another.
+    ///
+    /// Called only by the application shell; plugins have no write access.
+    /// Renaming to the entry's current name exactly is a no-op that creates
+    /// nothing. An existing target is refused with
+    /// [`crate::EngineError::AlreadyExists`]. A provider that cannot rename
+    /// returns [`crate::EngineError::Unsupported`].
+    async fn rename(&self, path: &VfsPath, new_name: &str) -> Result<Entry> {
+        let _ = (path, new_name);
+        Err(crate::EngineError::unsupported("rename"))
+    }
+
+    /// Starts a copy, move, Trash, or permanent delete and returns at once.
+    ///
+    /// Called only by the application shell; plugins have no write access.
+    /// Validation runs before the returned handle produces any event, so an
+    /// impossible request is an `Err` here and a mistake leaves nothing
+    /// half-done. A provider that cannot run long operations returns
+    /// [`crate::EngineError::Unsupported`].
+    async fn start(&self, request: OperationRequest) -> Result<OperationHandle> {
+        let _ = request;
+        Err(crate::EngineError::unsupported("start"))
+    }
 }
 
 /// The stream of events behind a [`WatchHandle`].
@@ -108,9 +147,85 @@ impl fmt::Debug for WatchHandle {
     }
 }
 
+/// The event stream behind an [`OperationHandle`].
+///
+/// A provider's implementation reads cancellation from an atomic flag it
+/// shares with its operation thread, so `cancel` never blocks and the shell
+/// may call it from a button handler while another task awaits `next`.
+#[async_trait]
+pub trait OperationStream: Send {
+    /// The next event.
+    ///
+    /// `None` on every call after `Finished` was returned. If the underlying
+    /// producer disappears without a `Finished`, an implementation returns one
+    /// synthesised `Finished` and then `None`, so a caller always learns how
+    /// the operation ended.
+    async fn next(&mut self) -> Option<OperationEvent>;
+
+    /// Requests cancellation. Never blocks; harmless to call any number of
+    /// times, including after `Finished`.
+    fn cancel(&self);
+}
+
+/// An operation that started in the background.
+///
+/// `next` returns `None` on every call after it has returned `Finished`.
+/// `cancel` is safe to call any number of times, before or after `Finished`.
+/// Dropping the handle cancels the operation: the provider's stream cancels in
+/// its `Drop`, and the operation thread rolls back its current Item and ends
+/// without delivering further events.
+pub struct OperationHandle {
+    stream: Box<dyn OperationStream>,
+}
+
+impl OperationHandle {
+    /// Wraps a provider's event stream.
+    pub fn new(stream: Box<dyn OperationStream>) -> Self {
+        Self { stream }
+    }
+
+    /// The next event.
+    ///
+    /// `None` on every call after `Finished` was returned.
+    pub async fn next(&mut self) -> Option<OperationEvent> {
+        self.stream.next().await
+    }
+
+    /// Requests cancellation. Never blocks; harmless to call any number of
+    /// times.
+    pub fn cancel(&self) {
+        self.stream.cancel();
+    }
+}
+
+impl fmt::Debug for OperationHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OperationHandle")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EngineError;
+
+    /// A minimal executor for tests that only poll ready futures.
+    ///
+    /// `engine-core` deliberately depends on no async runtime, so its own
+    /// tests cannot use `#[test]`.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Waker};
+
+        let waker = Waker::noop();
+        let mut context = Context::from_waker(waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+        }
+    }
+    use crate::operation::{OperationKind, OperationSummary};
 
     struct SilentWatch;
 
@@ -143,5 +258,130 @@ mod tests {
         let mut handle = WatchHandle::new(Box::new(SilentWatch));
         handle.close();
         handle.close();
+    }
+
+    /// A read-only provider needs no code: every new method has a default
+    /// body returning `Unsupported` with its own name.
+    struct ReadOnly;
+
+    #[async_trait]
+    impl Vfs for ReadOnly {
+        fn provider_id(&self) -> &ProviderId {
+            static ID: std::sync::OnceLock<ProviderId> = std::sync::OnceLock::new();
+            ID.get_or_init(|| ProviderId::new("read-only"))
+        }
+
+        async fn roots(&self) -> Result<Vec<Root>> {
+            Ok(Vec::new())
+        }
+
+        async fn list(&self, _path: &VfsPath, _options: ListOptions) -> Result<DirectoryPage> {
+            Err(crate::EngineError::unsupported("list"))
+        }
+
+        async fn stat(&self, _path: &VfsPath) -> Result<Entry> {
+            Err(crate::EngineError::unsupported("stat"))
+        }
+
+        async fn read(&self, _path: &VfsPath, _options: ReadOptions) -> Result<FileReadResult> {
+            Err(crate::EngineError::unsupported("read"))
+        }
+
+        async fn watch(&self, _path: &VfsPath, _options: WatchOptions) -> Result<WatchHandle> {
+            Err(crate::EngineError::unsupported("watch"))
+        }
+    }
+
+    fn test_path() -> VfsPath {
+        VfsPath::new(ProviderId::new("read-only"), std::env::temp_dir())
+            .expect("temp dir is absolute")
+    }
+
+    #[test]
+    fn read_only_provider_reports_unsupported() {
+        let provider = ReadOnly;
+        let path = test_path();
+
+        let created = block_on(provider.create_dir(&path, "new"));
+        match created {
+            Err(EngineError::Unsupported { operation }) => assert_eq!(operation, "create_dir"),
+            other => panic!("expected Unsupported(create_dir), got {other:?}"),
+        }
+
+        let renamed = block_on(provider.rename(&path, "new"));
+        match renamed {
+            Err(EngineError::Unsupported { operation }) => assert_eq!(operation, "rename"),
+            other => panic!("expected Unsupported(rename), got {other:?}"),
+        }
+
+        let started = block_on(provider.start(OperationRequest {
+            kind: OperationKind::Trash,
+            sources: vec![path.clone()],
+            destination: None,
+        }));
+        match started {
+            Err(EngineError::Unsupported { operation }) => assert_eq!(operation, "start"),
+            other => panic!("expected Unsupported(start), got {other:?}"),
+        }
+    }
+
+    /// A stream that yields a fixed script, then `None`.
+    struct Scripted {
+        events: Vec<OperationEvent>,
+    }
+
+    #[async_trait]
+    impl OperationStream for Scripted {
+        async fn next(&mut self) -> Option<OperationEvent> {
+            if self.events.is_empty() {
+                None
+            } else {
+                Some(self.events.remove(0))
+            }
+        }
+
+        fn cancel(&self) {}
+    }
+
+    /// Cancellation is reported back through the stream so the test can prove
+    /// `cancel` reaches the provider.
+    struct CountingCancel(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+    #[async_trait]
+    impl OperationStream for CountingCancel {
+        async fn next(&mut self) -> Option<OperationEvent> {
+            Some(OperationEvent::Finished(OperationSummary::default()))
+        }
+
+        fn cancel(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn operation_handle_returns_events_then_none() {
+        let summary = OperationSummary {
+            failed: 1,
+            ..OperationSummary::default()
+        };
+        let stream = Scripted {
+            events: vec![OperationEvent::Finished(summary.clone())],
+        };
+        let mut handle = OperationHandle::new(Box::new(stream));
+        assert_eq!(
+            block_on(handle.next()),
+            Some(OperationEvent::Finished(summary))
+        );
+        assert_eq!(block_on(handle.next()), None);
+        assert_eq!(format!("{handle:?}"), "OperationHandle");
+    }
+
+    #[test]
+    fn cancelling_an_operation_twice_is_harmless() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let handle = OperationHandle::new(Box::new(CountingCancel(calls.clone())));
+        handle.cancel();
+        handle.cancel();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

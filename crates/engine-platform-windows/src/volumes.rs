@@ -8,8 +8,10 @@
 //! - `GetLogicalDrives` — which drive letters exist
 //! - `GetDriveTypeW` — fixed, removable, CD-ROM, remote, unknown
 //! - `GetVolumeInformationW` — the volume label
-//! - `FindFirstFileW` — a final component's stored spelling, without following
-//!   the entry (the engine needs it for a link's identity)
+//! - `FindFirstFileW` — a final component's stored spelling and reparse tag,
+//!   without following the entry (the engine needs both for links and their
+//!   identity)
+//! - `GetVolumePathNameW` — the mount point of the volume that holds a path
 //! - `SetThreadErrorMode` — suppresses the critical-error dialog an empty drive
 //!   can raise during a volume-label query
 //!
@@ -21,14 +23,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use engine_core::RootKind;
 use engine_fs_local::spi::PlatformRoot;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FindClose, FindFirstFileW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-    WIN32_FIND_DATAW,
+    FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetDriveTypeW, GetLogicalDrives,
+    GetVolumeInformationW, GetVolumePathNameW, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode,
@@ -193,24 +195,22 @@ fn is_find_pattern(name: &OsStr) -> bool {
         .any(|unit| FIND_WILDCARDS.iter().any(|c| unit == u16::from(*c)))
 }
 
-/// The final component as stored on disk, read without following the entry.
+/// `WIN32_FIND_DATAW` for `path`, read without following the entry.
 ///
-/// `FindFirstFileW` on an exact path returns `cFileName`: the spelling NTFS
-/// stored, case included. It reports the entry itself, so for a link this is
-/// the link's own name, never its target's. The path is converted to verbatim
-/// form first, so names Win32 would otherwise rewrite are expressed exactly.
+/// `FindFirstFileW` on an exact path reports the entry itself, so for a link it
+/// describes the link and never its target. The path is converted to its
+/// verbatim form first, so a name Win32 would otherwise rewrite is expressed
+/// exactly.
 ///
 /// Returns `None` when the call fails or when the final component contains a
-/// wildcard character. The caller then makes no claim, and the engine falls
-/// back to the spelling it was given.
-pub(crate) fn on_disk_name(path: &Path) -> Option<OsString> {
+/// wildcard character, which the find API would read as a pattern.
+fn find_data(path: &Path) -> Option<WIN32_FIND_DATAW> {
     let native = crate::path::to_verbatim(path);
     if is_find_pattern(native.file_name()?) {
         return None;
     }
 
-    let mut pattern: Vec<u16> = native.as_os_str().encode_wide().collect();
-    pattern.push(0);
+    let pattern = crate::path::wide_nul(native.as_os_str());
     // SAFETY: every field of `WIN32_FIND_DATAW` is an integer or an array of
     // integers, so an all-zero value is valid.
     let mut data = unsafe { std::mem::zeroed::<WIN32_FIND_DATAW>() };
@@ -225,6 +225,21 @@ pub(crate) fn on_disk_name(path: &Path) -> Option<OsString> {
     // this function owns it, so it must be closed exactly once.
     let _ = unsafe { FindClose(found) };
 
+    Some(data)
+}
+
+/// The final component as stored on disk, read without following the entry.
+///
+/// `FindFirstFileW` on an exact path returns `cFileName`: the spelling NTFS
+/// stored, case included. It reports the entry itself, so for a link this is
+/// the link's own name, never its target's.
+///
+/// Returns `None` when the call fails or when the final component contains a
+/// wildcard character. The caller then makes no claim, and the engine falls
+/// back to the spelling it was given.
+pub(crate) fn on_disk_name(path: &Path) -> Option<OsString> {
+    let data = find_data(path)?;
+
     let len = data
         .cFileName
         .iter()
@@ -234,6 +249,101 @@ pub(crate) fn on_disk_name(path: &Path) -> Option<OsString> {
         return None;
     }
     Some(OsString::from_wide(&data.cFileName[..len]))
+}
+
+/// The reparse tag of `path`, read without following the entry.
+///
+/// `FindFirstFileW` returns the tag in `dwReserved0`, and only when the entry
+/// carries `FILE_ATTRIBUTE_REPARSE_POINT`; the field means nothing for any other
+/// entry, so a plain file or directory has no tag and reports `None`. The tag
+/// is what separates a junction from a directory symlink: both are reparse
+/// points and both report as symlinks to `std`.
+///
+/// Returns `None` when the entry has no reparse point or when the call fails.
+pub(crate) fn reparse_tag(path: &Path) -> Option<u32> {
+    let data = find_data(path)?;
+    (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(data.dwReserved0)
+}
+
+/// Why the volume that holds `path` is offered as a root, or `None` when it is
+/// not a volume a user can browse.
+///
+/// The volume is found with `GetVolumePathNameW` first, so a volume mounted in a
+/// folder is classified by its own drive type rather than by the drive letter of
+/// the folder that holds its mount point. A UNC path names a share rather than a
+/// local volume, so it is [`RootKind::Network`] without a call: no drive-type
+/// query could answer it, and the query would touch the network.
+///
+/// Returns `None` when the path names no mounted volume or when the volume is a
+/// type [`drive_kind`] skips (unknown, no root directory, RAM disk).
+//
+// The Windows Trash implementation is this function's production caller (spec
+// task 11); until it lands, only the unit tests below call it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn volume_kind(path: &Path) -> Option<RootKind> {
+    // `MAX_PATH` plus the terminator, the size `GetVolumePathNameW` documents
+    // for a plain path.
+    const VOLUME_PATH_MAX: usize = 261;
+    // Room for the answer about a verbatim path, which may exceed `MAX_PATH`.
+    const VOLUME_PATH_EXTENDED: usize = 32_768;
+    // `ERROR_FILENAME_EXCED_RANGE`: the buffer was too small for the answer.
+    const ERROR_FILENAME_EXCED_RANGE: i32 = 206;
+
+    // `\\server\share` and `\\?\UNC\server\share` name a share, and
+    // `\\.\` and `\\?\C:\` name a device or a local volume; only the two
+    // UNC forms skip the query.
+    if matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                Prefix::UNC(..) | Prefix::VerbatimUNC(..)
+            )
+    ) {
+        return Some(RootKind::Network);
+    }
+
+    let native = crate::path::to_verbatim(path);
+    let wide = crate::path::wide_nul(native.as_os_str());
+
+    // `GetVolumePathNameW` returns the deepest path prefix that is a mount
+    // point, so `C:\mnt\data\file.txt` answers `C:\mnt\data\` when that
+    // folder is a volume mount point and `C:\` otherwise. A buffer too small
+    // for the answer fails with `ERROR_FILENAME_EXCED_RANGE` rather than
+    // truncating it, so the second attempt is the long-path answer.
+    for capacity in [VOLUME_PATH_MAX, VOLUME_PATH_EXTENDED] {
+        let mut mount_point = vec![0u16; capacity];
+        // SAFETY: `wide` is NUL-terminated and outlives the call; `mount_point`
+        // is a writable slice whose length is passed exactly as
+        // `cchbufferlength`, so the call writes at most that many units.
+        let ok =
+            unsafe { GetVolumePathNameW(wide.as_ptr(), mount_point.as_mut_ptr(), capacity as u32) };
+        if ok == 0 {
+            if std::io::Error::last_os_error().raw_os_error() != Some(ERROR_FILENAME_EXCED_RANGE) {
+                return None;
+            }
+            continue;
+        }
+
+        // `GetVolumePathNameW` answers in the namespace it was asked in, so a
+        // verbatim path answers `\\?\C:\`, which `GetDriveTypeW` does not
+        // accept. The plain spelling is what it wants; a prefix
+        // `strip_verbatim` cannot strip (UNC, a volume GUID) names the volume
+        // directly and is passed on unchanged.
+        let end = mount_point
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(mount_point.len());
+        let mount =
+            crate::path::strip_verbatim(PathBuf::from(OsString::from_wide(&mount_point[..end])));
+        let mount_wide = crate::path::wide_nul(mount.as_os_str());
+
+        // SAFETY: `mount_wide` is NUL-terminated and outlives the call, and the
+        // function only reads it.
+        let drive_type = unsafe { GetDriveTypeW(mount_wide.as_ptr()) };
+        return drive_kind(drive_type);
+    }
+    None
 }
 
 /// Every mounted drive that is worth offering as a root, in drive-letter order.
@@ -495,5 +605,56 @@ mod tests {
         // one gets no claim rather than a possible wrong entry.
         assert_eq!(on_disk_name(Path::new(r"C:\no\such\entry*")), None);
         assert_eq!(on_disk_name(Path::new(r"C:\no\such\entry?")), None);
+    }
+
+    #[test]
+    fn reparse_tag_of_a_plain_entry_is_none() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, b"x").expect("write");
+
+        // `dwReserved0` means nothing without a reparse point, so the field
+        // must not be reported as a tag.
+        assert_eq!(reparse_tag(&file), None);
+        assert_eq!(reparse_tag(dir.path()), None);
+        assert_eq!(reparse_tag(&dir.path().join("absent.txt")), None);
+    }
+
+    #[test]
+    fn volume_kind_of_the_system_drive_is_a_drive() {
+        let kind = volume_kind(Path::new(r"C:\")).expect("C: is a mounted volume");
+        assert_eq!(kind, RootKind::Drive);
+    }
+
+    #[test]
+    fn volume_kind_of_a_folder_is_its_volumes_kind() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let kind = volume_kind(dir.path()).expect("the temp dir sits on a mounted volume");
+        assert!(
+            matches!(kind, RootKind::Drive | RootKind::Removable),
+            "a local temp dir is on a local volume, got {kind:?}"
+        );
+    }
+
+    #[test]
+    fn volume_kind_of_a_unc_path_is_network_without_a_call() {
+        // No drive-type query could answer a share, and asking one would touch
+        // the network; the answer is immediate and offline.
+        for path in [
+            Path::new(r"\\server\share\dir"),
+            Path::new(r"\\?\UNC\server\share\dir"),
+        ] {
+            assert_eq!(volume_kind(path), Some(RootKind::Network), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn volume_kind_does_not_read_a_device_path_as_a_share() {
+        // `\\?\C:\` carries a prefix but names the local volume, so it is
+        // classified by drive type rather than as a network share.
+        assert_eq!(volume_kind(Path::new(r"\\?\C:\")), Some(RootKind::Drive));
+        // `\\.\C:\` is the device namespace: never a share, whatever the
+        // drive-type query makes of it.
+        assert_ne!(volume_kind(Path::new(r"\\.\C:\")), Some(RootKind::Network));
     }
 }

@@ -11,8 +11,11 @@ use crate::spi::PlatformError;
 ///
 /// `NotFound`, `PermissionDenied`, `NotDirectory`, and `IsDirectory` carry the
 /// requested path. `Io` becomes `"{op} {path}: {message}"`. `InvalidPath` and
-/// `Unsupported` keep their detail and prefix it with `"{op}: "`. The function
-/// is total and never panics.
+/// `Unsupported` keep their detail and prefix it with `"{op}: "`.
+/// `AlreadyExists` carries the path. `CrossDevice` has no engine variant of
+/// its own — it is an internal signal for the move fallback — so it becomes
+/// `Io { Other }` naming `"{op} {path}: cross-device rename"`. The function is
+/// total and never panics.
 // Builds `EngineError` variants and reads `VfsPath::display`.
 pub(crate) fn to_engine(err: PlatformError, op: &str, path: &VfsPath) -> EngineError {
     match err {
@@ -20,6 +23,11 @@ pub(crate) fn to_engine(err: PlatformError, op: &str, path: &VfsPath) -> EngineE
         PlatformError::PermissionDenied => EngineError::PermissionDenied { path: path.clone() },
         PlatformError::NotDirectory => EngineError::NotDirectory { path: path.clone() },
         PlatformError::IsDirectory => EngineError::IsDirectory { path: path.clone() },
+        PlatformError::AlreadyExists => EngineError::AlreadyExists { path: path.clone() },
+        PlatformError::CrossDevice => EngineError::io(
+            IoKind::Other,
+            format!("{op} {}: cross-device rename", path.display()),
+        ),
         PlatformError::InvalidPath { reason } => {
             EngineError::invalid_path(path.display(), format!("{op}: {reason}"))
         }
@@ -29,6 +37,26 @@ pub(crate) fn to_engine(err: PlatformError, op: &str, path: &VfsPath) -> EngineE
         PlatformError::Io { kind, message } => {
             EngineError::io(kind, format!("{op} {}: {message}", path.display()))
         }
+    }
+}
+
+/// Converts a [`PlatformError`] keeping an `Unsupported` operation name exactly
+/// as the platform reported it.
+///
+/// The shell matches `Unsupported { operation: "trash" }` exactly, and the
+/// engine's own copy errors (`copy.special_file`, `copy.junction`) are matched
+/// the same way, so those calls must not be prefixed with `"{op}: "`.
+// Used by the operation engine (Task 9) to keep `trash`, `copy.special_file`,
+// and `copy.junction` unprefixed.
+#[allow(dead_code)]
+pub(crate) fn to_engine_exact_unsupported(
+    err: PlatformError,
+    op: &str,
+    path: &VfsPath,
+) -> EngineError {
+    match err {
+        PlatformError::Unsupported { operation } => EngineError::Unsupported { operation },
+        other => to_engine(other, op, path),
     }
 }
 
@@ -181,6 +209,49 @@ mod tests {
     }
 
     #[test]
+    fn already_exists_carries_path() {
+        let p = path();
+        assert_eq!(
+            to_engine(PlatformError::AlreadyExists, "create_dir", &p),
+            EngineError::AlreadyExists { path: p }
+        );
+    }
+
+    #[test]
+    fn cross_device_becomes_io_other_naming_op_and_path() {
+        let p = path();
+        assert_eq!(
+            to_engine(PlatformError::CrossDevice, "rename", &p),
+            EngineError::Io {
+                kind: IoKind::Other,
+                message: format!("rename {}: cross-device rename", p.display())
+            }
+        );
+    }
+
+    #[test]
+    fn exact_unsupported_keeps_the_operation_name() {
+        let p = path();
+        assert_eq!(
+            to_engine_exact_unsupported(
+                PlatformError::Unsupported {
+                    operation: "trash".into()
+                },
+                "trash",
+                &p
+            ),
+            EngineError::Unsupported {
+                operation: "trash".into()
+            }
+        );
+        // Every other variant goes through the normal mapping.
+        assert_eq!(
+            to_engine_exact_unsupported(PlatformError::NotFound, "trash", &p),
+            EngineError::NotFound { path: p }
+        );
+    }
+
+    #[test]
     fn roots_io_starts_with_roots_prefix() {
         let got = roots_to_engine(PlatformError::Io {
             kind: IoKind::ReadOnly,
@@ -290,6 +361,8 @@ mod proptests {
             Just(PlatformError::PermissionDenied),
             Just(PlatformError::NotDirectory),
             Just(PlatformError::IsDirectory),
+            Just(PlatformError::AlreadyExists),
+            Just(PlatformError::CrossDevice),
             any::<String>().prop_map(|reason| PlatformError::InvalidPath { reason }),
             any::<String>().prop_map(|operation| PlatformError::Unsupported { operation }),
             (io_kind(), any::<String>())
@@ -312,8 +385,8 @@ mod proptests {
     }
 
     proptest! {
-        // Property P4: Error mapping totality
-        // **Validates: Requirements 13.7**
+        // Feature: engine-operations, Property 6: Error mapping is total
+        // **Validates: Requirements 4.5, 4.6, 4.7, 4.8, 4.9, 24.6**
         #[test]
         fn p4_to_engine_is_total_and_follows_the_table(
             err in platform_error(),
@@ -325,8 +398,15 @@ mod proptests {
                 (PlatformError::NotFound, EngineError::NotFound { path: p })
                 | (PlatformError::PermissionDenied, EngineError::PermissionDenied { path: p })
                 | (PlatformError::NotDirectory, EngineError::NotDirectory { path: p })
-                | (PlatformError::IsDirectory, EngineError::IsDirectory { path: p }) => {
+                | (PlatformError::IsDirectory, EngineError::IsDirectory { path: p })
+                | (PlatformError::AlreadyExists, EngineError::AlreadyExists { path: p }) => {
                     prop_assert_eq!(p, path);
+                }
+                (PlatformError::CrossDevice, EngineError::Io { kind, message }) => {
+                    prop_assert_eq!(kind, IoKind::Other);
+                    prop_assert!(message.contains(&op));
+                    prop_assert!(message.contains(&path.display()));
+                    prop_assert!(message.contains("cross-device rename"));
                 }
                 (PlatformError::InvalidPath { reason }, EngineError::InvalidPath { path: p, reason: r }) => {
                     prop_assert_eq!(p, path.display());
@@ -348,8 +428,8 @@ mod proptests {
             }
         }
 
-        // Property P4: Error mapping totality
-        // **Validates: Requirements 13.7**
+        // Feature: engine-operations, Property 6: Error mapping is total
+        // **Validates: Requirements 4.5, 4.6, 4.7, 4.8, 4.9, 24.6**
         #[test]
         fn p4_roots_to_engine_is_always_io_with_roots_prefix(err in platform_error()) {
             match roots_to_engine(err) {
@@ -358,8 +438,8 @@ mod proptests {
             }
         }
 
-        // Property P4: Error mapping totality
-        // **Validates: Requirements 13.7**
+        // Feature: engine-operations, Property 6: Error mapping is total
+        // **Validates: Requirements 4.5, 4.6, 4.7, 4.8, 4.9, 24.6**
         #[test]
         fn p4_from_io_classifies_every_error_kind(
             kind in prop::sample::select(ALL_KINDS),
@@ -377,6 +457,8 @@ mod proptests {
                 ErrorKind::PermissionDenied => got == PlatformError::PermissionDenied,
                 ErrorKind::NotADirectory => got == PlatformError::NotDirectory,
                 ErrorKind::IsADirectory => got == PlatformError::IsDirectory,
+                ErrorKind::AlreadyExists => got == PlatformError::AlreadyExists,
+                ErrorKind::CrossesDevices => got == PlatformError::CrossDevice,
                 ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
                     matches!(got, PlatformError::InvalidPath { .. })
                 }

@@ -3,12 +3,24 @@
 //!
 //! `unsafe` is denied for the whole workspace by the root `Cargo.toml`, and
 //! `engine-core`, `engine-fs-local` and `engine-platform-linux` additionally
-//! `forbid` it in their crate roots. One file relaxes the lint, because Win32
-//! drive enumeration has no `std` equivalent:
+//! `forbid` it in their crate roots. Two files relax the lint, because `std`
+//! cannot make the calls they need:
 //!
 //! ```text
 //! crates/engine-platform-windows/src/volumes.rs
+//! crates/engine-platform-windows/src/ffi_ops.rs
 //! ```
+//!
+//! `volumes.rs` enumerates drives (`GetLogicalDrives`, `GetDriveTypeW`), reads a
+//! volume label, finds a volume's mount point, and asks `FindFirstFileW` for an
+//! entry's stored spelling and reparse tag.
+//!
+//! `ffi_ops.rs` holds the two calls of the operation primitives: `MoveFileExW`,
+//! because `std::fs::rename` replaces an existing target on Windows and no `std`
+//! call renames only when the target is free, and `SetFileAttributesW`, because
+//! `std` can set a file's read-only bit but not the hidden bit a copy keeps. Both
+//! are the plain Win32 entry points with NUL-terminated wide strings built and
+//! dropped in the same function; neither retains a pointer.
 //!
 //! This test enforces that list mechanically, so a crate cannot quietly start
 //! using `unsafe`, and the workspace lints cannot be dropped from a manifest
@@ -37,7 +49,10 @@ use std::path::{Component, Path, PathBuf};
 
 /// Repository-relative paths, with `/` as the separator, allowed to relax
 /// `unsafe_code`. Keep this list as short as the platform limits allow.
-const APPROVED: &[&str] = &["crates/engine-platform-windows/src/volumes.rs"];
+const APPROVED: &[&str] = &[
+    "crates/engine-platform-windows/src/ffi_ops.rs",
+    "crates/engine-platform-windows/src/volumes.rs",
+];
 
 /// Workspace member directories, derived from the tree.
 ///
@@ -197,7 +212,10 @@ fn approved_files_are_the_only_ones() {
     // that it is never added by accident.
     assert_eq!(
         APPROVED,
-        &["crates/engine-platform-windows/src/volumes.rs"],
+        &[
+            "crates/engine-platform-windows/src/ffi_ops.rs",
+            "crates/engine-platform-windows/src/volumes.rs",
+        ],
         "the approved unsafe list changed"
     );
     for approved in APPROVED {

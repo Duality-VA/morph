@@ -29,6 +29,10 @@ fn capability_is_absent(capabilities: Capabilities, name: &str) -> bool {
         "non_utf8_names" => !capabilities.non_utf8_names,
         "controlled_roots" => !capabilities.controlled_roots,
         "watch" => !capabilities.watch,
+        "operations" => !capabilities.operations,
+        "special_files" => !capabilities.special_files,
+        "cross_device" => !capabilities.cross_device,
+        "trash" => !capabilities.trash,
         _ => false,
     }
 }

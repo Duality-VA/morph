@@ -289,6 +289,20 @@ fn write_file(path: &Path, bytes: &[u8], hidden: bool) -> std::io::Result<()> {
     options.open(path)?.write_all(bytes)
 }
 
+fn make_readonly(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut permissions = meta.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o444);
+        }
+        #[cfg(not(unix))]
+        permissions.set_readonly(true);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The factory
 // ---------------------------------------------------------------------------
@@ -343,6 +357,11 @@ fn probe_capabilities() -> Capabilities {
         // `StdPlatform` keeps the default `PlatformFs::watch`, which returns
         // `Unsupported`, so watch cases are skipped with a reason.
         watch: false,
+        // Every operation method keeps its default `Unsupported` body.
+        operations: false,
+        special_files: false,
+        cross_device: false,
+        trash: false,
     }
 }
 
@@ -379,6 +398,15 @@ impl FixtureFactory for StdFactory {
                     let full = root.join(path);
                     fs::create_dir_all(&full).expect("test setup: create denied dir");
                     denied.push(full);
+                }
+                // The operations capability is absent, so the suite never
+                // sends these; a fixture may still carry one.
+                FixtureNode::Special { .. } | FixtureNode::OtherDevice { .. } => {}
+                FixtureNode::ReadOnlyFile { path, bytes } => {
+                    let full = root.join(path);
+                    make_parent(&full);
+                    write_file(&full, bytes, false).expect("test setup: write file");
+                    make_readonly(&full);
                 }
                 FixtureNode::RawName {
                     dir: parent,

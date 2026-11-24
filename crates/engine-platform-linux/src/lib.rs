@@ -95,6 +95,8 @@
 
 mod cursor;
 mod meta;
+mod names;
+mod ops;
 mod platform;
 mod roots;
 mod watch;

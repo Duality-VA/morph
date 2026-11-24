@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 
 use engine_core::IoKind;
 use engine_fs_local::spi::{
-    DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
-    PlatformWatch,
+    DirCursor, PlatformError, PlatformFs, PlatformLink, PlatformMeta, PlatformRead, PlatformReader,
+    PlatformResult, PlatformRoot, PlatformWatch, PlatformWriter,
 };
 
 use crate::cursor::LinuxDirCursor;
 use crate::meta::meta_from;
+use crate::ops;
 use crate::roots;
 use crate::watch::LinuxWatch;
 
@@ -32,7 +33,7 @@ impl LinuxPlatform {
 }
 
 /// Linux's limit on one path string, including the terminating NUL.
-const PATH_MAX: usize = 4096;
+pub(crate) const PATH_MAX: usize = 4096;
 
 /// Rejects a path that cannot fit in the kernel's `PATH_MAX` before a syscall.
 ///
@@ -40,7 +41,7 @@ const PATH_MAX: usize = 4096;
 /// is reached before the length check, so relying on the syscall alone gives
 /// `NotFound` for some calls and `InvalidPath` for others. The explicit check
 /// makes `stat`, `list` and `read` agree.
-fn reject_overlong(path: &Path) -> PlatformResult<()> {
+pub(crate) fn reject_overlong(path: &Path) -> PlatformResult<()> {
     let len = path.as_os_str().len();
     if len >= PATH_MAX {
         return Err(PlatformError::InvalidPath {
@@ -114,6 +115,47 @@ impl PlatformFs for LinuxPlatform {
             refuse_network_mount(&mountinfo, path)?;
         }
         Ok(Box::new(LinuxWatch::open(path)?))
+    }
+
+    /// The portable rules, then Linux's 255-byte limit.
+    fn validate_name(&self, name: &std::ffi::OsStr) -> Result<(), engine_core::NameRule> {
+        crate::names::validate_name(name)
+    }
+
+    fn create_dir(&self, path: &Path) -> PlatformResult<()> {
+        ops::create_dir(path)
+    }
+
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        ops::rename_noreplace(from, to)
+    }
+
+    fn open_read(&self, path: &Path) -> PlatformResult<Box<dyn PlatformReader>> {
+        ops::open_read(path)
+    }
+
+    fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
+        ops::create_new(path)
+    }
+
+    fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
+        ops::read_link(path)
+    }
+
+    fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
+        ops::create_symlink(link, path)
+    }
+
+    fn set_copied_meta(&self, source: &Path, copy: &Path) -> PlatformResult<()> {
+        ops::set_copied_meta(source, copy)
+    }
+
+    fn remove_file(&self, path: &Path) -> PlatformResult<()> {
+        ops::remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
+        ops::remove_dir(path)
     }
 }
 
@@ -220,7 +262,7 @@ fn not_regular(file_type: &FileType) -> PlatformError {
 }
 
 /// The Linux name of a special file type.
-fn special_name(file_type: &FileType) -> &'static str {
+pub(crate) fn special_name(file_type: &FileType) -> &'static str {
     if file_type.is_fifo() {
         "fifo"
     } else if file_type.is_socket() {

@@ -4,10 +4,10 @@
 //! Windows implementation of the `PlatformFs` SPI.
 //!
 //! `engine-fs-local` owns everything portable: paging, hidden filtering, scope
-//! checks, identity, async dispatch. This crate supplies the five syscall-level
+//! checks, identity, async dispatch. This crate supplies the syscall-level
 //! operations Windows needs, and nothing else.
 //!
-//! On any non-Windows target this crate compiles to an empty library, so
+//! On any non-Windows target this crate compiles to just the filename rules, so
 //! `cargo test --workspace` keeps working on Linux and macOS.
 //!
 //! # Windows rules this crate owns
@@ -37,10 +37,13 @@
 //!
 //! # Invariants
 //!
-//! - `unsafe` is permitted in [`volumes`] only, because Win32 drive
-//!   enumeration has no `std` equivalent. Every block there carries a
-//!   `// SAFETY:` comment. Watching uses `notify`, whose `unsafe` code lives in
-//!   that dependency and not in this crate.
+//! - `unsafe` is permitted in [`volumes`] and [`ffi_ops`] only: Win32 drive
+//!   enumeration has no `std` equivalent, and neither has a non-replacing rename
+//!   (`MoveFileExW`) or setting the hidden attribute on an existing entry
+//!   (`SetFileAttributesW`). Every block there carries a `// SAFETY:` comment,
+//!   and `crates/engine-core/tests/unsafe_policy.rs` lists exactly those two
+//!   files. Watching uses `notify`, whose `unsafe` code lives in that dependency
+//!   and not in this crate.
 //! - No `unwrap` or `expect` on filesystem input outside tests.
 //! - Every public item carries a contract doc comment.
 
@@ -49,7 +52,13 @@ mod cursor;
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
+mod ffi_ops;
+#[cfg(windows)]
 mod meta;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod names;
+#[cfg(windows)]
+mod ops;
 #[cfg(windows)]
 mod path;
 #[cfg(windows)]

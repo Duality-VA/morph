@@ -71,6 +71,24 @@
 //!    silent gap; `WatchedGone` is the last event; access-only notices are
 //!    never reported; `wake()` never blocks and stays harmless after the watch
 //!    is dropped; and dropping the watch releases every OS resource within 5 s.
+//! 9. **Creating calls never replace.** `create_dir`, `create_new`,
+//!    `create_symlink`, and `rename_noreplace` fail with
+//!    [`spi::PlatformError::AlreadyExists`] when anything, including a
+//!    dangling link, exists at the target.
+//! 10. **No new call follows a final link.** `open_read` refuses a link;
+//!     `remove_file` and `trash` act on the link itself; `rename_noreplace`
+//!     moves the link itself.
+//! 11. **`open_read` never blocks on a special file.** It returns
+//!     [`spi::PlatformError::Unsupported`] for anything but a regular file, and
+//!     it opens in a way that cannot block (Linux `O_NONBLOCK`).
+//! 12. **Handles live only in readers and writers.** A [`spi::PlatformReader`]
+//!     or [`spi::PlatformWriter`] is, with [`spi::DirCursor`] and
+//!     [`spi::PlatformWatch`], the only place an OS handle may live. Dropping
+//!     one releases the handle.
+//! 13. **`trash` refuses rather than destroys.** Where no restorable trash
+//!     exists it returns [`spi::PlatformError::Unsupported`] with operation
+//!     `trash` without touching the entry.
+//! 14. **`validate_name` is pure.** No syscall, no panic, deterministic.
 //!
 //! [`spi::PlatformFs`] is object-safe, so `LocalFs<dyn PlatformFs>` works.
 //!
@@ -200,8 +218,11 @@
 mod blocking;
 mod convert;
 mod cursor;
+mod edit;
 mod error;
 mod identity;
+pub mod names;
+mod ops;
 pub mod provider;
 pub mod spi;
 #[cfg(feature = "testing")]

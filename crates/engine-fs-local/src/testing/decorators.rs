@@ -21,11 +21,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use engine_core::IoKind;
+use engine_core::{IoKind, NameRule};
 
 use crate::spi::{
-    DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
-    PlatformResult, PlatformRoot, PlatformWatch, RawWatchEvent, WatchWaker,
+    DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformLink, PlatformMeta, PlatformRead,
+    PlatformReader, PlatformResult, PlatformRoot, PlatformWatch, PlatformWriter, RawWatchEvent,
+    WatchWaker,
 };
 
 /// Locks `mutex`, recovering the data if another thread panicked while
@@ -49,6 +50,34 @@ pub enum PlatformOp {
     Canonicalize,
     /// [`PlatformFs::watch`]
     Watch,
+    /// [`PlatformFs::create_dir`]
+    CreateDir,
+    /// [`PlatformFs::rename_noreplace`]
+    RenameNoReplace,
+    /// [`PlatformFs::open_read`]
+    OpenRead,
+    /// [`PlatformFs::create_new`]
+    CreateNew,
+    /// [`PlatformFs::read_link`]
+    ReadLink,
+    /// [`PlatformFs::create_symlink`]
+    CreateSymlink,
+    /// [`PlatformFs::set_copied_meta`]
+    SetCopiedMeta,
+    /// [`PlatformFs::remove_file`]
+    RemoveFile,
+    /// [`PlatformFs::remove_dir`]
+    RemoveDir,
+    /// [`PlatformFs::trash`]
+    Trash,
+    /// [`PlatformFs::validate_name`]
+    ValidateName,
+    /// [`PlatformReader::read_chunk`]
+    ReadChunk,
+    /// [`PlatformWriter::write_chunk`]
+    WriteChunk,
+    /// [`PlatformWriter::finish`]
+    FinishWrite,
 }
 
 /// One call that reached a [`CountingPlatform`].
@@ -157,6 +186,66 @@ impl<P: PlatformFs> PlatformFs for CountingPlatform<P> {
         self.record(PlatformOp::Watch, Some(dir));
         self.inner.watch(dir)
     }
+
+    fn create_dir(&self, path: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::CreateDir, Some(path));
+        self.inner.create_dir(path)
+    }
+
+    /// Records the **destination** path, because that is the name a test cares
+    /// about when it checks "nothing was replaced".
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::RenameNoReplace, Some(to));
+        let _ = from;
+        self.inner.rename_noreplace(from, to)
+    }
+
+    fn open_read(&self, path: &Path) -> PlatformResult<Box<dyn PlatformReader>> {
+        self.record(PlatformOp::OpenRead, Some(path));
+        self.inner.open_read(path)
+    }
+
+    fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
+        self.record(PlatformOp::CreateNew, Some(path));
+        self.inner.create_new(path)
+    }
+
+    fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
+        self.record(PlatformOp::ReadLink, Some(path));
+        self.inner.read_link(path)
+    }
+
+    /// Records the **destination** path.
+    fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::CreateSymlink, Some(path));
+        self.inner.create_symlink(link, path)
+    }
+
+    /// Records the **copy** path, the entry whose metadata is written.
+    fn set_copied_meta(&self, source: &Path, copy: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::SetCopiedMeta, Some(copy));
+        self.inner.set_copied_meta(source, copy)
+    }
+
+    fn remove_file(&self, path: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::RemoveFile, Some(path));
+        self.inner.remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::RemoveDir, Some(path));
+        self.inner.remove_dir(path)
+    }
+
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::Trash, Some(path));
+        self.inner.trash(path)
+    }
+
+    fn validate_name(&self, name: &std::ffi::OsStr) -> std::result::Result<(), NameRule> {
+        self.record(PlatformOp::ValidateName, Some(Path::new(name)));
+        self.inner.validate_name(name)
+    }
 }
 
 /// How long a thread waits at a closed [`Gate`] before giving up, unless
@@ -253,7 +342,10 @@ impl Gate {
 
     /// Blocks while the gate is closed. Returns `false` when the time limit
     /// passed before the gate opened.
-    fn pass(&self) -> bool {
+    ///
+    /// Public so a test decorator outside this module can hold one platform
+    /// call, such as `trash`, on a gate.
+    pub fn pass(&self) -> bool {
         let deadline = Instant::now() + self.max_block;
         let mut state = lock(&self.shared.state);
         if state.open {
@@ -396,6 +488,54 @@ impl<P: PlatformFs> PlatformFs for GatedPlatform<P> {
             drops: Arc::clone(&self.watch_drops),
         }))
     }
+
+    // The operation methods forward unchanged: the gate guards enumeration,
+    // and an operation must keep making progress while a test holds a
+    // listing.
+
+    fn create_dir(&self, path: &Path) -> PlatformResult<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        self.inner.rename_noreplace(from, to)
+    }
+
+    fn open_read(&self, path: &Path) -> PlatformResult<Box<dyn PlatformReader>> {
+        self.inner.open_read(path)
+    }
+
+    fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
+        self.inner.create_new(path)
+    }
+
+    fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
+        self.inner.read_link(path)
+    }
+
+    fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
+        self.inner.create_symlink(link, path)
+    }
+
+    fn set_copied_meta(&self, source: &Path, copy: &Path) -> PlatformResult<()> {
+        self.inner.set_copied_meta(source, copy)
+    }
+
+    fn remove_file(&self, path: &Path) -> PlatformResult<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
+        self.inner.remove_dir(path)
+    }
+
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        self.inner.trash(path)
+    }
+
+    fn validate_name(&self, name: &std::ffi::OsStr) -> std::result::Result<(), NameRule> {
+        self.inner.validate_name(name)
+    }
 }
 
 /// A cursor that waits at the gate before each batch and reports its drop.
@@ -483,7 +623,7 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::spi::RenameKey;
+    use crate::spi::{LinkKind, RenameKey};
     use crate::testing::FakePlatform;
 
     /// The `(max, timeout)` arguments a scripted watch was called with.
@@ -699,6 +839,88 @@ mod tests {
         drop(cursor);
         assert_eq!(stacked.count(PlatformOp::OpenDir), 1);
         assert_eq!(stacked.inner().cursor_drops(), 1);
+    }
+
+    // ---- operation forwarding ----
+
+    fn link(target: &str) -> PlatformLink {
+        PlatformLink {
+            target: p(target),
+            kind: LinkKind::Unspecified,
+        }
+    }
+
+    #[test]
+    fn counting_records_each_operation_method_with_its_path() {
+        let fs = CountingPlatform::new(fake());
+        ok(fs.create_dir(&p("a/new")));
+        let mut reader = ok(fs.open_read(&p("a/x.txt")));
+        let mut buf = [0u8; 4];
+        let _ = reader.read_chunk(&mut buf);
+        ok(fs.create_symlink(&link("a/new"), &p("a/l2")));
+        ok(fs.read_link(&p("a/l2")));
+        ok(fs.set_copied_meta(&p("a/l2"), &p("a/new")));
+        let mut writer = ok(fs.create_new(&p("a/w.txt")));
+        ok(writer.write_chunk(b"b"));
+        ok(writer.finish(false));
+        ok(fs.rename_noreplace(&p("a/w.txt"), &p("a/w2.txt")));
+        ok(fs.remove_file(&p("a/w2.txt")));
+        ok(fs.create_dir(&p("a/empty")));
+        ok(fs.remove_dir(&p("a/empty")));
+        ok(fs.trash(&p("a/l2")));
+        assert_eq!(fs.validate_name(std::ffi::OsStr::new("ok")), Ok(()));
+
+        for op in [
+            PlatformOp::CreateDir,
+            PlatformOp::OpenRead,
+            PlatformOp::CreateSymlink,
+            PlatformOp::ReadLink,
+            PlatformOp::SetCopiedMeta,
+            PlatformOp::CreateNew,
+            PlatformOp::RenameNoReplace,
+            PlatformOp::RemoveFile,
+            PlatformOp::RemoveDir,
+            PlatformOp::Trash,
+            PlatformOp::ValidateName,
+        ] {
+            let expected = if op == PlatformOp::CreateDir { 2 } else { 1 };
+            assert_eq!(fs.count(op), expected, "{op:?}");
+        }
+        // A reader and a writer pass through unwrapped, so their chunk calls
+        // are not platform calls for this decorator.
+        assert_eq!(fs.count(PlatformOp::ReadChunk), 0);
+        assert_eq!(fs.count(PlatformOp::WriteChunk), 0);
+        assert_eq!(fs.count(PlatformOp::FinishWrite), 0);
+
+        assert_eq!(fs.paths(PlatformOp::RenameNoReplace), [p("a/w2.txt")]);
+        assert_eq!(fs.paths(PlatformOp::CreateSymlink), [p("a/l2")]);
+        assert_eq!(fs.paths(PlatformOp::SetCopiedMeta), [p("a/new")]);
+        assert_eq!(fs.paths(PlatformOp::RemoveDir), [p("a/empty")]);
+    }
+
+    #[test]
+    fn counting_forwards_operation_results_unchanged() {
+        let fs = CountingPlatform::new(fake());
+        assert_eq!(
+            fs.create_dir(&p("a/x.txt")).err(),
+            Some(PlatformError::AlreadyExists)
+        );
+        assert_eq!(
+            fs.remove_file(&p("missing")).err(),
+            Some(PlatformError::NotFound)
+        );
+        assert_eq!(fs.count(PlatformOp::CreateDir), 1);
+        assert_eq!(fs.count(PlatformOp::RemoveFile), 1);
+    }
+
+    #[test]
+    fn gated_forwards_operations_even_with_the_gate_closed() {
+        let fs = GatedPlatform::new(fake());
+        fs.gate().close();
+        ok(fs.create_dir(&p("a/new")));
+        ok(fs.rename_noreplace(&p("a/new"), &p("a/new2")));
+        ok(fs.remove_dir(&p("a/new2")));
+        assert_eq!(fs.gate().waiting(), 0);
     }
 
     // ---- watch forwarding ----

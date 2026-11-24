@@ -20,8 +20,22 @@
 //! contains `..`, because the conversion would change what it means.
 
 use std::borrow::Cow;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
+
+/// `value` as a NUL-terminated UTF-16 buffer, the form every `…W` Win32 call
+/// takes.
+///
+/// The terminator is added exactly once, and an `OsStr` cannot hold an interior
+/// NUL to end the string early. The caller keeps the buffer in a local for as
+/// long as the call runs; [`crate::ffi_ops`] and [`crate::volumes`] are the only
+/// users.
+pub(crate) fn wide_nul(value: &OsStr) -> Vec<u16> {
+    let mut wide: Vec<u16> = value.encode_wide().collect();
+    wide.push(0);
+    wide
+}
 
 /// Removes a `\\?\C:\…` verbatim prefix.
 ///
@@ -171,6 +185,26 @@ mod tests {
     fn volume_roots_have_no_parent() {
         assert!(is_volume_root(Path::new(r"C:\")));
         assert!(!is_volume_root(Path::new(r"C:\Users")));
+    }
+
+    #[test]
+    fn wide_nul_ends_the_string_exactly_once() {
+        assert_eq!(
+            wide_nul(OsStr::new(r"C:\trail.")),
+            vec![
+                u16::from(b'C'),
+                u16::from(b':'),
+                u16::from(b'\\'),
+                u16::from(b't'),
+                u16::from(b'r'),
+                u16::from(b'a'),
+                u16::from(b'i'),
+                u16::from(b'l'),
+                u16::from(b'.'),
+                0,
+            ]
+        );
+        assert_eq!(wide_nul(OsStr::new("")), vec![0]);
     }
 
     #[test]

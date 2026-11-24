@@ -9,15 +9,16 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use engine_core::{
-    ChangeEvent, EngineError, Entry, EntryId, EntryKind, ListOptions, Vfs, VfsPath, WatchHandle,
-    WatchOptions,
+    ChangeEvent, EngineError, Entry, EntryId, EntryKind, ListOptions, NameRule, OperationEvent,
+    OperationKind, OperationRequest, Vfs, VfsPath, WatchHandle, WatchOptions,
 };
 
 use super::support::{
     CaseResult, Harness, OTHER_PROVIDER, PROVIDER, WATCH_TIMEOUT, all_entries, apply_rule,
-    collect_for_window, collect_quiet, ensure, ensure_eq, entry_named, event_name,
-    expect_invalid_path, expect_not_found, identity_triples, ids_by_name, list_ok, opts, page_all,
-    provider, read_ok, sorted_names, stat_ok, wait_for, wait_for_counter, wait_for_end,
+    collect_for_window, collect_quiet, completed_names, ensure, ensure_eq, entry_named, event_name,
+    expect_invalid_path, expect_not_found, identity_triples, ids_by_name, list_ok, names_in, opts,
+    page_all, provider, read_ok, run_operation, sorted_names, stat_ok, summary_of, wait_for,
+    wait_for_counter, wait_for_end,
 };
 use crate::spi::PlatformFs;
 use crate::testing::{Fixture, FixtureChange, FixtureFactory, PlatformOp};
@@ -1333,4 +1334,1082 @@ pub(super) async fn stale_or_mismatched_cursor_is_rejected<F: FixtureFactory>(
         &[REASON_MISMATCH],
         "a token with a different include_hidden",
     )
+}
+
+// ---------------------------------------------------------------------------
+// E8: create_dir and rename
+// ---------------------------------------------------------------------------
+
+/// Checks that `result` is `AlreadyExists` for exactly `path`.
+fn expect_already_exists<T: std::fmt::Debug>(
+    result: Result<T, EngineError>,
+    path: &VfsPath,
+    what: &str,
+) -> CaseResult {
+    match result {
+        Err(EngineError::AlreadyExists { path: reported }) if &reported == path => Ok(()),
+        other => Err(format!(
+            "{what}: expected AlreadyExists for {path}, got {other:?}"
+        )),
+    }
+}
+
+/// Checks that `result` is `InvalidName` carrying `reason`.
+fn expect_invalid_name<T: std::fmt::Debug>(
+    result: Result<T, EngineError>,
+    reason: NameRule,
+    what: &str,
+) -> CaseResult {
+    match result {
+        Err(EngineError::InvalidName { reason: got, .. }) if got == reason => Ok(()),
+        other => Err(format!(
+            "{what}: expected InvalidName({reason:?}), got {other:?}"
+        )),
+    }
+}
+
+pub(super) async fn create_dir_returns_entry_matching_stat<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a"));
+    let parent = h.vpath("a")?;
+    let created = h
+        .fs()
+        .create_dir(&parent, "new")
+        .await
+        .map_err(|e| format!("create_dir: {e}"))?;
+    ensure_eq(created.kind, EntryKind::Directory, "the created kind")?;
+    ensure_eq(created.display_name, "new".to_owned(), "the created name")?;
+
+    let target = h.vpath("a/new")?;
+    let stat = stat_ok(h.fs(), &target).await?;
+    ensure_eq(
+        stat.id.clone(),
+        created.id.clone(),
+        "stat and create_dir ids",
+    )?;
+    ensure_eq(stat.kind, EntryKind::Directory, "the stat kind")?;
+
+    let page = list_ok(h.fs(), &parent, opts(false, None, None)).await?;
+    ensure_eq(
+        sorted_names(&page.entries),
+        vec!["new".to_owned()],
+        "the listing",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn create_dir_refuses_a_taken_name<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("a")
+            .file("a/f.txt", b"x")
+            .symlink("a/l", "a/missing"),
+    );
+    let parent = h.vpath("a")?;
+    let taken = h.vpath("a/f.txt")?;
+    expect_already_exists(
+        h.fs().create_dir(&parent, "f.txt").await,
+        &taken,
+        "create_dir onto a file",
+    )?;
+    ensure_eq(
+        stat_ok(h.fs(), &taken).await?.size,
+        Some(1),
+        "the file after a refused create",
+    )?;
+
+    // A dangling link holds the name too, so the create must not write
+    // through it.
+    if factory.capabilities().symlinks {
+        let link = h.vpath("a/l")?;
+        expect_already_exists(
+            h.fs().create_dir(&parent, "l").await,
+            &link,
+            "create_dir onto a dangling link",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) async fn create_dir_reports_the_broken_name_rule<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a"));
+    let parent = h.vpath("a")?;
+    h.counting().clear();
+
+    expect_invalid_name(
+        h.fs().create_dir(&parent, "").await,
+        NameRule::Empty,
+        "an empty name",
+    )?;
+    expect_invalid_name(
+        h.fs().create_dir(&parent, "a/b").await,
+        NameRule::Separator,
+        "a name with a separator",
+    )?;
+    expect_invalid_name(
+        h.fs().create_dir(&parent, ".").await,
+        NameRule::DotOrDotDot,
+        "a dot name",
+    )?;
+    // A rule is checked before any filesystem call: no creating call was made.
+    ensure_eq(
+        h.counting().count(PlatformOp::CreateDir),
+        0,
+        "creating calls for refused names",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn create_dir_missing_or_file_parent<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/f.txt", b"x"));
+
+    let missing = h.vpath("missing")?;
+    expect_not_found(
+        h.fs().create_dir(&missing, "x").await,
+        &missing,
+        "create_dir",
+    )?;
+
+    let file_parent = h.vpath("a/f.txt")?;
+    match h.fs().create_dir(&file_parent, "x").await {
+        Err(EngineError::NotDirectory { path }) if path == file_parent => Ok(()),
+        other => Err(format!(
+            "create_dir inside a file: expected NotDirectory for that path, got {other:?}"
+        )),
+    }
+}
+
+pub(super) async fn create_dir_foreign_provider_never_reaches_platform<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a"));
+    h.counting().clear();
+    let foreign = h.foreign_vpath("a")?;
+    expect_invalid_path(
+        h.fs().create_dir(&foreign, "x").await,
+        &[],
+        "a foreign create_dir",
+    )?;
+    ensure_eq(
+        h.counting().total(),
+        0,
+        "platform calls for a foreign create_dir",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn create_dir_is_reported_by_the_watch<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w"));
+    let dir = h.vpath("w")?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+
+    let created = h
+        .fs()
+        .create_dir(&dir, "sub")
+        .await
+        .map_err(|e| format!("create_dir: {e}"))?;
+    let events = wait_for(
+        &mut handle,
+        |event| matches!(event, ChangeEvent::Created { entry } if entry.display_name == "sub"),
+        "Created for sub",
+    )
+    .await?;
+    let Some(ChangeEvent::Created { entry }) = events.iter().find(
+        |event| matches!(event, ChangeEvent::Created { entry } if entry.display_name == "sub"),
+    ) else {
+        return Err("the Created event for sub is missing".to_owned());
+    };
+    ensure_eq(
+        entry.id.clone(),
+        created.id.clone(),
+        "the watcher and returned ids",
+    )?;
+    ensure_eq(entry.kind, EntryKind::Directory, "the watched kind")?;
+    Ok(())
+}
+
+pub(super) async fn rename_returns_an_entry_with_a_new_id<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/x.txt", b"x"));
+    let source = h.vpath("a/x.txt")?;
+    let before = stat_ok(h.fs(), &source).await?;
+
+    let renamed = h
+        .fs()
+        .rename(&source, "y.txt")
+        .await
+        .map_err(|e| format!("rename: {e}"))?;
+    ensure_eq(renamed.display_name, "y.txt".to_owned(), "the new name")?;
+    ensure(renamed.id != before.id, || {
+        format!("the id did not change: {}", renamed.id)
+    })?;
+    ensure_eq(renamed.kind, EntryKind::File, "the renamed kind")?;
+
+    let target = h.vpath("a/y.txt")?;
+    let stat = stat_ok(h.fs(), &target).await?;
+    ensure_eq(stat.id.clone(), renamed.id.clone(), "stat and rename ids")?;
+    expect_not_found(h.fs().stat(&source).await, &source, "stat of the old name")?;
+
+    let page = list_ok(h.fs(), &h.vpath("a")?, opts(false, None, None)).await?;
+    ensure_eq(
+        sorted_names(&page.entries),
+        vec!["y.txt".to_owned()],
+        "the listing",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn rename_never_replaces<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("a")
+            .dir("a/d1")
+            .dir("a/d2")
+            .file("a/x.txt", b"x")
+            .file("a/y.txt", b"yy"),
+    );
+    let x = h.vpath("a/x.txt")?;
+    let y = h.vpath("a/y.txt")?;
+    let d1 = h.vpath("a/d1")?;
+    let d2 = h.vpath("a/d2")?;
+
+    for (from, to, what) in [
+        (&x, &y, "a file onto a file"),
+        (&d1, &d2, "a directory onto a directory"),
+        (&x, &d2, "a file onto a directory"),
+    ] {
+        expect_already_exists(
+            h.fs()
+                .rename(
+                    from,
+                    to.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
+                )
+                .await,
+            to,
+            what,
+        )?;
+    }
+
+    ensure_eq(
+        stat_ok(h.fs(), &x).await?.size,
+        Some(1),
+        "x.txt after refusals",
+    )?;
+    ensure_eq(
+        stat_ok(h.fs(), &y).await?.size,
+        Some(2),
+        "y.txt after refusals",
+    )?;
+    ensure_eq(
+        stat_ok(h.fs(), &d1).await?.kind,
+        EntryKind::Directory,
+        "d1 after refusals",
+    )?;
+    ensure_eq(
+        stat_ok(h.fs(), &d2).await?.kind,
+        EntryKind::Directory,
+        "d2 after refusals",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn rename_to_the_same_name_is_a_noop<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/x.txt", b"x"));
+    let path = h.vpath("a/x.txt")?;
+    h.counting().clear();
+    let returned = h
+        .fs()
+        .rename(&path, "x.txt")
+        .await
+        .map_err(|e| format!("no-op rename: {e}"))?;
+    let stat = stat_ok(h.fs(), &path).await?;
+    ensure_eq(returned.id.clone(), stat.id.clone(), "the no-op entry")?;
+    ensure_eq(
+        h.counting().count(PlatformOp::RenameNoReplace),
+        0,
+        "rename calls for an unchanged name",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn rename_case_only_leaves_one_entry<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/notes.txt", b"x"));
+    let path = h.vpath("a/notes.txt")?;
+    let renamed = h
+        .fs()
+        .rename(&path, "Notes.txt")
+        .await
+        .map_err(|e| format!("case-only rename: {e}"))?;
+    ensure_eq(
+        renamed.display_name,
+        "Notes.txt".to_owned(),
+        "the new spelling",
+    )?;
+
+    let page = list_ok(h.fs(), &h.vpath("a")?, opts(false, None, None)).await?;
+    // On a case-sensitive filesystem this is an ordinary rename; on NTFS it
+    // proves `MoveFileExW` accepted a target that "exists" as the source.
+    ensure_eq(
+        page.entries.len(),
+        1,
+        "the number of entries after a case-only rename",
+    )?;
+    ensure_eq(
+        sorted_names(&page.entries),
+        vec!["Notes.txt".to_owned()],
+        "the single entry",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn rename_of_a_link_renames_the_link<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("a")
+            .file("a/target.txt", b"t")
+            .symlink("a/l", "a/target.txt"),
+    );
+    let link = h.vpath("a/l")?;
+    let renamed = h
+        .fs()
+        .rename(&link, "moved")
+        .await
+        .map_err(|e| format!("rename of a link: {e}"))?;
+    ensure_eq(renamed.kind, EntryKind::Symlink, "the renamed kind")?;
+    ensure(
+        renamed
+            .symlink_target
+            .as_deref()
+            .is_some_and(|target| target.ends_with("target.txt")),
+        || format!("the link target changed: {:?}", renamed.symlink_target),
+    )?;
+    // The target is untouched.
+    ensure_eq(
+        stat_ok(h.fs(), &h.vpath("a/target.txt")?).await?.size,
+        Some(1),
+        "the link target after the rename",
+    )?;
+    expect_not_found(h.fs().stat(&link).await, &link, "stat of the old link name")?;
+    Ok(())
+}
+
+pub(super) async fn rename_root_and_missing_path<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a"));
+    // The fixture root is an ordinary directory; requirement 7.5 is about a
+    // filesystem root, which is the last ancestor of any path.
+    let fixture_root = h.root_vpath()?;
+    let native_root = fixture_root
+        .as_path()
+        .ancestors()
+        .last()
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| "the fixture root has no ancestors".to_owned())?;
+    let root = VfsPath::new(provider(), native_root)
+        .map_err(|e| format!("cannot build the filesystem root path: {e}"))?;
+    expect_invalid_path(
+        h.fs().rename(&root, "x").await,
+        &["root"],
+        "rename of a root",
+    )?;
+
+    let missing = h.vpath("missing")?;
+    expect_not_found(
+        h.fs().rename(&missing, "x").await,
+        &missing,
+        "rename of a missing path",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn rename_is_reported_by_the_watch_as_renamed<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("w").file("w/a.txt", b"a"));
+    let dir = h.vpath("w")?;
+    let source = h.vpath("w/a.txt")?;
+    let before = stat_ok(h.fs(), &source).await?;
+    let mut handle = open_watch(h.fs(), &dir, WatchOptions::default()).await?;
+
+    let renamed = h
+        .fs()
+        .rename(&source, "a2.txt")
+        .await
+        .map_err(|e| format!("rename: {e}"))?;
+    let events = wait_for(
+        &mut handle,
+        |event| match event {
+            ChangeEvent::Renamed { new_entry, .. } => new_entry.display_name == "a2.txt",
+            _ => false,
+        },
+        "Renamed to a2.txt",
+    )
+    .await?;
+    let Some(ChangeEvent::Renamed { old_id, new_entry, .. }) = events
+        .iter()
+        .find(|event| matches!(event, ChangeEvent::Renamed { new_entry, .. } if new_entry.display_name == "a2.txt"))
+    else {
+        return Err("the Renamed event for a2.txt is missing".to_owned());
+    };
+    ensure_eq(old_id.clone(), before.id, "the old id in the event")?;
+    ensure_eq(new_entry.id.clone(), renamed.id, "the new id in the event")?;
+    Ok(())
+}
+
+/// A copy request into `dest`.
+fn copy_into(sources: Vec<VfsPath>, dest: VfsPath) -> OperationRequest {
+    OperationRequest {
+        kind: OperationKind::Copy,
+        sources,
+        destination: Some(dest),
+    }
+}
+
+/// A move request into `dest`.
+fn move_into(sources: Vec<VfsPath>, dest: VfsPath) -> OperationRequest {
+    OperationRequest {
+        kind: OperationKind::Move,
+        sources,
+        destination: Some(dest),
+    }
+}
+
+/// A permanent delete of `sources`.
+fn delete_of(sources: Vec<VfsPath>) -> OperationRequest {
+    OperationRequest {
+        kind: OperationKind::DeletePermanently,
+        sources,
+        destination: None,
+    }
+}
+
+/// A Trash request for `sources`.
+fn trash_of(sources: Vec<VfsPath>) -> OperationRequest {
+    OperationRequest {
+        kind: OperationKind::Trash,
+        sources,
+        destination: None,
+    }
+}
+
+pub(super) async fn start_rejects_a_destination_inside_a_source<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new().dir("a").dir("a/inner").file("a/f.txt", b"x"),
+    );
+    let err = h
+        .fs()
+        .start(copy_into(vec![h.vpath("a")?], h.vpath("a/inner")?))
+        .await
+        .expect_err("a destination inside its source must be refused");
+    ensure(
+        matches!(err, EngineError::DestinationInsideSource { .. }),
+        || format!("expected DestinationInsideSource, got {err:?}"),
+    )?;
+
+    let creating = [
+        PlatformOp::CreateDir,
+        PlatformOp::CreateNew,
+        PlatformOp::RenameNoReplace,
+        PlatformOp::CreateSymlink,
+    ];
+    let touched: usize = creating.iter().map(|op| h.counting().count(*op)).sum();
+    ensure_eq(touched, 0, "creating calls after a refused request")?;
+    Ok(())
+}
+
+pub(super) async fn start_rejects_bad_destinations<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("f.txt", b"x"));
+    let source = h.vpath("f.txt")?;
+
+    let missing = h.vpath("a/missing")?;
+    expect_not_found(
+        h.fs()
+            .start(copy_into(vec![source.clone()], missing.clone()))
+            .await,
+        &missing,
+        "start with a missing destination",
+    )?;
+
+    let file = h.vpath("f.txt")?;
+    let refused = h.fs().start(copy_into(vec![source], file)).await;
+    ensure(
+        matches!(refused, Err(EngineError::NotDirectory { .. })),
+        || format!("expected NotDirectory for a file destination, got {refused:?}"),
+    )?;
+    Ok(())
+}
+
+pub(super) async fn start_collapses_duplicates_and_nesting<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("d")
+            .file("d/x.txt", b"x")
+            .file("a.txt", b"a")
+            .dir("dst")
+            .dir("dst2"),
+    );
+    let file = h.vpath("a.txt")?;
+    let dir = h.vpath("d")?;
+    let nested = h.vpath("d/x.txt")?;
+
+    // A Copy keeps a nested source: the caller asked for two copies.
+    let events = run_operation(
+        h.fs(),
+        copy_into(
+            vec![file.clone(), file, dir.clone(), nested.clone()],
+            h.vpath("dst")?,
+        ),
+    )
+    .await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(
+        completed_names(&summary),
+        vec!["a.txt".to_owned(), "d".to_owned(), "x.txt".to_owned()],
+        "completed sources of a copy",
+    )?;
+    let dst = h.vpath("dst")?;
+    ensure_eq(
+        names_in(h.fs(), &dst).await?,
+        vec!["a.txt".to_owned(), "d".to_owned(), "x.txt".to_owned()],
+        "the copy destination",
+    )?;
+    let leaf = stat_ok(h.fs(), &h.vpath("dst/d/x.txt")?).await?;
+    ensure_eq(leaf.kind, EntryKind::File, "the nested file")?;
+
+    // A Move drops a source strictly inside another source.
+    let events = run_operation(h.fs(), move_into(vec![dir, nested], h.vpath("dst2")?)).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(
+        completed_names(&summary),
+        vec!["d".to_owned()],
+        "completed sources of a move",
+    )?;
+    let dst2 = h.vpath("dst2")?;
+    ensure_eq(
+        names_in(h.fs(), &dst2).await?,
+        vec!["d".to_owned()],
+        "the move destination",
+    )?;
+    let leaf = stat_ok(h.fs(), &h.vpath("dst2/d/x.txt")?).await?;
+    ensure_eq(leaf.kind, EntryKind::File, "the moved nested file")?;
+    Ok(())
+}
+
+pub(super) async fn start_with_no_sources_finishes_at_once<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("dst"));
+    let events = run_operation(h.fs(), copy_into(Vec::new(), h.vpath("dst")?)).await?;
+    let summary = summary_of(&events)?;
+    ensure(summary.completed.is_empty(), || {
+        format!("an empty request completed {:?}", summary.completed)
+    })?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+    ensure_eq(summary.skipped, 0, "skipped entries")?;
+    ensure(!summary.cancelled, || {
+        "an empty request was cancelled".to_owned()
+    })?;
+    Ok(())
+}
+
+pub(super) async fn copy_into_its_own_folder_keeps_both<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new().dir("a").file("a/report.pdf", b"one"),
+    );
+    let dest = h.vpath("a")?;
+    run_operation(
+        h.fs(),
+        copy_into(vec![h.vpath("a/report.pdf")?], dest.clone()),
+    )
+    .await?;
+    run_operation(
+        h.fs(),
+        copy_into(vec![h.vpath("a/report.pdf")?], dest.clone()),
+    )
+    .await?;
+    ensure_eq(
+        names_in(h.fs(), &dest).await?,
+        vec![
+            "report (1).pdf".to_owned(),
+            "report (2).pdf".to_owned(),
+            "report.pdf".to_owned(),
+        ],
+        "the folder after two copies into itself",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn copy_conflict_names_follow_the_table<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("a")
+            .dir("dst")
+            .file("a/report.pdf", b"new")
+            .file("dst/report.pdf", b"old")
+            .file("dst/report (1).pdf", b"older"),
+    );
+    let events = run_operation(
+        h.fs(),
+        copy_into(vec![h.vpath("a/report.pdf")?], h.vpath("dst")?),
+    )
+    .await?;
+    summary_of(&events)?;
+    let dst = h.vpath("dst")?;
+    ensure_eq(
+        names_in(h.fs(), &dst).await?,
+        vec![
+            "report (1).pdf".to_owned(),
+            "report (2).pdf".to_owned(),
+            "report.pdf".to_owned(),
+        ],
+        "the destination",
+    )?;
+    let copied = read_ok(h.fs(), &h.vpath("dst/report (2).pdf")?, 0, 64).await?;
+    ensure_eq(copied.bytes, b"new".to_vec(), "the copied bytes")?;
+    Ok(())
+}
+
+pub(super) async fn copy_of_a_tree_is_exact<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("src")
+            .dir("src/sub")
+            .file("src/a.txt", b"hello")
+            .file("src/sub/b.bin", [0u8, 1, 2])
+            .file("src/sub/empty", b"")
+            .dir("dst"),
+    );
+    let events = run_operation(h.fs(), copy_into(vec![h.vpath("src")?], h.vpath("dst")?)).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+    ensure_eq(
+        completed_names(&summary),
+        vec!["src".to_owned()],
+        "completed sources",
+    )?;
+
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst")?).await?,
+        vec!["src".to_owned()],
+        "the destination",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst/src")?).await?,
+        vec!["a.txt".to_owned(), "sub".to_owned()],
+        "the copied root",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst/src/sub")?).await?,
+        vec!["b.bin".to_owned(), "empty".to_owned()],
+        "the copied subdirectory",
+    )?;
+    let text = read_ok(h.fs(), &h.vpath("dst/src/a.txt")?, 0, 64).await?;
+    ensure_eq(text.bytes, b"hello".to_vec(), "the copied text")?;
+    let binary = read_ok(h.fs(), &h.vpath("dst/src/sub/b.bin")?, 0, 64).await?;
+    ensure_eq(binary.bytes, vec![0, 1, 2], "the copied binary")?;
+    let empty = read_ok(h.fs(), &h.vpath("dst/src/sub/empty")?, 0, 64).await?;
+    ensure(empty.bytes.is_empty(), || {
+        format!("the empty file copied {:?} bytes", empty.bytes)
+    })?;
+    Ok(())
+}
+
+pub(super) async fn copy_recreates_links_as_links<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("src")
+            .dir("dst")
+            .file("src/f.txt", b"x")
+            .symlink("src/l", "f.txt")
+            .symlink("src/dangling", "missing"),
+    );
+    let events = run_operation(h.fs(), copy_into(vec![h.vpath("src")?], h.vpath("dst")?)).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+
+    let original = stat_ok(h.fs(), &h.vpath("src/l")?).await?;
+    let link = stat_ok(h.fs(), &h.vpath("dst/src/l")?).await?;
+    ensure_eq(link.kind, EntryKind::Symlink, "the copied link kind")?;
+    ensure_eq(
+        link.symlink_target,
+        original.symlink_target,
+        "the copied link target",
+    )?;
+    let original = stat_ok(h.fs(), &h.vpath("src/dangling")?).await?;
+    let dangling = stat_ok(h.fs(), &h.vpath("dst/src/dangling")?).await?;
+    ensure_eq(dangling.kind, EntryKind::Symlink, "the dangling link kind")?;
+    ensure_eq(
+        dangling.symlink_target,
+        original.symlink_target,
+        "the dangling link target",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn copy_skips_a_special_file_without_opening_it<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("src")
+            .dir("dst")
+            .file("src/keep.txt", b"k")
+            .special("src/fifo"),
+    );
+    let events = run_operation(h.fs(), copy_into(vec![h.vpath("src")?], h.vpath("dst")?)).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+    ensure_eq(summary.skipped, 1, "skipped entries")?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst/src")?).await?,
+        vec!["keep.txt".to_owned()],
+        "the copied folder",
+    )?;
+
+    let fifo = h.native("src/fifo");
+    let opened = h.counting().paths(PlatformOp::OpenRead);
+    ensure(!opened.iter().any(|path| path == &fifo), || {
+        format!("the special file was opened: {opened:?}")
+    })?;
+    Ok(())
+}
+
+pub(super) async fn copy_keeps_the_readonly_flag<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("src")
+            .dir("dst")
+            .readonly_file("src/ro.txt", b"r"),
+    );
+    let events = run_operation(h.fs(), copy_into(vec![h.vpath("src")?], h.vpath("dst")?)).await?;
+    summary_of(&events)?;
+    let entry = stat_ok(h.fs(), &h.vpath("dst/src/ro.txt")?).await?;
+    ensure(entry.readonly, || {
+        "the copied file is not read-only".to_owned()
+    })?;
+    Ok(())
+}
+
+pub(super) async fn copy_missing_source_fails_only_that_item<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("dst").file("a.txt", b"a"));
+    let events = run_operation(
+        h.fs(),
+        copy_into(
+            vec![h.vpath("a.txt")?, h.vpath("missing.txt")?],
+            h.vpath("dst")?,
+        ),
+    )
+    .await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 1, "failed items")?;
+    ensure_eq(
+        completed_names(&summary),
+        vec!["a.txt".to_owned()],
+        "completed sources",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst")?).await?,
+        vec!["a.txt".to_owned()],
+        "the destination",
+    )?;
+
+    let failed = events.iter().find_map(|event| match event {
+        OperationEvent::ItemFailed { source, error, .. } => Some((source, error)),
+        _ => None,
+    });
+    let (source, error) = failed.ok_or_else(|| "no ItemFailed event".to_owned())?;
+    ensure_eq(
+        source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        Some("missing.txt".to_owned()),
+        "the failed source",
+    )?;
+    ensure(matches!(error, EngineError::NotFound { .. }), || {
+        format!("expected NotFound for the missing source, got {error:?}")
+    })?;
+    Ok(())
+}
+
+pub(super) async fn operation_finishes_exactly_once_and_last<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new().dir("dst").file("a", b"a").file("b", b"b"),
+    );
+    let events = run_operation(
+        h.fs(),
+        copy_into(vec![h.vpath("a")?, h.vpath("b")?], h.vpath("dst")?),
+    )
+    .await?;
+    let finished = events
+        .iter()
+        .filter(|event| matches!(event, OperationEvent::Finished(_)))
+        .count();
+    ensure_eq(finished, 1, "Finished events")?;
+    ensure(
+        matches!(events.last(), Some(OperationEvent::Finished(_))),
+        || "Finished is not the last event".to_owned(),
+    )?;
+    for event in &events {
+        if let OperationEvent::Progress {
+            items_done,
+            items_total,
+            bytes_done,
+            bytes_total,
+            ..
+        } = event
+        {
+            ensure(*items_done <= *items_total, || {
+                format!("items_done {items_done} exceeds items_total {items_total}")
+            })?;
+            ensure(*bytes_done <= *bytes_total, || {
+                format!("bytes_done {bytes_done} exceeds bytes_total {bytes_total}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn move_on_one_device_is_a_rename<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("f.txt", b"f"));
+    let events = run_operation(h.fs(), move_into(vec![h.vpath("f.txt")?], h.vpath("a")?)).await?;
+    summary_of(&events)?;
+    ensure_eq(
+        h.counting().count(PlatformOp::OpenRead),
+        0,
+        "file opens on a same-device move",
+    )?;
+    ensure(h.counting().count(PlatformOp::RenameNoReplace) >= 1, || {
+        "no rename was recorded".to_owned()
+    })?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("a")?).await?,
+        vec!["f.txt".to_owned()],
+        "the destination",
+    )?;
+    let source = h.vpath("f.txt")?;
+    expect_not_found(
+        h.fs().stat(&source).await,
+        &source,
+        "stat of the moved source",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn move_into_its_own_folder_is_a_noop<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/f.txt", b"f"));
+    let events = run_operation(h.fs(), move_into(vec![h.vpath("a/f.txt")?], h.vpath("a")?)).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(
+        completed_names(&summary),
+        vec!["f.txt".to_owned()],
+        "completed sources",
+    )?;
+    ensure_eq(
+        h.counting().count(PlatformOp::RenameNoReplace),
+        0,
+        "renames for a no-op move",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("a")?).await?,
+        vec!["f.txt".to_owned()],
+        "the folder",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn move_keeps_both_on_conflict<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("src")
+            .dir("dst")
+            .file("src/f", b"new")
+            .file("dst/f", b"old"),
+    );
+    let events = run_operation(h.fs(), move_into(vec![h.vpath("src/f")?], h.vpath("dst")?)).await?;
+    summary_of(&events)?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst")?).await?,
+        vec!["f".to_owned(), "f (1)".to_owned()],
+        "the destination",
+    )?;
+    let kept = read_ok(h.fs(), &h.vpath("dst/f")?, 0, 64).await?;
+    ensure_eq(kept.bytes, b"old".to_vec(), "the kept bytes")?;
+    let moved = read_ok(h.fs(), &h.vpath("dst/f (1)")?, 0, 64).await?;
+    ensure_eq(moved.bytes, b"new".to_vec(), "the moved bytes")?;
+    Ok(())
+}
+
+pub(super) async fn move_across_devices_leaves_one_copy<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("dst")
+            .other_device("src")
+            .file("src/f.txt", b"hello"),
+    );
+    let events = run_operation(
+        h.fs(),
+        move_into(vec![h.vpath("src/f.txt")?], h.vpath("dst")?),
+    )
+    .await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("dst")?).await?,
+        vec!["f.txt".to_owned()],
+        "the destination",
+    )?;
+    let copied = read_ok(h.fs(), &h.vpath("dst/f.txt")?, 0, 64).await?;
+    ensure_eq(copied.bytes, b"hello".to_vec(), "the copied bytes")?;
+    let source = h.vpath("src/f.txt")?;
+    expect_not_found(
+        h.fs().stat(&source).await,
+        &source,
+        "stat of the moved source",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn delete_permanently_removes_the_tree<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("gone")
+            .dir("gone/sub")
+            .file("gone/sub/f", b"x")
+            .file("gone/a", b"a"),
+    );
+    let events = run_operation(h.fs(), delete_of(vec![h.vpath("gone")?])).await?;
+    summary_of(&events)?;
+    let gone = h.vpath("gone")?;
+    expect_not_found(
+        h.fs().stat(&gone).await,
+        &gone,
+        "stat after a permanent delete",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &h.root_vpath()?).await?,
+        Vec::<String>::new(),
+        "the fixture root",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn delete_permanently_keeps_link_targets<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("gone")
+            .file("target.txt", b"t")
+            .symlink("gone/l", "../target.txt"),
+    );
+    let events = run_operation(h.fs(), delete_of(vec![h.vpath("gone")?])).await?;
+    summary_of(&events)?;
+    let target = stat_ok(h.fs(), &h.vpath("target.txt")?).await?;
+    ensure_eq(target.kind, EntryKind::File, "the link target")?;
+    let link = h.vpath("gone/l")?;
+    expect_not_found(h.fs().stat(&link).await, &link, "stat of the deleted link")?;
+    Ok(())
+}
+
+pub(super) async fn delete_permanently_removes_a_readonly_file<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().readonly_file("ro.txt", b"r"));
+    let events = run_operation(h.fs(), delete_of(vec![h.vpath("ro.txt")?])).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+    let ro = h.vpath("ro.txt")?;
+    expect_not_found(
+        h.fs().stat(&ro).await,
+        &ro,
+        "stat after deleting a read-only file",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn trash_removes_the_entry_from_its_folder<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("a").file("a/f.txt", b"f"));
+    let events = run_operation(h.fs(), trash_of(vec![h.vpath("a/f.txt")?])).await?;
+    let summary = summary_of(&events)?;
+    ensure_eq(summary.failed, 0, "failed items")?;
+    ensure_eq(
+        names_in(h.fs(), &h.vpath("a")?).await?,
+        Vec::<String>::new(),
+        "the folder after trashing its only entry",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn cancel_twice_and_drop_are_harmless<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("src")
+            .dir("dst")
+            .file("src/a", vec![b'a'; 4096]),
+    );
+    let handle = h
+        .fs()
+        .start(copy_into(vec![h.vpath("src")?], h.vpath("dst")?))
+        .await
+        .map_err(|e| format!("start: {e}"))?;
+    handle.cancel();
+    handle.cancel();
+    drop(handle);
+
+    // The provider still serves a later operation.
+    let events = run_operation(h.fs(), delete_of(vec![h.vpath("dst")?])).await?;
+    summary_of(&events)?;
+    Ok(())
 }
