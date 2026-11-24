@@ -888,17 +888,24 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   behaviour there is to delete permanently, which must never happen
   silently. The platform returns `Unsupported { operation: "trash" }` for
   entries on a `Removable` or `Network` root without calling the shell, and the
-  shell then asks for a permanent delete. Whether `trash` 5.4 can delete
-  permanently without asking on a fixed drive whose Recycle Bin is disabled or
-  full is **not yet observed**: `tests/recycle_bin.rs` pins both cases with
-  `NukeOnDelete` and `MaxCapacity`, restoring the old values afterwards, and
-  records whether the entry was kept, recycled, or deleted. That test must run
-  in the Windows VM, which only sees pushed commits. No registry pre-check is
-  added until the run shows a silent permanent delete.
+  shell then asks for a permanent delete. **Observed in the VM** (Windows 11
+  Pro build 26300, standard user `dev`): with `NukeOnDelete = 1`, and separately
+  with `MaxCapacity = 1`, the entry stays and the Trash operation fails, so no
+  registry pre-check is needed. The round trip is observed too:
+  `tests/recycle_bin.rs` trashed a uniquely named file and found it in the
+  Recycle Bin by name and original parent before purging exactly that item.
 - Creating a symbolic link needs `SeCreateSymbolicLinkPrivilege` or Developer
   Mode. Without it, copying a link is `Skipped` with `PermissionDenied`.
   Junctions are `Skipped` with `Unsupported { operation: "copy.junction" }` in
-  v0.2; moving one on the same volume is a rename and works.
+  v0.2; moving one on the same volume is a rename and works. With Developer
+  Mode a standard user can create a link but Windows 11 24H2 and later still
+  refuses to **traverse** it (`ERROR_UNTRUSTED_MOUNT_POINT`, os error 448), so
+  the copy keeps the link and its target text while reading through it may
+  fail on the host.
+- Creating a directory whose parent is a file is `NotDirectory`, not `NotFound`:
+  `CreateDirectoryW` reports `ERROR_PATH_NOT_FOUND` for both a missing parent
+  and a file parent, so a `NotFound` result re-checks the immediate parent
+  before it is reported.
 - Deleting a file opened elsewhere without `FILE_SHARE_DELETE` fails with
   `Io { kind: Busy }`.
 - Verbatim paths (`\\?\`) are accepted by `VfsPath` but not lexically folded: the OS

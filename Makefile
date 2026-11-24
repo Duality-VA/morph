@@ -30,7 +30,7 @@ help:
 		'  make fmt              Format Rust sources' \
 		'  make fmt-check        Check formatting' \
 		'  make clippy           Run Clippy with warnings as errors' \
-		'  make test             Run workspace tests' \
+		'  make test             Run workspace tests (nextest: all cores)' \
 		'  make test-windows-vm  Run tests on Windows in a local QEMU VM' \
 		'                        ARGS="-p engine-fs-local" for a fast loop' \
 		'  make vm-status        Windows VM state and the last run' \
@@ -65,8 +65,18 @@ fmt-check:
 clippy:
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 
+# cargo-nextest runs every test as its own process and schedules all test
+# binaries concurrently across every core. Plain `cargo test` runs one test
+# binary at a time, which leaves cores idle while a long test finishes.
+# Falls back to cargo test when nextest is not installed (in the Nix dev
+# shell it is: flake.nix adds pkgs.cargo-nextest).
 test:
-	$(CARGO) test --workspace
+	if $(CARGO) nextest --version >/dev/null 2>&1; then \
+		$(CARGO) nextest run --workspace; \
+	else \
+		echo 'cargo-nextest not found; falling back to plain cargo test'; \
+		$(CARGO) test --workspace; \
+	fi
 
 # The Windows suite needs a real Windows kernel, so it runs in a local QEMU VM
 # (tests/vm/windows/README.md). Linux host only: it needs KVM.

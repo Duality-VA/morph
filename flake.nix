@@ -77,7 +77,7 @@
           linuxDeps = linuxDependencies pkgs;
         in {
           default = pkgs.mkShell {
-            packages = [ rust ] ++ linuxDeps;
+            packages = [ rust pkgs.cargo-nextest ] ++ linuxDeps;
 
             shellHook = ''
               export RUST_BACKTRACE=1

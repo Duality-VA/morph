@@ -251,10 +251,25 @@ fn copy_recreates_a_file_symlink() {
     let copied = dst.join("src/link.txt");
     let target = fs::read_link(&copied).expect("the copied link");
     assert_eq!(target, PathBuf::from("file.txt"));
-    assert_eq!(
-        fs::read(&copied).expect("reading through the copied link"),
-        b"target".to_vec()
+    assert!(
+        fs::symlink_metadata(&copied)
+            .expect("metadata of the copied link")
+            .file_type()
+            .is_symlink(),
+        "the copied entry is not a link"
     );
+    // Windows 11 24H2+ lets a standard user create a link but refuses to
+    // traverse it (`ERROR_UNTRUSTED_MOUNT_POINT`). The link itself is what this
+    // case checks; traversing it is the contract suite's separate concern.
+    match fs::read(&copied) {
+        Ok(bytes) => assert_eq!(bytes, b"target".to_vec()),
+        Err(err) if err.raw_os_error() == Some(448) => {
+            eprintln!(
+                "note: this host refuses to traverse the copied link (os error 448); its target text is correct"
+            );
+        }
+        Err(err) => panic!("reading through the copied link: {err}"),
+    }
 }
 
 #[test]

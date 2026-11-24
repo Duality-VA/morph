@@ -50,10 +50,33 @@ const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 ///
 /// Anything already at `path` — including a dangling link — is
 /// [`PlatformError::AlreadyExists`]; a missing parent is
-/// [`PlatformError::NotFound`].
+/// [`PlatformError::NotFound`]. A parent that exists but is a file is
+/// [`PlatformError::NotDirectory`]: `CreateDirectoryW` reports
+/// `ERROR_PATH_NOT_FOUND` for that case too, so the parent is checked before
+/// that code is turned into `NotFound`.
 pub(crate) fn create_dir(path: &Path) -> PlatformResult<()> {
     let native = to_verbatim(path);
-    std::fs::create_dir(native.as_ref()).map_err(|err| platform_error(&err))
+    match std::fs::create_dir(native.as_ref()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if file_parent(path) {
+                Err(PlatformError::NotDirectory)
+            } else {
+                Err(platform_error(&err))
+            }
+        }
+        Err(err) => Err(platform_error(&err)),
+    }
+}
+
+/// Whether `path`'s immediate parent exists and is not a directory.
+fn file_parent(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    std::fs::symlink_metadata(to_verbatim(parent).as_ref())
+        .map(|meta| !meta.is_dir())
+        .unwrap_or(false)
 }
 
 /// Renames `from` to `to`, never replacing an existing `to`.

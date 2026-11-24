@@ -132,7 +132,7 @@ proptest! {
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_core::{
     EngineError, EntryKind, ListOptions, OperationEvent, OperationKind, OperationRequest,
@@ -474,13 +474,42 @@ proptest! {
         let mut handle = runtime
             .block_on(fs.start(copy_request(vec![vp("src")])))
             .expect("start");
-        if !gate.wait_for_waiter(Duration::from_secs(5)) {
+        // Wait until the copy either reaches the held write or finishes first.
+        // A tree can generate fewer than `k` writes, and such a copy never
+        // touches the gate: blocking on `wait_for_waiter` would burn its full
+        // timeout on every such case. So poll both signals instead. The
+        // event stream is a cancel-safe `tokio` channel, so timing out one
+        // `next` poll drops no event.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut events = Vec::new();
+        let held = loop {
+            if gate.waiting() > 0 {
+                break true;
+            }
+            if Instant::now() > deadline {
+                prop_assert!(false, "copy reached neither write {k} nor Finished");
+            }
+            match runtime.block_on(async {
+                tokio::time::timeout(Duration::from_millis(5), handle.next()).await
+            }) {
+                Ok(Some(event)) => {
+                    let finished = matches!(event, OperationEvent::Finished(_));
+                    events.push(event);
+                    if finished {
+                        break false;
+                    }
+                }
+                Ok(None) => break false,
+                Err(_elapsed) => {} // No event yet: look at the gate again.
+            }
+        };
+        if !held {
             // The copy finished before the held write: nothing to cancel.
             return Ok(());
         }
         handle.cancel();
         gate.release();
-        let events = drain(&runtime, &mut handle);
+        events.extend(drain(&runtime, &mut handle));
         if summary(&events).cancelled {
             let after = runtime
                 .block_on(snapshot(&fs, &vp("dst")))
