@@ -121,6 +121,7 @@ pub(crate) struct TestConfig {
 struct PluginMeta {
     manifest: Manifest,
     dir: PathBuf,
+    test: TestConfig,
 }
 
 struct Worker {
@@ -167,6 +168,7 @@ impl Runtime {
             plugins.push(PluginMeta {
                 manifest: discovered.manifest,
                 dir: discovered.dir,
+                test: test_config(&config, &id),
             });
         }
         for diagnostic in discovery.diagnostics {
@@ -186,7 +188,7 @@ impl Runtime {
         for meta in &plugins {
             let id = meta.manifest.id().clone();
             seqs.insert(id.clone(), 0);
-            let test = test_config(&config, &id);
+            let test = meta.test;
             match worker::spawn(
                 id.clone(),
                 meta.dir.clone(),
@@ -369,6 +371,7 @@ impl Runtime {
             .ok_or_else(|| protocol(plugin, "unknown plugin"))?;
         let dir = meta.dir.clone();
         let entry = meta.manifest.entry().to_owned();
+        let test = meta.test;
 
         if let Some(mut worker) = self.workers.remove(plugin)
             && let Some(join) = worker.join.take()
@@ -383,7 +386,6 @@ impl Runtime {
             );
         }
 
-        let test = TestConfig::default();
         let (sender, join) = worker::spawn(
             plugin.clone(),
             dir,

@@ -36,7 +36,6 @@ mlua = { version = "0.12", features = ["lua54", "vendored"] }
 notify = { version = "9.0", default-features = false }
 proptest = "1.12"
 rustix = { version = "1.1", features = ["fs", "event"] }
-serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false }

@@ -46,6 +46,7 @@ impl ScrapeBatch {
 }
 
 /// One request to a plugin worker.
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Request {
     /// Load the entry script.

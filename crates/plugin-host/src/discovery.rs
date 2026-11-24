@@ -8,12 +8,13 @@
 //! One bad plugin produces a diagnostic and never stops the scan (`plugin.md`
 //! §5.3).
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::RuntimeError;
 use crate::diagnostics::{Diagnostic, Severity};
-use crate::manifest::{Manifest, ParsedManifest, UnknownKey, parse_manifest};
+use crate::manifest::{Manifest, ParsedManifest, UnknownKey, entry_path_from, parse_manifest};
 
 /// The result of scanning every plugin root.
 #[derive(Clone, Debug, Default)]
@@ -35,18 +36,15 @@ pub struct DiscoveredPlugin {
     pub warnings: Vec<UnknownKey>,
 }
 
-/// A candidate produced by scanning, before id matching and duplicate resolution.
-///
-/// Exposed for the planning property test; not part of the public API.
-#[doc(hidden)]
+/// A scanned candidate, before id matching and duplicate resolution.
 #[derive(Debug)]
-pub struct Candidate {
+pub(crate) struct Candidate {
     /// Index of the root that produced the candidate; lower wins on duplicates.
-    pub root_index: usize,
+    pub(crate) root_index: usize,
     /// The candidate's directory.
-    pub dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// The parsed manifest, or the reason it was rejected.
-    pub parsed: Result<ParsedManifest, RuntimeError>,
+    pub(crate) parsed: Result<ParsedManifest, RuntimeError>,
 }
 
 /// Scans `roots` in order. This function performs blocking filesystem calls and
@@ -126,8 +124,7 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
 /// The first candidate per id in root order wins; the rest produce diagnostics.
 /// Accepted plugins are sorted by id. Kept pure so the property test can drive
 /// it with generated candidate orders.
-#[doc(hidden)]
-pub fn plan(candidates: Vec<Candidate>) -> (Vec<DiscoveredPlugin>, Vec<Diagnostic>) {
+pub(crate) fn plan(candidates: Vec<Candidate>) -> (Vec<DiscoveredPlugin>, Vec<Diagnostic>) {
     let mut candidates = candidates;
     candidates.sort_by(|left, right| {
         left.root_index
@@ -137,7 +134,7 @@ pub fn plan(candidates: Vec<Candidate>) -> (Vec<DiscoveredPlugin>, Vec<Diagnosti
 
     let mut diagnostics = Vec::new();
     let mut accepted: Vec<DiscoveredPlugin> = Vec::new();
-    let mut seen: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
 
     for candidate in candidates {
         match candidate.parsed {
@@ -162,7 +159,7 @@ pub fn plan(candidates: Vec<Candidate>) -> (Vec<DiscoveredPlugin>, Vec<Diagnosti
                     continue;
                 }
 
-                if let Some((_, first_path)) = seen.iter().find(|(seen_id, _)| seen_id == id) {
+                if let Some(first_path) = seen.get(id) {
                     diagnostics.push(Diagnostic::runtime(
                         Severity::Warning,
                         format!(
@@ -174,7 +171,7 @@ pub fn plan(candidates: Vec<Candidate>) -> (Vec<DiscoveredPlugin>, Vec<Diagnosti
                     continue;
                 }
 
-                seen.push((id.to_owned(), manifest_path));
+                seen.insert(id.to_owned(), manifest_path);
                 accepted.push(DiscoveredPlugin {
                     manifest: parsed.manifest,
                     dir: candidate.dir,
@@ -193,33 +190,78 @@ fn load_candidate(dir: &Path, manifest_path: &Path) -> Result<ParsedManifest, Ru
         RuntimeError::manifest(manifest_path, format!("cannot read the manifest: {error}"))
     })?;
     let parsed = parse_manifest(manifest_path, &text)?;
-    check_entry(dir, &parsed.manifest)
+    resolve_entry(dir, parsed.manifest.entry(), false, None)
         .map_err(|reason| RuntimeError::manifest(manifest_path, reason))?;
     Ok(parsed)
 }
 
-fn check_entry(dir: &Path, manifest: &Manifest) -> Result<(), String> {
+/// Resolves a plugin-relative path and proves it stays inside `dir`.
+///
+/// This is the single containment validator used by discovery (which checks
+/// containment only) and by the sandbox (which additionally enforces the exact
+/// on-disk case and a source-size cap at load time).
+pub(crate) fn resolve_entry(
+    dir: &Path,
+    entry: &str,
+    enforce_case: bool,
+    max_bytes: Option<u64>,
+) -> Result<PathBuf, String> {
     let canonical_dir = std::fs::canonicalize(dir)
         .map_err(|error| format!("cannot resolve the plugin directory: {error}"))?;
-    let entry = manifest.entry_path();
-    let target = dir.join(&entry);
-    let canonical_target = std::fs::canonicalize(&target)
-        .map_err(|error| format!("entry {:?} cannot be resolved: {error}", manifest.entry()))?;
+    let target = dir.join(entry_path_from(entry));
+    let canonical = std::fs::canonicalize(&target)
+        .map_err(|error| format!("{entry:?} cannot be resolved: {error}"))?;
 
-    if !canonical_target.starts_with(&canonical_dir) {
-        return Err(format!(
-            "entry {:?} resolves outside the plugin directory",
-            manifest.entry()
-        ));
+    if !canonical.starts_with(&canonical_dir) {
+        return Err(format!("{entry:?} resolves outside the plugin directory"));
     }
 
-    let metadata = std::fs::metadata(&canonical_target)
-        .map_err(|error| format!("entry {:?} cannot be inspected: {error}", manifest.entry()))?;
+    let metadata = std::fs::metadata(&canonical)
+        .map_err(|error| format!("{entry:?} cannot be inspected: {error}"))?;
     if !metadata.is_file() {
-        return Err(format!(
-            "entry {:?} is not a regular file",
-            manifest.entry()
-        ));
+        return Err(format!("{entry:?} is not a regular file"));
+    }
+    if let Some(max_bytes) = max_bytes
+        && metadata.len() > max_bytes
+    {
+        return Err(format!("{entry:?} is larger than {max_bytes} bytes"));
+    }
+
+    if enforce_case {
+        let expected: Vec<String> = entry.split('/').map(str::to_owned).collect();
+        check_case(&canonical_dir, &expected, entry)?;
+    }
+    Ok(canonical)
+}
+
+/// Compares the requested components with the names stored on disk.
+pub(crate) fn check_case(
+    canonical_dir: &Path,
+    expected: &[String],
+    label: &str,
+) -> Result<(), String> {
+    let mut current = canonical_dir.to_path_buf();
+    for expected in expected {
+        let entries = std::fs::read_dir(&current)
+            .map_err(|error| format!("cannot read {}: {error}", current.display()))?;
+        let names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+
+        if names.iter().any(|name| name == expected) {
+            current.push(expected);
+            continue;
+        }
+        if let Some(actual) = names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(expected))
+        {
+            return Err(format!(
+                "{label:?} is stored as {actual:?} on disk; the manifest says {expected:?}"
+            ));
+        }
+        return Err(format!("{label:?} component {expected:?} was not found"));
     }
     Ok(())
 }

@@ -45,7 +45,7 @@ plugins.
 ## Tasks
 
 - [x] 1. Add runtime dependencies and wiring
-  - Add `mlua` (`lua54`, `vendored`), `toml`, `serde`, `thiserror` to `plugin-host`
+  - Add `mlua` (`lua54`, `vendored`), `toml`, `thiserror` to `plugin-host`
   - Add `proptest` as a dev-dependency in `plugin-host`
   - Pin every third-party version once in the workspace and reference it with `workspace = true`
   - `tokio` was deferred and is added by task 2
@@ -54,7 +54,7 @@ plugins.
 
 - [x] 2. Add `tokio` to `plugin-host`
   - In `crates/plugin-host/Cargo.toml` add `tokio = { workspace = true, default-features = false, features = ["sync"] }`, using the workspace pin (1.54); enable no other feature
-  - Confirm the dependency list is exactly `engine-core`, `mlua`, `serde`, `thiserror`, `toml`, `tokio` (all `workspace = true`) plus dev-dependencies, with no `iced`, `view-host`, `app`, `engine-fs-local`, or platform crate (`cargo tree -p plugin-host -e normal`)
+  - Confirm the dependency list is exactly `engine-core`, `mlua`, `thiserror`, `toml`, `tokio` (all `workspace = true`) plus dev-dependencies, with no `iced`, `view-host`, `app`, `engine-fs-local`, or platform crate (`cargo tree -p plugin-host -e normal`)
   - Confirm `cargo check --workspace` passes and no crate was added to the workspace
   - _Requirements: 15.1, 15.2, 15.7, 5.3_
 
@@ -184,7 +184,7 @@ plugins.
 - [x] 10. Build the sandbox, host API, and restricted `require`
   - [x] 10.1 Complete `sandbox::build`
     - Open only `STRING | TABLE | MATH | UTF8` (no `PACKAGE`, `COROUTINE`, `IO`, `OS`, `DEBUG`), so no `package` table, `package.path`, `package.cpath`, `package.searchers`, `package.preload`, or `package.loadlib` exists
-    - Remove `dofile`, `loadfile`, `load` from `_G`; also remove `collectgarbage` and `string.dump` (A-18 / N7)
+    - Remove `dofile`, `loadfile`, `load`, `collectgarbage`, `rawset`, `rawget`, `warn` from `_G`; also remove `string.dump` (A-18 / N7)
     - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.6, 7.7_
   - [x] 10.2 Implement `host_api`: `print`, `log`, `host`
     - `print(...)`: `tostring` of each argument joined by `\t`, recorded as an info diagnostic; nothing written to stdout
@@ -201,7 +201,7 @@ plugins.
     - Route the entry script through the same contain/read/load steps
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 7.6, 15.6_
   - [x] 10.4 Write sandbox tests in `crates/plugin-host/tests/sandbox.rs`
-    - Fixture `sandbox/sandbox-probe` logs `type(x)` for `io`, `os`, `debug`, `coroutine`, `dofile`, `loadfile`, `load`, `package`, `string.dump`, `collectgarbage`, and for `string`, `table`, `math`, `utf8`, `print`, `log`, `host`
+    - Fixture `sandbox/sandbox-probe` logs `type(x)` for `io`, `os`, `debug`, `coroutine`, `dofile`, `loadfile`, `load`, `package`, `string.dump`, `collectgarbage`, `rawset`, `rawget`, `warn`, and for `string`, `table`, `math`, `utf8`, `print`, `log`, `host`
     - Assert `nil` for every forbidden name and `table` / `function` for the provided ones; `host.api_version == "1"`; `host.platform` matches the build target; `print` output appears as an info diagnostic tagged `Load`; `host.x = 1`, `host.nope`, and `log.nope()` each raise a catchable error naming the field
     - _Requirements: 16.3, 7.1, 7.2, 7.3, 7.4, 7.5, 7.7, 12.1, 12.2, 12.3, 12.4_
   - [x] 10.5 Write require tests in `crates/plugin-host/tests/require.rs`
@@ -324,7 +324,7 @@ plugins.
 - Tasks marked `*` are optional. Test sub-tasks that an MOR-19 acceptance criterion requires (5.5, 6.4, 9.5, 10.4, 10.5, 11.4, 13.5–13.7, 14.1, 14.2) are deliberately not optional.
 - Task 3 is complete: `requirements.md` and `design.md` were rewritten and approved before this plan, and this file replaces the obsolete `tasks.md`.
 - N7 and N13 are now in `requirements.md` as A-18 and A-19, and the case rule as A-20; N1 still needs an R5.9 amendment in MOR-21. All additions still need `plugin.md` review (see `docs/specs/proposals/plugin-freedom-v1.md`).
-- Protection against hung network-share plugin roots is deferred to MOR-25 (N23); no task here.
+- Protection against hung network-share plugin roots, including runtime `require` source reads, is deferred to MOR-25 (N23); no task here.
 - `Phase` values beyond `Load` exist in the enum but have no budget row; MOR-20 and MOR-21 add rows and executions.
 - Every task leaves `cargo check --workspace` and `cargo test --workspace` green.
 - The optional property tasks 14.3-14.10 were cut; the two required properties (14.1, 14.2) are implemented in `tests/properties.rs`.

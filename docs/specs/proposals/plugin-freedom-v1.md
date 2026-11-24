@@ -42,7 +42,7 @@ lands in. The Decision column is for the reviewers.
 | A-15 | `log.*` and `host.*` are available while the entry script runs | The §11 phase table does not list the load phase | §11 (new "load" column in the phase table) | |
 | A-16 | `Reload` re-runs the entry script and does not re-read `plugin.toml` | Manifest changes go through discovery again; auto-reload is P-015 | §13 | |
 | A-17 | `Reload` of a plugin whose Worker panicked starts a new Worker | Makes "Retry" (`view.md` §5.2) work after a panic | §13 | |
-| A-18 | The sandbox also removes `string.dump` and `collectgarbage` | `string.dump` produces bytecode, which the text-only loader exists to keep out; `collectgarbage` lets a plugin stop the collector or change its pacing and so work around the memory budget (design N7) | §12 (sandbox table) | |
+| A-18 | The sandbox also removes `string.dump`, `collectgarbage`, `rawset`, `rawget`, and `warn` | `string.dump` produces bytecode; `collectgarbage` distorts the memory budget; `rawset`/`rawget` bypass the locked `host`/`log` metatables; `warn` is an output channel outside diagnostics (design N7) | §12 (sandbox table) | |
 | A-19 | Entry and module source files over 1 MiB are refused | The host reads source outside Lua's memory accounting, so the read needs its own cap (design N13) | §12 and §14 (budget row) | |
 | A-20 | `require` module names and the manifest `entry` must match the on-disk letter case of the file and its directories | Case-insensitive file systems such as Windows' would load `views/cards.lua` for `require("Views.Cards")` (or `init.lua` for `entry = "Init.lua"`), and the same plugin would fail on Linux; an exact match keeps plugins portable and stops one file being cached under two names | §12 and §5.2 | |
 
@@ -64,7 +64,7 @@ A-20.
 | N4 | Panic injection for tests through a `test-hooks` cargo feature, enabled by a self dev-dependency, plus a `RuntimeConfig::test_hooks` runtime gate; exposes `__test.panic()` and `__test.thread_name()` | No | §19 | |
 | N5 | A caught worker panic answers the in-flight sequence number with `RuntimeError::Protocol`, records an error diagnostic, marks the plugin `Failed`, drops the state, and exits the thread | No | §13 (and §15 for the error) | |
 | N6 | No `package` library. Only the `string`, `table`, `math`, and `utf8` libraries are opened; `require` is a Rust function with A-11 name validation, canonical containment, a regular-file check, a registry-held cache, and text-only chunks | No | §12 | |
-| N7 | `string.dump` and `collectgarbage` are removed in addition to `dofile`, `loadfile`, `load` | Applied as A-18 (R7.7) | §12 (sandbox table) | |
+| N7 | `string.dump`, `collectgarbage`, `rawset`, `rawget`, and `warn` are removed in addition to `dofile`, `loadfile`, `load` | Applied as A-18 (R7.7) | §12 (sandbox table) | |
 | N8 | Budget breaches are sticky for the rest of the call, and `pcall` / `xpcall` are wrapped to re-raise a tripped budget, so a plugin cannot catch its way past a limit | No | §14 | |
 | N9 | A-9 values: `Load` = 10 M instructions, 250 ms wall clock, memory = the 64 MiB state limit | No | §14 (new `Load` row) | |
 | N10 | Shutdown signals all workers, then joins all. The bound is about the largest in-flight call budget across workers: 250 ms in MOR-19, about 2 s plus slack once `fs.*` exists. The shell must not block the UI thread on it | No | §13 | |
@@ -78,7 +78,7 @@ A-20.
 
 | # | Item | Deferred to | Reason |
 |---|---|---|---|
-| N23 | Protection against slow or hung network-share Plugin_Roots (a startup timeout) | MOR-25 | Plugin source reads are blocking and outside every budget, and MOR-25 is the story that chooses the roots and calls `start` off the UI thread. This is listed in `requirements.md` "Out of scope" and needs no `plugin.md` change |
+| N23 | Protection against slow or hung network-share Plugin_Roots (a startup timeout) and runtime `require` source reads | MOR-25 | Plugin source reads are blocking and outside every budget, and MOR-25 is the story that chooses the roots and calls `start` off the UI thread. This is listed in `requirements.md` "Out of scope" and needs no `plugin.md` change |
 
 ## 2. Proposal P-A: images and thumbnails, Should → Must
 

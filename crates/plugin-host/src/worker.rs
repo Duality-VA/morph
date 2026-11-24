@@ -23,7 +23,7 @@ use crate::protocol::{Envelope, Queued, Reply, Request, RequestClass, Response};
 use crate::runtime::{
     LoadStatus, Shared, TestConfig, mark_failed, panic_message, protocol, record,
 };
-use crate::sandbox::{self, SandboxContext};
+use crate::sandbox::{self, SandboxContext, is_memory_error};
 
 pub(crate) fn spawn(
     plugin: PluginId,
@@ -305,14 +305,6 @@ fn load_fresh(
             fail(shared, plugin, &runtime_error, traceback);
             Err(runtime_error)
         }
-    }
-}
-
-fn is_memory_error(error: &mlua::Error) -> bool {
-    match error {
-        mlua::Error::MemoryError(_) => true,
-        mlua::Error::CallbackError { cause, .. } => is_memory_error(cause),
-        _ => false,
     }
 }
 

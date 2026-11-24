@@ -1,4 +1,4 @@
-local names = { "io", "os", "debug", "coroutine", "dofile", "loadfile", "load", "collectgarbage" }
+local names = { "io", "os", "debug", "coroutine", "dofile", "loadfile", "load", "collectgarbage", "rawset", "rawget", "warn" }
 for _, name in ipairs(names) do log.info(name .. "=" .. type(_G[name])) end
 log.info("package=" .. type(package))
 log.info("string_dump=" .. type(string.dump))

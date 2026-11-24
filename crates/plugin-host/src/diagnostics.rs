@@ -86,14 +86,9 @@ impl Diagnostic {
             traceback: None,
         }
     }
-
     /// Attaches a Lua traceback, capped like the message.
     pub(crate) fn with_traceback(mut self, traceback: Option<String>) -> Self {
-        if let Some(traceback) = traceback {
-            let (traceback, truncated) = cap(traceback);
-            self.traceback = Some(traceback);
-            self.truncated |= truncated;
-        }
+        self.traceback = traceback.map(|text| cap(text).0);
         self
     }
 }
@@ -220,7 +215,6 @@ mod tests {
             diagnostic.traceback.as_deref().map(str::len),
             Some(MAX_TEXT_BYTES)
         );
-        assert!(diagnostic.truncated);
     }
 
     #[test]

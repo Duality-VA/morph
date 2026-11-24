@@ -474,7 +474,6 @@ dependencies = [
  "mlua",
  "plugin-host",
  "proptest",
- "serde",
  "tempfile",
  "thiserror",
  "tokio",

@@ -17,7 +17,7 @@ use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value, Variadic
 
 use crate::budget::{BudgetKind, MEMORY_LIMIT_BYTES, Phase, budget_error};
 use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
-use crate::manifest::{API_MAJOR, PluginId, entry_path_from};
+use crate::manifest::{API_MAJOR, PluginId};
 
 /// Everything a sandbox needs to tag diagnostics and resolve plugin files.
 #[derive(Clone)]
@@ -39,7 +39,15 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
     lua.set_memory_limit(MEMORY_LIMIT_BYTES)?;
 
     let globals = lua.globals();
-    for name in ["dofile", "loadfile", "load", "collectgarbage"] {
+    for name in [
+        "dofile",
+        "loadfile",
+        "load",
+        "collectgarbage",
+        "rawset",
+        "rawget",
+        "warn",
+    ] {
         globals.set(name, Value::Nil)?;
     }
     if let Ok(string_library) = globals.get::<Table>("string") {
@@ -64,14 +72,8 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
 ///
 /// The caller runs this under the `Load` budget and owns the Lua state.
 pub(crate) fn load_entry(lua: &Lua, dir: &Path, entry: &str) -> mlua::Result<Table> {
-    let path = check_entry(dir, entry).map_err(mlua::Error::RuntimeError)?;
-    let metadata = std::fs::metadata(&path)
-        .map_err(|error| mlua::Error::RuntimeError(format!("cannot inspect the entry: {error}")))?;
-    if metadata.len() > MAX_SOURCE_BYTES {
-        return Err(mlua::Error::RuntimeError(format!(
-            "entry {entry:?} is larger than {MAX_SOURCE_BYTES} bytes"
-        )));
-    }
+    let path = crate::discovery::resolve_entry(dir, entry, true, Some(MAX_SOURCE_BYTES))
+        .map_err(mlua::Error::RuntimeError)?;
     let bytes = std::fs::read(&path)
         .map_err(|error| mlua::Error::RuntimeError(format!("cannot read the entry: {error}")))?;
     let value: Value = lua
@@ -110,6 +112,15 @@ fn install_error_handlers(lua: &Lua, context: &SandboxContext) -> mlua::Result<(
     lua.globals().set("xpcall", wrapped)
 }
 
+/// Whether an error, including one wrapped in a callback, is a Lua memory error.
+pub(crate) fn is_memory_error(error: &mlua::Error) -> bool {
+    match error {
+        mlua::Error::MemoryError(_) => true,
+        mlua::Error::CallbackError { cause, .. } => is_memory_error(cause),
+        _ => false,
+    }
+}
+
 fn finish_pcall(
     lua: &Lua,
     result: mlua::Result<MultiValue>,
@@ -123,9 +134,7 @@ fn finish_pcall(
             Ok(values)
         }
         Err(error) => {
-            if matches!(error, mlua::Error::MemoryError(_))
-                || error.to_string().contains("not enough memory")
-            {
+            if is_memory_error(&error) {
                 tripped.set(Some(BudgetKind::Memory));
             }
             if let Some(kind) = tripped.get() {
@@ -351,60 +360,9 @@ fn resolve_module(dir: &Path, name: &str, segments: &[&str]) -> Result<(PathBuf,
     if !metadata.is_file() {
         return Err(format!("module {name:?} is not a regular file"));
     }
-    check_case(&canonical_dir, &expected, name)?;
+    crate::discovery::check_case(&canonical_dir, &expected, name)?;
 
     Ok((canonical, relative))
-}
-
-/// Resolves the entry script and checks containment and on-disk letter case.
-pub(crate) fn check_entry(dir: &Path, entry: &str) -> Result<PathBuf, String> {
-    let canonical_dir = std::fs::canonicalize(dir)
-        .map_err(|error| format!("cannot resolve the plugin directory: {error}"))?;
-    let target = dir.join(entry_path_from(entry));
-    let canonical = std::fs::canonicalize(&target)
-        .map_err(|error| format!("entry {entry:?} cannot be resolved: {error}"))?;
-
-    if !canonical.starts_with(&canonical_dir) {
-        return Err(format!(
-            "entry {entry:?} resolves outside the plugin directory"
-        ));
-    }
-    let metadata = std::fs::metadata(&canonical)
-        .map_err(|error| format!("cannot inspect entry {entry:?}: {error}"))?;
-    if !metadata.is_file() {
-        return Err(format!("entry {entry:?} is not a regular file"));
-    }
-
-    let expected: Vec<String> = entry.split('/').map(str::to_owned).collect();
-    check_case(&canonical_dir, &expected, entry)?;
-    Ok(canonical)
-}
-
-fn check_case(canonical_dir: &Path, expected: &[String], label: &str) -> Result<(), String> {
-    let mut current = canonical_dir.to_path_buf();
-    for expected in expected {
-        let entries = std::fs::read_dir(&current)
-            .map_err(|error| format!("cannot read {}: {error}", current.display()))?;
-        let names: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-
-        if names.iter().any(|name| name == expected) {
-            current.push(expected);
-            continue;
-        }
-        if let Some(actual) = names
-            .iter()
-            .find(|name| name.eq_ignore_ascii_case(expected))
-        {
-            return Err(format!(
-                "{label:?} is stored as {actual:?} on disk; the manifest says {expected:?}"
-            ));
-        }
-        return Err(format!("{label:?} component {expected:?} was not found"));
-    }
-    Ok(())
 }
 
 fn record(context: &SandboxContext, severity: Severity, message: impl Into<String>) {

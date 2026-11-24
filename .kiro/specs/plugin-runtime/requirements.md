@@ -179,7 +179,7 @@ Terms specific to this spec:
 4. THE Sandbox SHALL leave `package.loadlib` undefined and SHALL provide no searcher that loads C modules.
 5. THE Sandbox SHALL replace the global `print` with a function that records its arguments in the Plugin's Diagnostic_Buffer instead of writing to standard output.
 6. THE Sandbox SHALL provide the restricted `require` of Requirement 8 as the only way to load additional Lua code.
-7. THE Sandbox SHALL also leave `string.dump` and the global `collectgarbage` undefined. **(Addition A-18)**
+7. THE Sandbox SHALL also leave `string.dump` and the globals `collectgarbage`, `rawset`, `rawget`, and `warn` undefined. **(Addition A-18)**
 
 ### Requirement 8: Restricted require (P-003)
 
@@ -285,7 +285,7 @@ Terms specific to this spec:
 
 #### Acceptance Criteria
 
-1. THE `plugin-host` crate SHALL depend only on `engine-core`, `mlua`, `serde`, `thiserror`, `toml`, and `tokio`, each declared with `workspace = true`, plus dev-dependencies, and SHALL NOT depend on `iced`, `view-host`, or `app`.
+1. THE `plugin-host` crate SHALL depend only on `engine-core`, `mlua`, `thiserror`, `toml`, and `tokio`, each declared with `workspace = true`, plus dev-dependencies, and SHALL NOT depend on `iced`, `view-host`, or `app`.
 2. THE `plugin-host` crate SHALL use the workspace `tokio` pin with default features off and only the features it needs, including `sync`.
 3. THE public API of `plugin-host` SHALL expose no `mlua` type, no raw platform handle, and no open file descriptor.
 4. THE `plugin-host` crate SHALL contain no `unsafe` code.
@@ -335,7 +335,7 @@ These items belong to later stories. Do not add them to MOR-19.
 | Scrapers: batching, validation, cache, cancellation, render/update priority over scrape batches (P6) | MOR-21 |
 | Templates, primitives, tokens, the frame, the failure card, the diagnostics panel UI | MOR-22, MOR-23, MOR-24 |
 | Choosing the Plugin_Roots (bundled and user directories) and wiring the Runtime into the app | MOR-25 |
-| A startup timeout or other protection against Plugin_Roots on slow or hung network shares (reads of plugin source are blocking and outside every Budget) | MOR-25 |
+| A startup or `require` timeout/watchdog for plugin source on slow or hung network shares (reads of plugin source are blocking and outside every Budget) | MOR-25 |
 | Shipped plugins `default-explorer`, `notes`, `timeline` | MOR-26 |
 | Should items: auto-reload on file change (P-015), persisted view choice (P-007), visible-first scraping (P-011), deprecation warnings (P-016) | Future, not scheduled |
 
@@ -388,6 +388,6 @@ overruled there, before MOR-19 merges.
 | A-15 | `log.*` and `host.*` are available while the entry script runs | The §11 phase table does not list the load phase |
 | A-16 | `Reload` re-runs the entry script and does not re-read `plugin.toml` | Manifest changes go through discovery again; auto-reload is P-015 |
 | A-17 | `Reload` of a plugin whose Worker panicked starts a new Worker | Makes "Retry" (`view.md` §5.2) work after a panic |
-| A-18 | The sandbox also removes `string.dump` and `collectgarbage` | `string.dump` produces bytecode, which the text-only loader exists to keep out; `collectgarbage` lets a plugin stop the collector or change its pacing and so work around the memory budget (design N7) |
+| A-18 | The sandbox also removes `string.dump`, `collectgarbage`, `rawset`, `rawget`, and `warn` | `string.dump` produces bytecode; `collectgarbage` distorts the memory budget; `rawset`/`rawget` bypass the locked `host`/`log` metatables; `warn` is a free output channel that would bypass diagnostics (design N7) |
 | A-19 | Entry and module source files over 1 MiB are refused | The host reads source outside Lua's memory accounting, so the read needs its own cap (design N13) |
 | A-20 | `require` module names and the manifest `entry` must match the on-disk letter case of the file and its directories | Case-insensitive file systems such as Windows' would load `views/cards.lua` for `require("Views.Cards")` (or `init.lua` for `entry = "Init.lua"`), and the same plugin would fail on Linux; an exact match keeps plugins portable and stops one file being cached under two names |

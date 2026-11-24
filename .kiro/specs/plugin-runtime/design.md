@@ -444,7 +444,7 @@ description = "Markdown notes as cards, grouped by tag"
 ### Parsing
 
 `parse_manifest` parses the text into a `toml::Table` and then extracts fields by
-hand. It does not use `serde` derive with `deny_unknown_fields`, because unknown
+hand. It does not use a derive-based parser with `deny_unknown_fields`, because unknown
 keys must produce warnings, not failures, and each error must name its field.
 
 | Field | Rule | Error reason names |
@@ -781,8 +781,8 @@ Verified mlua 0.12.2 behaviour that drives this design:
    LuaOptions::new().catch_rust_panics(false))`. No `PACKAGE`, `COROUTINE`, `IO`,
    `OS`, or `DEBUG`.
 2. `set_memory_limit(64 MiB)`.
-3. Remove from `_G`: `dofile`, `loadfile`, `load`, `collectgarbage`. Remove
-   `string.dump`.
+3. Remove from `_G`: `dofile`, `loadfile`, `load`, `collectgarbage`, `rawset`,
+   `rawget`, `warn`. Remove `string.dump`.
 4. Install `pcall` / `xpcall` budget wrappers around mlua's wrapped versions
    (see "Budgets").
 5. Install `print`, `log`, `host` (`host_api`), `require` (below), and, when
@@ -791,14 +791,20 @@ Verified mlua 0.12.2 behaviour that drives this design:
 As a result no `package` table exists, so there is no `package.path`,
 `package.cpath`, `package.searchers`, `package.preload`, or `package.loadlib`.
 
-**Why remove `string.dump` and `collectgarbage`.** `string.dump` produces
-bytecode; with `load` gone it has no consumer, and removing it leaves the sandbox
-with no bytecode path at all. `collectgarbage("stop")` lets a plugin disable its
-own collector so garbage accumulates until the 64 MiB limit fails unrelated
-calls, and `"step"` / `"incremental"` / `"generational"` let it change
-collector cost in ways the budget table does not model. The host owns GC policy.
-Both removals go beyond §12's list. requirements.md now carries them as A-18
-(R7.7); `plugin.md` §12 still needs the amendment (N7).
+**Why remove `string.dump`, `collectgarbage`, `rawset`, `rawget`, and `warn`.**
+`string.dump` produces bytecode; with `load` gone it has no consumer, and removing
+it leaves the sandbox with no bytecode path at all. `collectgarbage("stop")` lets
+a plugin disable its own collector so garbage accumulates until the 64 MiB limit
+fails unrelated calls, and `"step"` / `"incremental"` / `"generational"` let it
+change collector cost in ways the budget table does not model. The host owns GC
+policy. `rawset`/`rawget` skip the metatables that lock `host` and `log`, so a
+plugin could add keys the lockdown is meant to prevent; the host never reads them
+back, but the guarantee is cheaper to keep than to explain. Lua 5.4's
+`luaopen_base` also registers `warn`; with no warning callback it is a no-op
+today, but it would become an output channel outside the diagnostic design if a
+later slice wired warnings in. These removals go beyond §12's list.
+requirements.md now carries them as A-18 (R7.7); `plugin.md` §12 still needs the
+amendment (N7).
 
 ### Restricted `require` (Requirement 8)
 
@@ -1199,7 +1205,7 @@ not interfere.)
 | `pcall-loop` | `while true do pcall(function() while true do end end) end`; still a budget breach |
 | `memory-bomb` | Grows a table of strings until the limit; `Budget { Load, Memory }` |
 | `counter` | Module-level counter incremented at load and exposed via `log.info`; reload restarts it |
-| `sandbox-probe` | Logs `type(x)` for `io`, `os`, `debug`, `coroutine`, `dofile`, `loadfile`, `load`, `package`, `string.dump`, `collectgarbage`; checks `string`/`table`/`math`/`utf8`, `host.*`, `log.*`, `print` |
+| `sandbox-probe` | Logs `type(x)` for `io`, `os`, `debug`, `coroutine`, `dofile`, `loadfile`, `load`, `package`, `string.dump`, `collectgarbage`, `rawset`, `rawget`, `warn`; checks `string`/`table`/`math`/`utf8`, `host.*`, `log.*`, `print` |
 | `require-ok` | `require("views.cards")` twice; module increments a counter once |
 | `require-escape` | `pcall(require, "../x")`, absolute path, drive-prefixed path, `"lfs"`, `"socket.core"`, missing module; each caught, messages name the module |
 | `require-loop` | Module with an infinite loop required during load; budget applies |
@@ -1314,7 +1320,7 @@ design does not make.
 | N4 | Panic injection through a `test-hooks` cargo feature, enabled by a self dev-dependency (not `required-features`, which would skip the test under `cargo test --workspace`), plus a `RuntimeConfig::test_hooks` runtime gate; `__test.panic()`, `__test.thread_name()` | Addition (needs plugin.md review) |
 | N5 | A caught worker panic answers the in-flight Seq with `RuntimeError::Protocol`, records an error diagnostic, marks the plugin `Failed`, drops the state, exits the thread | Addition (needs plugin.md review) |
 | N6 | No `package` library: only `STRING | TABLE | MATH | UTF8` are opened; `require` is a Rust function with A-11 name validation, canonical containment, regular-file check, a registry-held cache, and text-only chunks (`ChunkMode::Text`) | Addition (needs plugin.md review) |
-| N7 | `string.dump` and `collectgarbage` are removed in addition to `dofile`, `loadfile`, `load` | Addition (needs plugin.md review); applied in requirements.md as A-18 (R7.7); still needs plugin.md §12 review |
+| N7 | `string.dump`, `collectgarbage`, `rawset`, `rawget`, and `warn` are removed in addition to `dofile`, `loadfile`, `load` | Addition (needs plugin.md review); applied in requirements.md as A-18 (R7.7); still needs plugin.md §12 review |
 | N8 | Budget breaches are sticky for the rest of the call, and `pcall` / `xpcall` are wrapped to re-raise a tripped budget, so a plugin cannot catch its way past a limit | Addition (needs plugin.md review) |
 | N9 | A-9 values: `Load` = 10 M instructions, 250 ms wall clock, memory = 64 MiB state limit | Addition (needs plugin.md §14 review) |
 | N10 | Shutdown signals all workers, then joins all; bound ≈ max over workers of the in-flight call's budget (250 ms in MOR-19; ≈ 2 s + slack once `fs.*` exists). The shell must not block the UI thread on it | Addition (needs plugin.md review) |
@@ -1330,7 +1336,7 @@ design does not make.
 | N20 | Chunk names are plugin-relative (`@views/cards.lua`); the module chunk receives only its name | Design-internal (D6) |
 | N21 | Every worker thread starts with an `ExitGuard` whose `Drop` marks a non-terminal plugin `Failed`, records a diagnostic, and always notifies `status_changed`, so `Runtime::start` cannot wait on a dead worker; `test-hooks` adds `TestFault { PanicBeforeLoop, ExitBeforeLoop }` to prove it | Design-internal (serves R4.10, R5.11) |
 | N22 | `require` and `entry` compare the canonical relative path with the requested spelling byte-for-byte and refuse a letter-case mismatch; on Linux casefolded directories (`chattr +F`) the mismatch is not detectable | Addition (needs plugin.md §12 / §5.2 review); applied in requirements.md as A-20 (R6.10, R8.10) |
-| N23 | Plugin source reads are blocking and outside every budget; a startup timeout for slow or hung network shares is deferred to MOR-25, which chooses the roots and must call `start` off the UI thread | Deferred to MOR-25 (requirements Out of scope) |
+| N23 | Plugin source reads are blocking and outside every budget; a startup **or runtime `require`** timeout/watchdog for slow or hung network shares is deferred to MOR-25, which chooses the roots and must call `start` off the UI thread | Deferred to MOR-25 (requirements Out of scope) |
 
 ## Open questions
 

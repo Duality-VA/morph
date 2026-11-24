@@ -101,6 +101,13 @@ fn loops_and_memory_bombs_fail_with_a_budget_error() {
         response.result
     );
 
+    let response = recv_for(&mut responses, &mut stash, "fake-memory", 1);
+    assert!(
+        matches!(response.result, Err(RuntimeError::Load { .. })),
+        "a plugin's own memory message must stay a Load error: {:?}",
+        response.result
+    );
+
     let valid = id(&runtime, "valid");
     let status = runtime
         .plugins()
