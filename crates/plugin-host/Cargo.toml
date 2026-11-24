@@ -8,12 +8,19 @@ rust-version.workspace = true
 [dependencies]
 engine-core.workspace = true
 mlua.workspace = true
-serde.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, default-features = false, features = ["sync"] }
 toml.workspace = true
 
+[features]
+# Installs the `__test` table and fault injection. Never enabled in normal builds.
+test-hooks = []
+
 [dev-dependencies]
+plugin-host = { path = ".", features = ["test-hooks"] }
 proptest.workspace = true
+tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
