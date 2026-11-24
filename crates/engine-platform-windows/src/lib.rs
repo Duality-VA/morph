@@ -64,6 +64,10 @@ mod path;
 #[cfg(windows)]
 mod platform;
 #[cfg(windows)]
+mod trash;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod trash_error;
+#[cfg(windows)]
 mod volumes;
 #[cfg(windows)]
 mod watch;

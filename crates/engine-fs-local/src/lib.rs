@@ -179,6 +179,34 @@
 //! same path and the watch keeps following the old directory instead of
 //! ending.
 //!
+//! # Operations: copy, move, trash, delete
+//!
+//! `engine_core::Vfs::start` is the one entry point, and the shell is the only
+//! caller. `LocalFs` validates the request's shape on the caller's thread, then
+//! on a blocking thread canonicalizes the destination, derives an identity key
+//! per source exactly as `stat` does, collapses duplicates, drops a source
+//! strictly inside another for `Move`, `Trash`, and `DeletePermanently`, and
+//! refuses a destination inside a source directory. A request that cannot run
+//! returns `Err` and touches nothing.
+//!
+//! A named `morph-op` thread then runs the items in request order, sending
+//! `engine_core::OperationEvent` values through a bounded queue. `Progress` is
+//! throttled by `operation_progress_interval` and dropped when the queue is
+//! full; every other event waits for space. The run ends with exactly one
+//! `Finished`, including after a panic.
+//!
+//! Copy, and the copy half of a cross-device move, stream chunks of
+//! `operation_chunk_size` bytes through one buffer per operation, record every
+//! entry they create, and roll those back on failure or cancellation, newest
+//! first. Nothing is overwritten: a taken name becomes `name (n)` through
+//! `names::keep_both`. A move tries `rename_noreplace` first; a cross-device
+//! rename is the signal to copy with durable finishing, then delete the source
+//! without cancellation checks.
+//!
+//! `operation_queue_capacity` sets the queue size, where 0 means 1. The three
+//! settings exist so tests can use small chunks and a controllable throttle;
+//! the defaults are 1 MiB, 100 ms, and 64 events.
+//!
 //! # How to add a platform
 //!
 //! 1. Implement [`spi::PlatformFs`] and [`spi::DirCursor`] for the operating

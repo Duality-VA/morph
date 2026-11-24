@@ -157,6 +157,15 @@ impl PlatformFs for LinuxPlatform {
     fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
         ops::remove_dir(path)
     }
+
+    /// Moves one entry to the freedesktop.org Trash.
+    ///
+    /// Removable media, a network share, and another device with no
+    /// per-volume trash are refused with `Unsupported { operation: "trash" }`
+    /// without calling the `trash` crate; `trash.rs` holds the flow.
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        crate::trash::trash(path)
+    }
 }
 
 /// Refuses a directory whose mount is a network filesystem (D15).

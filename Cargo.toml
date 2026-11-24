@@ -35,8 +35,13 @@ mlua = { version = "0.12", features = ["lua54", "vendored"] }
 # `engine-platform-linux`. Each is declared only by the crate that needs it.
 notify = { version = "9.0", default-features = false }
 proptest = "1.12"
-rustix = { version = "1.1", features = ["fs", "event"] }
+rustix = { version = "1.1", features = ["fs", "event", "process"] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false }
+# `trash` 5.4.0 (the version crates.io reported during MOR-17) moves an entry
+# to the platform Trash: the freedesktop.org Trash on Linux and the Recycle
+# Bin on Windows. `freedesktop` and `coinit_apartmentthreaded` are the two
+# backends those platforms need; the defaults would pull in every backend.
+trash = { version = "5.4", default-features = false, features = ["freedesktop", "coinit_apartmentthreaded"] }
 toml = "1.2"

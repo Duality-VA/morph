@@ -276,10 +276,6 @@ pub(crate) fn reparse_tag(path: &Path) -> Option<u32> {
 ///
 /// Returns `None` when the path names no mounted volume or when the volume is a
 /// type [`drive_kind`] skips (unknown, no root directory, RAM disk).
-//
-// The Windows Trash implementation is this function's production caller (spec
-// task 11); until it lands, only the unit tests below call it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn volume_kind(path: &Path) -> Option<RootKind> {
     // `MAX_PATH` plus the terminator, the size `GetVolumePathNameW` documents
     // for a plain path.

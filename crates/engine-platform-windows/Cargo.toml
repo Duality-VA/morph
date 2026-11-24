@@ -17,6 +17,8 @@ engine-fs-local.workspace = true
 # the `unsafe` that call needs stays in that dependency rather than here.
 [target.'cfg(windows)'.dependencies]
 notify.workspace = true
+# The Recycle Bin, through the same crate Linux uses.
+trash.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]

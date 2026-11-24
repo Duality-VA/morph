@@ -5,6 +5,12 @@
 //! thread. Everything after that runs on one named `morph-op` thread, which
 //! sends [`OperationEvent`]s through a bounded queue to the returned
 //! [`OperationHandle`].
+//!
+//! An `ItemResult` carries its error and the engine-created paths that remain;
+//! both are only built on failure, so the tuple stays unboxed. On Windows
+//! `EngineError` alone exceeds clippy's `result_large_err` threshold, so the
+//! lint is allowed once here rather than at every internal signature.
+#![allow(clippy::result_large_err)]
 
 mod copy;
 mod count;

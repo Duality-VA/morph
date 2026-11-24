@@ -22,6 +22,7 @@ use crate::error::platform_error;
 use crate::meta::to_platform_meta;
 use crate::ops;
 use crate::path::{strip_verbatim, to_verbatim};
+use crate::trash;
 use crate::watch::WindowsWatch;
 
 /// Upper bound on one `read_at` allocation.
@@ -258,6 +259,13 @@ impl PlatformFs for WindowsPlatform {
     /// `RemoveDirectoryW` on the verbatim path.
     fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
         ops::remove_dir(path)
+    }
+
+    /// The Recycle Bin, through [`crate::trash`]: a removable volume or a network
+    /// share is refused with `Unsupported`, and the shell is handed the plain
+    /// spelling of the path.
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        trash::trash(path)
     }
 }
 
