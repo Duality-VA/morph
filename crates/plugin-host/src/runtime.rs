@@ -1,4 +1,6 @@
 //! The runtime handle: discovery, worker lifecycle, requests, and diagnostics.
+//!
+//! Why this file exists: callers need one owned handle that starts, tracks, reloads and shuts down every plugin.
 
 use std::any::Any;
 use std::collections::BTreeMap;

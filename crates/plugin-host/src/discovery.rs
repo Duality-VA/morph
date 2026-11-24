@@ -1,5 +1,7 @@
 //! Plugin discovery.
 //!
+//! Why this file exists: startup must not depend on directory enumeration order, and one bad folder must never stop the rest.
+//!
 //! Discovery scans the caller's ordered plugin roots, parses each candidate's
 //! manifest, checks that the manifest id equals the directory name, and verifies
 //! that the entry script resolves to a regular file inside the plugin directory.

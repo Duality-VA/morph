@@ -1,5 +1,7 @@
 //! Plugin manifests: parsing, validation, and serialisation.
 //!
+//! Why this file exists: no plugin code runs until its id, API version and entry file are proved safe and well formed.
+//!
 //! A manifest is the `plugin.toml` at the root of a plugin directory. The rules
 //! are `plugin.md` §5.2 plus the pending additions A-1 to A-4 and A-20 listed in
 //! `.kiro/specs/plugin-runtime/requirements.md`. Unknown keys warn instead of

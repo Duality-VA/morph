@@ -1,4 +1,6 @@
 //! The worker thread: owns one plugin's Lua state and serves requests.
+//!
+//! Why this file exists: Lua state is not Send, so exactly one thread must own each plugin state and serialise its requests.
 
 use std::cell::Cell;
 use std::collections::VecDeque;

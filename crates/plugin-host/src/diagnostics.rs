@@ -1,5 +1,7 @@
 //! Bounded per-plugin diagnostics.
 //!
+//! Why this file exists: a broken or slow plugin must be debuggable from the window, with a bounded amount of memory.
+//!
 //! Each plugin has a ring buffer of the newest 200 [`Diagnostic`]s, and the
 //! runtime keeps one more for events that cannot be attributed to a plugin
 //! (`plugin.md` §15, requirement R11). Messages and tracebacks are capped at

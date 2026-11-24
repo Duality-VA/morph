@@ -1,5 +1,7 @@
 //! Plugin phases and the kinds of execution budget.
 //!
+//! Why this file exists: every call into third-party Lua code needs one place that bounds its time, instructions and memory.
+//!
 //! `plugin.md` §13–§14 name the phases a plugin can run in and the limits that
 //! apply to each. This module holds the shared vocabulary; enforcement lives in
 //! the worker (MOR-19 task 11).

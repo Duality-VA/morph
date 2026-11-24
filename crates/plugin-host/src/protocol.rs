@@ -1,5 +1,7 @@
 //! The worker request protocol (`plugin.md` §13).
 //!
+//! Why this file exists: the UI thread must never run Lua; every request crosses this typed, sequence-numbered boundary.
+//!
 //! The request set is complete now; MOR-19 implements `Load`, `Reload`, and
 //! `Shutdown`. Later slices add payloads to the remaining variants without
 //! changing the channel types or the sequence-number rule.

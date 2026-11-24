@@ -1,5 +1,7 @@
 //! The Lua sandbox and the host API available in MOR-19.
 //!
+//! Why this file exists: plugins are untrusted code, so this is the security boundary and the only place a Lua state is created.
+//!
 //! `plugin.md` §12 defines the libraries a plugin may use; §11 defines `print`,
 //! `log`, `host`, and the restricted `require`. The `fs`, `ui`, `action`, and
 //! `fmt` namespaces arrive with MOR-20/21.

@@ -1,5 +1,7 @@
 //! The runtime's typed error.
 //!
+//! Why this file exists: the shell must tell engine failures, bad manifests, plugin bugs and budget breaches apart without parsing messages.
+//!
 //! The variants are exactly the six of `plugin.md` §15. Engine failures stay
 //! wrapped in [`RuntimeError::Data`] so a `PermissionDenied` is never mistaken
 //! for a plugin fault.
