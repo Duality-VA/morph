@@ -78,13 +78,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use engine_core::{EntryKind, IoKind, RootKind};
+use engine_core::{EntryKind, IoKind, NameRule, RootKind};
 
+use crate::names::portable_rules;
 use crate::spi::{
-    DirCursor, GoneReason, PlatformEntry, PlatformError, PlatformFs, PlatformMeta, PlatformRead,
-    PlatformResult, PlatformRoot, PlatformWatch, RawWatchEvent, RenameKey, WatchWaker,
+    DirCursor, GoneReason, LinkKind, PlatformEntry, PlatformError, PlatformFs, PlatformLink,
+    PlatformMeta, PlatformRead, PlatformReader, PlatformResult, PlatformRoot, PlatformWatch,
+    PlatformWriter, RawWatchEvent, RenameKey, WatchWaker,
 };
 use crate::testing::FixtureChange;
+use crate::testing::decorators::{Gate, PlatformOp};
 
 /// Seconds after the Unix epoch reported as every entry's modification time.
 const MODIFIED_SECS: u64 = 1_700_000_000;
@@ -166,9 +169,18 @@ fn abs_path(path: &Path) -> PathBuf {
 
 #[derive(Debug, Clone)]
 enum NodeKind {
-    Dir { children: Vec<OsString> },
-    File { bytes: Vec<u8> },
-    Symlink { target: PathBuf },
+    Dir {
+        children: Vec<OsString>,
+    },
+    File {
+        bytes: Vec<u8>,
+    },
+    Symlink {
+        target: PathBuf,
+        kind: LinkKind,
+    },
+    /// A FIFO, socket, or device node: `EntryKind::Other`, never opened.
+    Special,
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +188,7 @@ struct Node {
     kind: NodeKind,
     hidden: bool,
     denied: bool,
+    readonly: bool,
 }
 
 impl Node {
@@ -184,6 +197,7 @@ impl Node {
             kind,
             hidden: false,
             denied: false,
+            readonly: false,
         }
     }
 
@@ -201,7 +215,8 @@ impl Node {
                 Some(u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
                 None,
             ),
-            NodeKind::Symlink { target } => (EntryKind::Symlink, None, Some(target.clone())),
+            NodeKind::Symlink { target, .. } => (EntryKind::Symlink, None, Some(target.clone())),
+            NodeKind::Special => (EntryKind::Other, None, None),
         };
         PlatformMeta {
             kind,
@@ -209,7 +224,7 @@ impl Node {
             modified: Some(UNIX_EPOCH + Duration::from_secs(MODIFIED_SECS)),
             created: None,
             accessed: None,
-            readonly: false,
+            readonly: self.readonly,
             hidden: self.hidden,
             link_target,
             // The fake's names are case-sensitive, so the stored spelling is
@@ -237,6 +252,9 @@ struct Tree {
     with_metadata: bool,
     /// Unread-event limit of one watch. `None` means no limit.
     watch_queue_limit: Option<usize>,
+    /// Subtrees marked as their own device, in builder order. Device 0 is the
+    /// root; marked subtree `i` is device `i + 1`.
+    devices: Vec<PathBuf>,
 }
 
 impl Tree {
@@ -282,7 +300,7 @@ impl Tree {
                     let is_last = pending.is_empty();
                     match self.nodes.get(&child_key).map(|node| &node.kind) {
                         None => return Err(PlatformError::NotFound),
-                        Some(NodeKind::Symlink { target }) if follow_final || !is_last => {
+                        Some(NodeKind::Symlink { target, .. }) if follow_final || !is_last => {
                             hops += 1;
                             if hops > MAX_SYMLINK_HOPS {
                                 return Err(PlatformError::Io {
@@ -325,6 +343,22 @@ impl Tree {
             Some(_) => Err(PlatformError::NotDirectory),
             None => Err(PlatformError::NotFound),
         }
+    }
+
+    /// The device a key lives on: the longest marked prefix, or 0.
+    fn device(&self, key: &Path) -> u64 {
+        let mut best = 0u64;
+        let mut best_components = 0usize;
+        for (index, path) in self.devices.iter().enumerate() {
+            if key.starts_with(path) {
+                let components = path.components().count();
+                if components >= best_components {
+                    best_components = components;
+                    best = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1);
+                }
+            }
+        }
+        best
     }
 
     /// Removes `key` and every node below it.
@@ -438,6 +472,109 @@ impl FakeWatchQueue {
     }
 }
 
+/// An error the fake returns instead of performing a call.
+///
+/// A fault names which calls count, an optional path prefix, how many matching
+/// calls pass through first, the error to return, and whether it fires once or
+/// on every later match. A fired fault changes nothing: the tree, the watch
+/// queues, and the counters stay as they were.
+#[derive(Debug, Clone)]
+pub struct Fault {
+    /// Which calls count.
+    pub ops: Vec<PlatformOp>,
+    /// Only calls on paths under this prefix count.
+    pub under: Option<PathBuf>,
+    /// How many matching calls pass through before the fault fires.
+    pub skip: usize,
+    /// The error returned when the fault fires.
+    pub error: PlatformError,
+    /// `false` fires once; `true` fires on every later match.
+    pub repeat: bool,
+}
+
+impl Fault {
+    /// Every call of `op` that comes next: skip 0, a generic I/O error, once.
+    pub fn on(op: PlatformOp) -> Self {
+        Self {
+            ops: vec![op],
+            under: None,
+            skip: 0,
+            error: PlatformError::Io {
+                kind: IoKind::Other,
+                message: "injected".to_owned(),
+            },
+            repeat: false,
+        }
+    }
+
+    /// Every call of any of `ops`.
+    pub fn any_of(ops: &[PlatformOp]) -> Self {
+        Self {
+            ops: ops.to_vec(),
+            under: None,
+            skip: 0,
+            error: PlatformError::Io {
+                kind: IoKind::Other,
+                message: "injected".to_owned(),
+            },
+            repeat: false,
+        }
+    }
+
+    /// Only calls on paths under `prefix`.
+    pub fn under(mut self, prefix: impl AsRef<Path>) -> Self {
+        self.under = Some(abs_path(prefix.as_ref()));
+        self
+    }
+
+    /// Let `skip` matching calls pass through first.
+    pub fn after(mut self, skip: usize) -> Self {
+        self.skip = skip;
+        self
+    }
+
+    /// Return `error` when the fault fires.
+    pub fn error(mut self, error: PlatformError) -> Self {
+        self.error = error;
+        self
+    }
+
+    /// Fire on every later match instead of once.
+    pub fn always(mut self) -> Self {
+        self.repeat = true;
+        self
+    }
+
+    /// Every op that changes or reads data during a copy.
+    pub const COPY_OPS: &'static [PlatformOp] = &[
+        PlatformOp::CreateDir,
+        PlatformOp::CreateNew,
+        PlatformOp::WriteChunk,
+        PlatformOp::FinishWrite,
+        PlatformOp::CreateSymlink,
+        PlatformOp::SetCopiedMeta,
+        PlatformOp::OpenRead,
+        PlatformOp::ReadChunk,
+        PlatformOp::ReadLink,
+    ];
+}
+
+/// One armed fault and how many matching calls it has seen.
+#[derive(Debug)]
+struct ArmedFault {
+    fault: Fault,
+    seen: usize,
+}
+
+/// One call the fake served, for ordering and counting assertions.
+#[derive(Debug, Clone)]
+struct FakeCall {
+    op: PlatformOp,
+    path: PathBuf,
+    /// `Some` only for `FinishWrite`.
+    durable: Option<bool>,
+}
+
 /// The state every clone of a [`FakePlatform`] shares.
 #[derive(Debug)]
 struct FakeShared {
@@ -449,6 +586,18 @@ struct FakeShared {
     next_key: AtomicU64,
     /// Platform watches that have been returned and not yet dropped.
     open_watches: AtomicUsize,
+    /// Armed faults, oldest first.
+    faults: Mutex<Vec<ArmedFault>>,
+    /// Every primitive call the fake served, in order.
+    log: Mutex<Vec<FakeCall>>,
+    /// Every `open_read` call, including the ones it refused.
+    opened_for_read: Mutex<Vec<PathBuf>>,
+    /// The original paths of entries moved to the Trash.
+    trashed: Mutex<Vec<PathBuf>>,
+    /// The chunk write that is held, and its gate.
+    hold: Mutex<Option<(usize, Gate)>>,
+    /// How many chunk writes have been made.
+    writes: AtomicUsize,
 }
 
 impl FakeShared {
@@ -571,6 +720,53 @@ impl FakePlatform {
             .tree
             .write()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Arms `fault`. Faults are consulted oldest first.
+    pub fn inject_fault(&self, fault: Fault) {
+        lock(&self.shared.faults).push(ArmedFault { fault, seen: 0 });
+    }
+
+    /// Disarms every fault.
+    pub fn clear_faults(&self) {
+        lock(&self.shared.faults).clear();
+    }
+
+    /// How many calls of `ops` the fake has served, for sizing a fault.
+    pub fn call_count(&self, ops: &[PlatformOp]) -> usize {
+        lock(&self.shared.log)
+            .iter()
+            .filter(|call| ops.contains(&call.op))
+            .count()
+    }
+
+    /// Holds the `n`-th later chunk write at the returned, initially closed
+    /// gate. Releasing the gate lets the write through and disarms the hold.
+    pub fn hold_write(&self, n: usize) -> Gate {
+        let gate = Gate::new();
+        gate.close();
+        *lock(&self.shared.hold) = Some((n.max(1), gate.clone()));
+        gate
+    }
+
+    /// Every primitive call the fake served, in order, as
+    /// `(operation, path, durable)`; `durable` is `Some` only for a writer's
+    /// `finish`.
+    pub fn call_log(&self) -> Vec<(PlatformOp, PathBuf, Option<bool>)> {
+        lock(&self.shared.log)
+            .iter()
+            .map(|call| (call.op, call.path.clone(), call.durable))
+            .collect()
+    }
+
+    /// Every `open_read` call, including refused ones.
+    pub fn opened_for_read(&self) -> Vec<PathBuf> {
+        lock(&self.shared.opened_for_read).clone()
+    }
+
+    /// The original paths of entries moved to the Trash.
+    pub fn trashed(&self) -> Vec<PathBuf> {
+        lock(&self.shared.trashed).clone()
     }
 
     /// Applies `change`: changes the tree and queues the raw events the OS
@@ -792,6 +988,205 @@ impl FakePlatform {
     }
 }
 
+/// Records one call for `call_count` and the ordering assertions.
+fn record_call(shared: &FakeShared, op: PlatformOp, path: &Path, durable: Option<bool>) {
+    lock(&shared.log).push(FakeCall {
+        op,
+        path: path.to_path_buf(),
+        durable,
+    });
+}
+
+/// Returns the error of the first armed fault that fires for this call.
+fn check_fault(shared: &FakeShared, op: PlatformOp, path: &Path) -> PlatformResult<()> {
+    let mut faults = lock(&shared.faults);
+    let mut fire = None;
+    let mut remove = Vec::new();
+    for (index, armed) in faults.iter_mut().enumerate() {
+        if !armed.fault.ops.contains(&op) {
+            continue;
+        }
+        if let Some(prefix) = &armed.fault.under
+            && !path.starts_with(prefix)
+        {
+            continue;
+        }
+        armed.seen += 1;
+        if armed.seen > armed.fault.skip {
+            fire = Some(armed.fault.error.clone());
+            if !armed.fault.repeat {
+                remove.push(index);
+            }
+            break;
+        }
+    }
+    for index in remove.into_iter().rev() {
+        faults.remove(index);
+    }
+    match fire {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Resolves the parent of a creating call and returns its key and the leaf
+/// name. The parent must exist, be readable, and be a directory.
+fn prepare_target(tree: &Tree, path: &Path) -> PlatformResult<(PathBuf, OsString)> {
+    let parent = path.parent().ok_or_else(|| PlatformError::InvalidPath {
+        reason: "the fake root cannot be created, removed or renamed".to_owned(),
+    })?;
+    let leaf = path
+        .file_name()
+        .ok_or_else(|| PlatformError::InvalidPath {
+            reason: "a path must name an entry below the root".to_owned(),
+        })?
+        .to_os_string();
+    let parent_key = tree.resolve(parent, true)?;
+    match tree.nodes.get(&parent_key) {
+        Some(node) if node.is_dir() && !node.denied => Ok((parent_key, leaf)),
+        Some(Node {
+            kind: NodeKind::Dir { .. },
+            ..
+        }) => Err(PlatformError::PermissionDenied),
+        Some(_) => Err(PlatformError::NotDirectory),
+        None => Err(PlatformError::NotFound),
+    }
+}
+
+/// Splits a resolved key into its parent and its own name.
+fn parent_and_name(key: &Path) -> PlatformResult<(PathBuf, OsString)> {
+    let parent = key.parent().ok_or_else(|| PlatformError::InvalidPath {
+        reason: "the fake root cannot be created, removed or renamed".to_owned(),
+    })?;
+    let name = key
+        .file_name()
+        .ok_or_else(|| PlatformError::InvalidPath {
+            reason: "a path must name an entry below the root".to_owned(),
+        })?
+        .to_os_string();
+    Ok((parent.to_path_buf(), name))
+}
+
+/// The kind of the longest root that contains `key`.
+fn root_kind_at(tree: &Tree, key: &Path) -> Option<RootKind> {
+    let mut best: Option<(usize, RootKind)> = None;
+    for root in &tree.roots {
+        if key.starts_with(&root.path) {
+            let components = root.path.components().count();
+            if best.is_none_or(|(longest, _)| components >= longest) {
+                best = Some((components, root.kind));
+            }
+        }
+    }
+    best.map(|(_, kind)| kind)
+}
+
+/// A sequential reader over a fake file's bytes.
+struct FakeReader {
+    shared: Arc<FakeShared>,
+    path: PathBuf,
+    data: Vec<u8>,
+    position: usize,
+}
+
+impl PlatformReader for FakeReader {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> PlatformResult<usize> {
+        record_call(&self.shared, PlatformOp::ReadChunk, &self.path, None);
+        check_fault(&self.shared, PlatformOp::ReadChunk, &self.path)?;
+        let left = self.data.len().saturating_sub(self.position);
+        let take = buf.len().min(left);
+        buf[..take].copy_from_slice(&self.data[self.position..self.position + take]);
+        self.position += take;
+        Ok(take)
+    }
+}
+
+/// A writer over a fake file, writing each chunk into the node so a writer
+/// dropped before `finish` leaves what was written.
+struct FakeWriter {
+    shared: Arc<FakeShared>,
+    path: PathBuf,
+}
+
+impl FakeWriter {
+    fn append(&self, bytes: &[u8]) -> PlatformResult<()> {
+        let mut tree = self
+            .shared
+            .tree
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = tree.resolve(&self.path, false)?;
+        match tree.nodes.get_mut(&key).map(|node| &mut node.kind) {
+            Some(NodeKind::File { bytes: content }) => {
+                content.extend_from_slice(bytes);
+                Ok(())
+            }
+            Some(_) => Err(PlatformError::IsDirectory),
+            None => Err(PlatformError::NotFound),
+        }
+    }
+}
+
+impl PlatformWriter for FakeWriter {
+    fn write_chunk(&mut self, bytes: &[u8]) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::WriteChunk, &self.path, None);
+        check_fault(&self.shared, PlatformOp::WriteChunk, &self.path)?;
+        self.shared.writes.fetch_add(1, Ordering::SeqCst);
+        let gate = {
+            let mut hold = lock(&self.shared.hold);
+            match hold.as_mut() {
+                Some((remaining, gate)) => {
+                    *remaining = remaining.saturating_sub(1);
+                    if *remaining == 0 {
+                        let gate = gate.clone();
+                        *hold = None;
+                        Some(gate)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let Some(gate) = gate
+            && !gate.pass()
+        {
+            return Err(PlatformError::Io {
+                kind: IoKind::TimedOut,
+                message: "the write gate was not released within its time limit".to_owned(),
+            });
+        }
+        self.append(bytes)
+    }
+
+    fn finish(self: Box<Self>, durable: bool) -> PlatformResult<()> {
+        record_call(
+            &self.shared,
+            PlatformOp::FinishWrite,
+            &self.path,
+            Some(durable),
+        );
+        check_fault(&self.shared, PlatformOp::FinishWrite, &self.path)?;
+        let tree = self
+            .shared
+            .tree
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = tree.resolve(&self.path, false)?;
+        if !matches!(
+            tree.nodes.get(&key).map(|node| &node.kind),
+            Some(NodeKind::File { .. })
+        ) {
+            return Err(PlatformError::NotFound);
+        }
+        drop(tree);
+        let (parent, name) = parent_and_name(&key)?;
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Modified { name }]);
+        Ok(())
+    }
+}
+
 impl PlatformFs for FakePlatform {
     fn roots(&self) -> PlatformResult<Vec<PlatformRoot>> {
         Ok(self.tree().roots.clone())
@@ -845,6 +1240,11 @@ impl PlatformFs for FakePlatform {
         let bytes = match &node.kind {
             NodeKind::File { bytes } => bytes,
             NodeKind::Dir { .. } => return Err(PlatformError::IsDirectory),
+            NodeKind::Special => {
+                return Err(PlatformError::Unsupported {
+                    operation: "read_at of a non-regular file".to_owned(),
+                });
+            }
             // `resolve` follows the final symlink, so this is unreachable in
             // practice. Report it as missing rather than panic.
             NodeKind::Symlink { .. } => return Err(PlatformError::NotFound),
@@ -899,6 +1299,309 @@ impl PlatformFs for FakePlatform {
             queue,
             shared: Arc::clone(&self.shared),
         }))
+    }
+
+    fn create_dir(&self, path: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::CreateDir, path, None);
+        check_fault(&self.shared, PlatformOp::CreateDir, path)?;
+        let mut tree = self.tree_mut();
+        let (parent, leaf) = prepare_target(&tree, path)?;
+        let key = parent.join(&leaf);
+        if tree.nodes.contains_key(&key) {
+            return Err(PlatformError::AlreadyExists);
+        }
+        tree.nodes.insert(key, Node::empty_dir());
+        tree.attach(&parent, &leaf);
+        drop(tree);
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Created { name: leaf }]);
+        Ok(())
+    }
+
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::RenameNoReplace, to, None);
+        check_fault(&self.shared, PlatformOp::RenameNoReplace, to)?;
+        let mut tree = self.tree_mut();
+        // The source's final component is not followed: a link moves as the
+        // link.
+        let from_key = tree.resolve(from, false)?;
+        if !tree.nodes.contains_key(&from_key) {
+            return Err(PlatformError::NotFound);
+        }
+        let (to_parent, to_leaf) = prepare_target(&tree, to)?;
+        let to_key = to_parent.join(&to_leaf);
+        // The device check comes before the target check, as on Linux.
+        if tree.device(&from_key) != tree.device(&to_key) {
+            return Err(PlatformError::CrossDevice);
+        }
+        if from_key == to_key {
+            return Ok(());
+        }
+        if tree.nodes.contains_key(&to_key) {
+            return Err(PlatformError::AlreadyExists);
+        }
+        let (from_parent, from_leaf) = parent_and_name(&from_key)?;
+        let was_dir = tree.nodes.get(&from_key).is_some_and(Node::is_dir);
+
+        let moved: Vec<(PathBuf, Node)> = tree
+            .nodes
+            .iter()
+            .filter(|(key, _)| key.starts_with(&from_key))
+            .map(|(key, node)| (key.clone(), node.clone()))
+            .collect();
+        for (key, _) in &moved {
+            tree.nodes.remove(key);
+        }
+        for (key, node) in moved {
+            let rest = key.strip_prefix(&from_key).unwrap_or(Path::new(""));
+            tree.nodes.insert(to_key.join(rest), node);
+        }
+        tree.detach(&from_parent, &from_leaf);
+        tree.attach(&to_parent, &to_leaf);
+        drop(tree);
+
+        let key = RenameKey(self.shared.next_key.fetch_add(1, Ordering::SeqCst));
+        self.shared.queue_to(
+            &from_parent,
+            [RawWatchEvent::MovedFrom {
+                name: from_leaf,
+                key,
+            }],
+        );
+        self.shared
+            .queue_to(&to_parent, [RawWatchEvent::MovedTo { name: to_leaf, key }]);
+        if was_dir {
+            self.shared.queue_to_subtree(
+                &from_key,
+                [RawWatchEvent::WatchedGone {
+                    reason: GoneReason::Moved,
+                }],
+            );
+        }
+        Ok(())
+    }
+
+    fn open_read(&self, path: &Path) -> PlatformResult<Box<dyn PlatformReader>> {
+        let absolute = abs_path(path);
+        lock(&self.shared.opened_for_read).push(absolute.clone());
+        record_call(&self.shared, PlatformOp::OpenRead, path, None);
+        check_fault(&self.shared, PlatformOp::OpenRead, path)?;
+        let tree = self.tree();
+        let key = tree.resolve(path, false)?;
+        let node = tree.nodes.get(&key).ok_or(PlatformError::NotFound)?;
+        if node.denied {
+            return Err(PlatformError::PermissionDenied);
+        }
+        match &node.kind {
+            NodeKind::File { bytes } => Ok(Box::new(FakeReader {
+                shared: Arc::clone(&self.shared),
+                path: absolute,
+                data: bytes.clone(),
+                position: 0,
+            })),
+            NodeKind::Symlink { .. } => Err(PlatformError::Unsupported {
+                operation: "open_read of a link".to_owned(),
+            }),
+            NodeKind::Special => Err(PlatformError::Unsupported {
+                operation: "open_read of a non-regular file (fifo)".to_owned(),
+            }),
+            NodeKind::Dir { .. } => Err(PlatformError::Unsupported {
+                operation: "open_read of a non-regular file (directory)".to_owned(),
+            }),
+        }
+    }
+
+    fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
+        record_call(&self.shared, PlatformOp::CreateNew, path, None);
+        check_fault(&self.shared, PlatformOp::CreateNew, path)?;
+        let mut tree = self.tree_mut();
+        let (parent, leaf) = prepare_target(&tree, path)?;
+        let key = parent.join(&leaf);
+        if tree.nodes.contains_key(&key) {
+            return Err(PlatformError::AlreadyExists);
+        }
+        tree.nodes
+            .insert(key, Node::new(NodeKind::File { bytes: Vec::new() }));
+        tree.attach(&parent, &leaf);
+        drop(tree);
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Created { name: leaf }]);
+        Ok(Box::new(FakeWriter {
+            shared: Arc::clone(&self.shared),
+            path: abs_path(path),
+        }))
+    }
+
+    fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
+        record_call(&self.shared, PlatformOp::ReadLink, path, None);
+        check_fault(&self.shared, PlatformOp::ReadLink, path)?;
+        let tree = self.tree();
+        let key = tree.resolve(path, false)?;
+        let node = tree.nodes.get(&key).ok_or(PlatformError::NotFound)?;
+        match &node.kind {
+            NodeKind::Symlink { target, kind } => Ok(PlatformLink {
+                target: target.clone(),
+                kind: *kind,
+            }),
+            _ => Err(PlatformError::InvalidPath {
+                reason: "not a symbolic link".to_owned(),
+            }),
+        }
+    }
+
+    fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::CreateSymlink, path, None);
+        check_fault(&self.shared, PlatformOp::CreateSymlink, path)?;
+        let mut tree = self.tree_mut();
+        let (parent, leaf) = prepare_target(&tree, path)?;
+        let key = parent.join(&leaf);
+        if tree.nodes.contains_key(&key) {
+            return Err(PlatformError::AlreadyExists);
+        }
+        tree.nodes.insert(
+            key,
+            Node::new(NodeKind::Symlink {
+                target: link.target.clone(),
+                kind: link.kind,
+            }),
+        );
+        tree.attach(&parent, &leaf);
+        drop(tree);
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Created { name: leaf }]);
+        Ok(())
+    }
+
+    fn set_copied_meta(&self, source: &Path, copy: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::SetCopiedMeta, copy, None);
+        check_fault(&self.shared, PlatformOp::SetCopiedMeta, copy)?;
+        let mut tree = self.tree_mut();
+        let source_key = tree.resolve(source, false)?;
+        let Some((readonly, hidden)) = tree
+            .nodes
+            .get(&source_key)
+            .map(|node| (node.readonly, node.hidden))
+        else {
+            return Err(PlatformError::NotFound);
+        };
+        let copy_key = tree.resolve(copy, false)?;
+        match tree.nodes.get_mut(&copy_key) {
+            Some(node) => {
+                node.readonly = readonly;
+                node.hidden = hidden;
+                Ok(())
+            }
+            None => Err(PlatformError::NotFound),
+        }
+    }
+
+    fn remove_file(&self, path: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::RemoveFile, path, None);
+        check_fault(&self.shared, PlatformOp::RemoveFile, path)?;
+        let mut tree = self.tree_mut();
+        let key = tree.resolve(path, false)?;
+        let Some(node) = tree.nodes.get(&key) else {
+            return Err(PlatformError::NotFound);
+        };
+        if node.is_dir() {
+            return Err(PlatformError::IsDirectory);
+        }
+        let (parent, name) = parent_and_name(&key)?;
+        tree.detach(&parent, &name);
+        tree.remove_subtree(&key);
+        drop(tree);
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Removed { name }]);
+        Ok(())
+    }
+
+    fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::RemoveDir, path, None);
+        check_fault(&self.shared, PlatformOp::RemoveDir, path)?;
+        let mut tree = self.tree_mut();
+        let key = tree.resolve(path, false)?;
+        match tree.nodes.get(&key) {
+            None => return Err(PlatformError::NotFound),
+            Some(Node {
+                kind: NodeKind::Dir { children },
+                ..
+            }) if children.is_empty() => {}
+            Some(Node {
+                kind: NodeKind::Dir { .. },
+                ..
+            }) => {
+                return Err(PlatformError::Io {
+                    kind: IoKind::Other,
+                    message: "directory not empty".to_owned(),
+                });
+            }
+            Some(_) => return Err(PlatformError::NotDirectory),
+        }
+        let (parent, name) = parent_and_name(&key)?;
+        tree.detach(&parent, &name);
+        tree.remove_subtree(&key);
+        drop(tree);
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Removed { name }]);
+        self.shared.queue_to_subtree(
+            &key,
+            [RawWatchEvent::WatchedGone {
+                reason: GoneReason::Deleted,
+            }],
+        );
+        Ok(())
+    }
+
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::Trash, path, None);
+        check_fault(&self.shared, PlatformOp::Trash, path)?;
+        let absolute = abs_path(path);
+        let mut tree = self.tree_mut();
+        let key = tree.resolve(path, false)?;
+        let Some(node) = tree.nodes.get(&key) else {
+            return Err(PlatformError::NotFound);
+        };
+        let was_dir = node.is_dir();
+        if matches!(
+            root_kind_at(&tree, &key),
+            Some(RootKind::Removable | RootKind::Network)
+        ) {
+            return Err(PlatformError::Unsupported {
+                operation: "trash".to_owned(),
+            });
+        }
+        let (parent, name) = parent_and_name(&key)?;
+        tree.detach(&parent, &name);
+        tree.remove_subtree(&key);
+        drop(tree);
+        lock(&self.shared.trashed).push(absolute);
+        self.shared
+            .queue_to(&parent, [RawWatchEvent::Removed { name }]);
+        if was_dir {
+            self.shared.queue_to_subtree(
+                &key,
+                [RawWatchEvent::WatchedGone {
+                    reason: GoneReason::Deleted,
+                }],
+            );
+        }
+        Ok(())
+    }
+
+    /// The fake applies the portable rules plus a 255-byte limit on every
+    /// host, so conflict naming has one answer everywhere.
+    fn validate_name(&self, name: &OsStr) -> Result<(), NameRule> {
+        record_call(
+            &self.shared,
+            PlatformOp::ValidateName,
+            Path::new(name),
+            None,
+        );
+        portable_rules(name)?;
+        if name.as_encoded_bytes().len() > 255 {
+            return Err(NameRule::TooLong);
+        }
+        Ok(())
     }
 }
 
@@ -1043,6 +1746,8 @@ pub struct FakePlatformBuilder {
     nodes: HashMap<PathBuf, Node>,
     hidden: Vec<PathBuf>,
     denied: Vec<PathBuf>,
+    readonly: Vec<PathBuf>,
+    devices: Vec<PathBuf>,
     roots: Vec<PlatformRoot>,
     batch_sizes: Vec<usize>,
     with_metadata: bool,
@@ -1063,6 +1768,8 @@ impl FakePlatformBuilder {
             nodes,
             hidden: Vec::new(),
             denied: Vec::new(),
+            readonly: Vec::new(),
+            devices: Vec::new(),
             roots: Vec::new(),
             batch_sizes: Vec::new(),
             with_metadata: true,
@@ -1095,8 +1802,57 @@ impl FakePlatformBuilder {
     pub fn symlink(mut self, path: impl AsRef<Path>, target: impl AsRef<Path>) -> Self {
         let target = abs_path(target.as_ref());
         self.put(lexical_names(path.as_ref()).as_deref(), |_| {
-            Node::new(NodeKind::Symlink { target })
+            Node::new(NodeKind::Symlink {
+                target,
+                kind: LinkKind::Unspecified,
+            })
         });
+        self
+    }
+
+    /// Adds a symlink whose kind is reported by `read_link`, creating missing
+    /// parents. Use `LinkKind::Junction` to model a Windows junction.
+    pub fn symlink_of_kind(
+        mut self,
+        path: impl AsRef<Path>,
+        target: impl AsRef<Path>,
+        kind: LinkKind,
+    ) -> Self {
+        let target = abs_path(target.as_ref());
+        self.put(lexical_names(path.as_ref()).as_deref(), |_| {
+            Node::new(NodeKind::Symlink { target, kind })
+        });
+        self
+    }
+
+    /// Adds a special file: a FIFO, socket, or device node. `lstat` reports
+    /// [`EntryKind::Other`], and `open_read` refuses it.
+    pub fn special(mut self, path: impl AsRef<Path>) -> Self {
+        self.put(lexical_names(path.as_ref()).as_deref(), |_| {
+            Node::new(NodeKind::Special)
+        });
+        self
+    }
+
+    /// Marks the entry at `path` read-only. When nothing exists there at
+    /// [`build`](Self::build) time, an empty file is created.
+    pub fn readonly(mut self, path: impl AsRef<Path>) -> Self {
+        self.readonly.push(abs_path(path.as_ref()));
+        self
+    }
+
+    /// Marks `path` and everything below it as a separate device, so a rename
+    /// across the boundary returns [`PlatformError::CrossDevice`].
+    ///
+    /// Creates the directory when it is missing.
+    pub fn device(mut self, path: impl AsRef<Path>) -> Self {
+        if let Some(names) = lexical_names(path.as_ref()) {
+            let key = key_of(&names);
+            if !names.is_empty() {
+                self.put(Some(&names), Self::dir_node);
+                self.devices.push(key);
+            }
+        }
         self
     }
 
@@ -1220,6 +1976,9 @@ impl FakePlatformBuilder {
         for key in std::mem::take(&mut self.denied) {
             self.flag(&key, false, true);
         }
+        for key in std::mem::take(&mut self.readonly) {
+            self.mark_readonly(&key);
+        }
         let roots = if self.roots.is_empty() {
             vec![PlatformRoot {
                 path: root_path(),
@@ -1237,11 +1996,38 @@ impl FakePlatformBuilder {
                     batch_sizes: self.batch_sizes,
                     with_metadata: self.with_metadata,
                     watch_queue_limit: self.watch_queue_limit,
+                    devices: self.devices,
                 }),
                 watches: Mutex::new(Vec::new()),
                 next_key: AtomicU64::new(1),
                 open_watches: AtomicUsize::new(0),
+                faults: Mutex::new(Vec::new()),
+                log: Mutex::new(Vec::new()),
+                opened_for_read: Mutex::new(Vec::new()),
+                trashed: Mutex::new(Vec::new()),
+                hold: Mutex::new(None),
+                writes: AtomicUsize::new(0),
             }),
+        }
+    }
+
+    /// Creates the node at `key` as an empty file when absent and marks it
+    /// read-only.
+    fn mark_readonly(&mut self, key: &Path) {
+        let names: Vec<OsString> = key
+            .strip_prefix(root_path())
+            .map(|rest| rest.iter().map(OsStr::to_owned).collect())
+            .unwrap_or_default();
+        if names.is_empty() {
+            return;
+        }
+        if !self.nodes.contains_key(key) {
+            self.put(Some(&names), |_| {
+                Node::new(NodeKind::File { bytes: Vec::new() })
+            });
+        }
+        if let Some(node) = self.nodes.get_mut(key) {
+            node.readonly = true;
         }
     }
 
@@ -1399,6 +2185,365 @@ mod tests {
             .hidden("a/.h")
             .deny("secret")
             .build()
+    }
+
+    // ---- operations ----
+
+    fn fresh() -> FakePlatform {
+        FakePlatform::builder()
+            .dir("a")
+            .file("a/f.txt", b"hello")
+            .file("a/f2.txt", b"x")
+            .symlink("a/l", "a/f.txt")
+            .symlink("a/sym", "a/f.txt")
+            .build()
+    }
+
+    #[test]
+    fn create_dir_creates_one_directory_and_queues_created() {
+        let fs = FakePlatform::builder().dir("a").build();
+        let mut watch = watch_on(&fs, "a");
+        ok(fs.create_dir(&p("a/new")));
+        assert_eq!(ok(fs.lstat(&p("a/new"))).kind, EntryKind::Directory);
+        assert_eq!(
+            next_events(&mut watch, 8),
+            [RawWatchEvent::Created { name: "new".into() }]
+        );
+    }
+
+    #[test]
+    fn create_dir_refuses_a_taken_name_and_a_missing_parent() {
+        let fs = fresh();
+        assert_eq!(
+            err(fs.create_dir(&p("a/f.txt"))),
+            PlatformError::AlreadyExists
+        );
+        assert_eq!(
+            err(fs.create_dir(&p("a/l"))),
+            PlatformError::AlreadyExists,
+            "a dangling link counts as taken"
+        );
+        assert_eq!(
+            err(fs.create_dir(&p("missing/new"))),
+            PlatformError::NotFound
+        );
+        assert_eq!(
+            err(fs.create_dir(&p("a/f.txt/new"))),
+            PlatformError::NotDirectory
+        );
+    }
+
+    #[test]
+    fn create_new_writes_through_the_writer_and_queues_finish() {
+        let fs = fresh();
+        let mut watch = watch_on(&fs, "a");
+        let mut writer = ok(fs.create_new(&p("a/new.txt")));
+        ok(writer.write_chunk(b"abc"));
+        ok(writer.write_chunk(b"de"));
+        ok(writer.finish(true));
+        assert_eq!(ok(fs.lstat(&p("a/new.txt"))).size, Some(5));
+        let events = next_events(&mut watch, 8);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(
+            events[0],
+            RawWatchEvent::Created {
+                name: "new.txt".into()
+            }
+        );
+        assert_eq!(
+            events[1],
+            RawWatchEvent::Modified {
+                name: "new.txt".into()
+            }
+        );
+        assert_eq!(
+            err(fs.create_new(&p("a/f.txt"))),
+            PlatformError::AlreadyExists
+        );
+        assert_eq!(err(fs.create_new(&p("missing/x"))), PlatformError::NotFound);
+    }
+
+    #[test]
+    fn open_read_refuses_a_link_a_special_file_and_a_directory() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .file("a/f.txt", b"data")
+            .symlink("a/l", "a/f.txt")
+            .special("a/fifo")
+            .build();
+        assert!(fs.open_read(&p("a/f.txt")).is_ok());
+        for refused in ["a/l", "a/fifo", "a"] {
+            assert!(
+                matches!(
+                    fs.open_read(&p(refused)),
+                    Err(PlatformError::Unsupported { .. })
+                ),
+                "{refused}"
+            );
+        }
+        assert!(fs.opened_for_read().contains(&p("a/fifo")));
+        assert_eq!(err(fs.open_read(&p("missing"))), PlatformError::NotFound);
+    }
+
+    #[test]
+    fn read_link_reports_the_target_and_kind() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .file("a/f.txt", b"x")
+            .symlink_of_kind("a/j", "a/f.txt", LinkKind::Junction)
+            .build();
+        assert_eq!(
+            ok(fs.read_link(&p("a/j"))),
+            PlatformLink {
+                target: p("a/f.txt"),
+                kind: LinkKind::Junction
+            }
+        );
+        assert_eq!(
+            err(fs.read_link(&p("a/f.txt"))),
+            PlatformError::InvalidPath {
+                reason: "not a symbolic link".to_owned()
+            }
+        );
+        assert_eq!(err(fs.read_link(&p("missing"))), PlatformError::NotFound);
+    }
+
+    #[test]
+    fn create_symlink_and_remove_file_never_touch_the_target() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .file("a/f.txt", b"x")
+            .build();
+        let link = PlatformLink {
+            target: p("a/f.txt"),
+            kind: LinkKind::File,
+        };
+        ok(fs.create_symlink(&link, &p("a/l")));
+        assert_eq!(ok(fs.lstat(&p("a/l"))).kind, EntryKind::Symlink);
+        assert_eq!(
+            err(fs.create_symlink(&link, &p("a/l"))),
+            PlatformError::AlreadyExists
+        );
+        ok(fs.remove_file(&p("a/l")));
+        assert_eq!(ok(fs.lstat(&p("a/f.txt"))).size, Some(1));
+        // A directory is not a file.
+        assert_eq!(err(fs.remove_file(&p("a"))), PlatformError::IsDirectory);
+    }
+
+    #[test]
+    fn remove_dir_refuses_a_non_empty_directory() {
+        let fs = fresh();
+        assert!(matches!(
+            err(fs.remove_dir(&p("a"))),
+            PlatformError::Io {
+                kind: IoKind::Other,
+                ..
+            }
+        ));
+        ok(fs.create_dir(&p("a/empty")));
+        ok(fs.remove_dir(&p("a/empty")));
+        assert_eq!(fs.lstat(&p("a/empty")).err(), Some(PlatformError::NotFound));
+    }
+
+    #[test]
+    fn set_copied_meta_copies_the_readonly_and_hidden_flags() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .file("a/src.txt", b"x")
+            .readonly("a/src.txt")
+            .hidden("a/src.txt")
+            .file("a/copy.txt", b"x")
+            .build();
+        ok(fs.set_copied_meta(&p("a/src.txt"), &p("a/copy.txt")));
+        let meta = ok(fs.lstat(&p("a/copy.txt")));
+        assert!(meta.readonly);
+        assert!(meta.hidden);
+    }
+
+    #[test]
+    fn rename_moves_one_entry_and_queues_both_halves() {
+        let fs = fresh();
+        let mut watch = watch_on(&fs, "a");
+        ok(fs.rename_noreplace(&p("a/f.txt"), &p("a/g.txt")));
+        assert_eq!(fs.lstat(&p("a/f.txt")).err(), Some(PlatformError::NotFound));
+        assert_eq!(ok(fs.lstat(&p("a/g.txt"))).size, Some(5));
+        let events = next_events(&mut watch, 8);
+        assert!(matches!(events[0], RawWatchEvent::MovedFrom { .. }));
+        assert!(matches!(events[1], RawWatchEvent::MovedTo { .. }));
+        assert_eq!(
+            err(fs.rename_noreplace(&p("a/g.txt"), &p("a/f2.txt"))),
+            PlatformError::AlreadyExists
+        );
+        assert_eq!(
+            err(fs.rename_noreplace(&p("a/missing"), &p("a/x"))),
+            PlatformError::NotFound
+        );
+    }
+
+    #[test]
+    fn a_rename_across_a_device_is_cross_device_before_the_target_check() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .device("other")
+            .file("a/f.txt", b"x")
+            .file("other/f.txt", b"taken")
+            .build();
+        assert_eq!(
+            err(fs.rename_noreplace(&p("a/f.txt"), &p("other/f.txt"))),
+            PlatformError::CrossDevice,
+            "the device check comes before the existence check"
+        );
+        ok(fs.rename_noreplace(&p("a/f.txt"), &p("a/g.txt")));
+    }
+
+    #[test]
+    fn trash_moves_the_entry_aside_and_records_it() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .file("a/f.txt", b"x")
+            .symlink("a/l", "a/f.txt")
+            .build();
+        ok(fs.trash(&p("a/f.txt")));
+        ok(fs.trash(&p("a/l")));
+        assert_eq!(fs.trashed(), [p("a/f.txt"), p("a/l")]);
+        assert_eq!(fs.lstat(&p("a/f.txt")).err(), Some(PlatformError::NotFound));
+    }
+
+    #[test]
+    fn trash_refuses_a_removable_or_network_root() {
+        let fs = FakePlatform::builder()
+            .add_root("removable", None, RootKind::Removable)
+            .add_root("network", None, RootKind::Network)
+            .file("removable/f.txt", b"x")
+            .file("network/f.txt", b"x")
+            .build();
+        for path in ["removable/f.txt", "network/f.txt"] {
+            match err(fs.trash(&p(path))) {
+                PlatformError::Unsupported { operation } => assert_eq!(operation, "trash"),
+                other => panic!("{path}: expected Unsupported(trash), got {other:?}"),
+            }
+            assert_eq!(ok(fs.lstat(&p(path))).size, Some(1));
+        }
+        assert!(fs.trashed().is_empty());
+    }
+
+    /// Invokes one copy-side primitive on a fresh tree.
+    fn invoke(op: PlatformOp, fs: &FakePlatform) -> PlatformResult<()> {
+        match op {
+            PlatformOp::CreateDir => fs.create_dir(&p("a/new")),
+            PlatformOp::CreateNew => fs.create_new(&p("a/new.txt")).map(|_| ()),
+            PlatformOp::OpenRead => fs.open_read(&p("a/f.txt")).map(|_| ()),
+            PlatformOp::ReadChunk => {
+                let mut reader = fs.open_read(&p("a/f.txt"))?;
+                let mut buf = [0u8; 2];
+                reader.read_chunk(&mut buf).map(|_| ())
+            }
+            PlatformOp::WriteChunk => {
+                let mut writer = fs.create_new(&p("a/new.txt"))?;
+                writer.write_chunk(b"x")
+            }
+            PlatformOp::FinishWrite => fs.create_new(&p("a/new.txt"))?.finish(false),
+            PlatformOp::CreateSymlink => fs.create_symlink(
+                &PlatformLink {
+                    target: p("a/f.txt"),
+                    kind: LinkKind::Unspecified,
+                },
+                &p("a/l2"),
+            ),
+            PlatformOp::ReadLink => fs.read_link(&p("a/sym")).map(|_| ()),
+            PlatformOp::SetCopiedMeta => fs.set_copied_meta(&p("a/f.txt"), &p("a/f2.txt")),
+            other => panic!("{other:?} is not a copy-side operation"),
+        }
+    }
+
+    #[test]
+    fn every_copy_op_can_be_failed_once_and_always() {
+        for &op in Fault::COPY_OPS {
+            let fs = fresh();
+            fs.inject_fault(Fault::on(op));
+            assert!(invoke(op, &fs).is_err(), "{op:?} must fail once");
+
+            let fs = fresh();
+            fs.inject_fault(Fault::on(op).always());
+            assert!(invoke(op, &fs).is_err(), "{op:?} must fail every time");
+            assert!(invoke(op, &fs).is_err(), "{op:?} must keep failing");
+
+            // A fault under another prefix never fires.
+            let fs = fresh();
+            fs.inject_fault(Fault::on(op).under("elsewhere"));
+            assert!(
+                invoke(op, &fs).is_ok(),
+                "{op:?} must not fire under another prefix"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fired_fault_changes_nothing() {
+        let fs = fresh();
+        fs.inject_fault(Fault::on(PlatformOp::CreateDir));
+        assert!(fs.create_dir(&p("a/new")).is_err());
+        assert_eq!(fs.lstat(&p("a/new")).err(), Some(PlatformError::NotFound));
+        fs.clear_faults();
+        ok(fs.create_dir(&p("a/new")));
+    }
+
+    #[test]
+    fn skip_lets_the_first_calls_through() {
+        let fs = fresh();
+        fs.inject_fault(Fault::on(PlatformOp::CreateDir).after(2));
+        ok(fs.create_dir(&p("a/one")));
+        ok(fs.create_dir(&p("a/two")));
+        assert!(fs.create_dir(&p("a/three")).is_err());
+        ok(fs.create_dir(&p("a/four")));
+    }
+
+    #[test]
+    fn hold_write_blocks_the_nth_write_until_released() {
+        let fs = fresh();
+        let gate = fs.hold_write(2);
+        let writer = ok(fs.create_new(&p("a/new.txt")));
+        let shared = fs.clone();
+        let worker = std::thread::spawn(move || {
+            let mut writer = writer;
+            ok(writer.write_chunk(b"1"));
+            let second = writer.write_chunk(b"2");
+            let third = writer.write_chunk(b"3");
+            drop(writer);
+            (second, third, shared.call_count(&[PlatformOp::WriteChunk]))
+        });
+        assert!(gate.wait_for_waiter(Duration::from_secs(5)));
+        gate.release();
+        let (second, third, _) = worker.join().expect("the writer thread must finish");
+        assert!(second.is_ok());
+        assert!(third.is_ok());
+        assert_eq!(fs.call_count(&[PlatformOp::WriteChunk]), 3);
+    }
+
+    #[test]
+    fn the_fake_applies_the_portable_rules_and_a_byte_limit() {
+        let fs = fresh();
+        assert_eq!(fs.validate_name(OsStr::new("")), Err(NameRule::Empty));
+        assert_eq!(
+            fs.validate_name(OsStr::new("a/b")),
+            Err(NameRule::Separator)
+        );
+        assert_eq!(
+            fs.validate_name(OsStr::new(&"a".repeat(256))),
+            Err(NameRule::TooLong)
+        );
+        assert_eq!(fs.validate_name(OsStr::new(&"a".repeat(255))), Ok(()));
+        assert_eq!(fs.validate_name(OsStr::new("notes.txt")), Ok(()));
+    }
+
+    #[test]
+    fn a_special_file_is_reported_as_other() {
+        let fs = FakePlatform::builder().dir("a").special("a/fifo").build();
+        assert_eq!(ok(fs.lstat(&p("a/fifo"))).kind, EntryKind::Other);
+        assert_eq!(
+            fs.open_dir(&p("a/fifo")).err(),
+            Some(PlatformError::NotDirectory)
+        );
     }
 
     // ---- shared state, scripted changes, watches ----

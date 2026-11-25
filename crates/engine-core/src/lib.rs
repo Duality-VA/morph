@@ -24,6 +24,7 @@
 
 pub mod dto;
 pub mod error;
+pub mod operation;
 pub mod path;
 pub mod vfs;
 
@@ -31,6 +32,9 @@ pub use dto::{
     ChangeEvent, DirectoryPage, Entry, EntryId, EntryKind, FileReadResult, ListOptions, ProviderId,
     ReadOptions, Root, RootId, RootKind, Timestamp, WatchOptions,
 };
-pub use error::{EngineError, IoKind, Result};
+pub use error::{EngineError, IoKind, NameRule, Result};
+pub use operation::{
+    CompletedItem, OperationEvent, OperationKind, OperationRequest, OperationSummary,
+};
 pub use path::VfsPath;
-pub use vfs::{Vfs, WatchHandle, WatchStream};
+pub use vfs::{OperationHandle, OperationStream, Vfs, WatchHandle, WatchStream};

@@ -17,8 +17,9 @@ use async_trait::async_trait;
 // Every engine-core item below (`Vfs`, the DTOs, `EngineError`,
 // `Result`, `VfsPath`, `WatchHandle`) is part of that contract.
 use engine_core::{
-    DirectoryPage, EngineError, Entry, FileReadResult, ListOptions, ProviderId, ReadOptions,
-    Result, Root, RootId, Vfs, VfsPath, WatchHandle, WatchOptions,
+    DirectoryPage, EngineError, Entry, FileReadResult, ListOptions, OperationHandle,
+    OperationRequest, ProviderId, ReadOptions, Result, Root, RootId, Vfs, VfsPath, WatchHandle,
+    WatchOptions,
 };
 
 use std::collections::HashSet;
@@ -26,6 +27,7 @@ use std::collections::HashSet;
 use crate::blocking::blocking;
 use crate::convert::{entry_from_meta, root_from_platform};
 use crate::cursor::{CursorState, CursorTable};
+use crate::edit::{create_dir_blocking, rename_blocking};
 use crate::error::{roots_to_engine, to_engine};
 use crate::identity::{entry_id, entry_id_for_path};
 use crate::spi::{PlatformError, PlatformFs};
@@ -65,6 +67,15 @@ pub struct LocalFsConfig {
     /// How often an idle watch re-checks that its directory is still where it
     /// was. Default 2 s.
     pub watch_liveness_interval: Duration,
+    /// Bytes read from a source and written to its copy in one chunk.
+    /// Default 1 MiB; clamped to 4 KiB through 16 MiB when used.
+    pub operation_chunk_size: u64,
+    /// Minimum gap between two `Progress` events of one operation. Default
+    /// 100 ms. Zero means "at every chance", which tests use.
+    pub operation_progress_interval: Duration,
+    /// Events buffered for an operation's consumer. A value of 0 is treated as
+    /// 1. Default 64.
+    pub operation_queue_capacity: usize,
 }
 
 impl Default for LocalFsConfig {
@@ -79,7 +90,24 @@ impl Default for LocalFsConfig {
             watch_debounce_max: Duration::from_secs(2),
             watch_queue_capacity: 256,
             watch_liveness_interval: Duration::from_secs(2),
+            operation_chunk_size: 1024 * 1024,
+            operation_progress_interval: Duration::from_millis(100),
+            operation_queue_capacity: 64,
         }
+    }
+}
+
+impl LocalFsConfig {
+    /// The chunk size actually used, clamped to 4 KiB through 16 MiB.
+    pub fn operation_chunk_size_bytes(&self) -> usize {
+        const MIN: u64 = 4 * 1024;
+        const MAX: u64 = 16 * 1024 * 1024;
+        usize::try_from(self.operation_chunk_size.clamp(MIN, MAX)).unwrap_or(MAX as usize)
+    }
+
+    /// The queue capacity actually used: at least one event.
+    pub fn operation_queue_capacity(&self) -> usize {
+        self.operation_queue_capacity.max(1)
     }
 }
 
@@ -325,6 +353,99 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
         })
         .await?;
         Ok(WatchHandle::new(Box::new(stream)))
+    }
+
+    /// Starts a copy, move, Trash, or permanent delete.
+    ///
+    /// Scope and shape are checked on the caller's thread; everything else is
+    /// validated on a blocking thread before the `morph-op` thread starts, so
+    /// an impossible request writes nothing. Events arrive through the
+    /// returned handle.
+    async fn start(&self, request: OperationRequest) -> Result<OperationHandle> {
+        for source in &request.sources {
+            self.check_scope(source)?;
+        }
+        if let Some(destination) = &request.destination {
+            self.check_scope(destination)?;
+        }
+        crate::ops::start(
+            Arc::clone(&self.platform),
+            self.id.clone(),
+            &self.config,
+            request,
+        )
+        .await
+    }
+
+    /// Creates the folder `name` inside `parent`.
+    ///
+    /// The scope check, the name rules, and building the target run on the
+    /// caller's thread; only `platform.create_dir` and the `stat` that builds
+    /// the returned entry run on a blocking thread. A name that breaks a rule
+    /// is refused with `InvalidName` before any platform call.
+    async fn create_dir(&self, parent: &VfsPath, name: &str) -> Result<Entry> {
+        self.check_scope(parent)?;
+        self.platform
+            .validate_name(OsStr::new(name))
+            .map_err(|reason| EngineError::InvalidName {
+                name: name.to_owned(),
+                reason,
+            })?;
+        let target = parent.join(name).map_err(|err| EngineError::Internal {
+            message: format!("create_dir {}: {err}", parent.display()),
+        })?;
+
+        let platform = Arc::clone(&self.platform);
+        let provider = self.id.clone();
+        let owned = parent.clone();
+        blocking("create_dir", Some(parent), move || {
+            create_dir_blocking(&*platform, &provider, &owned, &target)
+        })
+        .await
+    }
+
+    /// Renames the entry at `path` to `new_name` within its folder.
+    ///
+    /// Renaming to the entry's exact current name is a no-op that makes no
+    /// rename call. Otherwise the name rules are checked on the caller's
+    /// thread and the rename runs on a blocking thread.
+    async fn rename(&self, path: &VfsPath, new_name: &str) -> Result<Entry> {
+        self.check_scope(path)?;
+        if path.is_root() {
+            return Err(EngineError::invalid_path(
+                path.display(),
+                "cannot rename a root",
+            ));
+        }
+        if path.file_name() == Some(OsStr::new(new_name)) {
+            let platform = Arc::clone(&self.platform);
+            let provider = self.id.clone();
+            let owned = path.clone();
+            return blocking("rename", Some(path), move || {
+                stat_blocking(&*platform, &provider, &owned)
+            })
+            .await;
+        }
+        self.platform
+            .validate_name(OsStr::new(new_name))
+            .map_err(|reason| EngineError::InvalidName {
+                name: new_name.to_owned(),
+                reason,
+            })?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| EngineError::invalid_path(path.display(), "cannot rename a root"))?;
+        let target = parent.join(new_name).map_err(|err| EngineError::Internal {
+            message: format!("rename {}: {err}", path.display()),
+        })?;
+
+        let platform = Arc::clone(&self.platform);
+        let provider = self.id.clone();
+        let owned = path.clone();
+        blocking("rename", Some(path), move || {
+            rename_blocking(&*platform, &provider, &owned, &target)
+        })
+        .await
     }
 }
 
@@ -616,7 +737,7 @@ fn is_plain_component(name: &OsStr) -> bool {
         && path.file_name() == Some(name)
 }
 
-fn stat_blocking<P: PlatformFs + ?Sized>(
+pub(crate) fn stat_blocking<P: PlatformFs + ?Sized>(
     platform: &P,
     provider: &ProviderId,
     path: &VfsPath,
@@ -829,6 +950,9 @@ mod tests {
             watch_debounce_max: Duration::from_millis(500),
             watch_queue_capacity: 8,
             watch_liveness_interval: Duration::from_millis(250),
+            operation_chunk_size: 8192,
+            operation_progress_interval: Duration::from_millis(5),
+            operation_queue_capacity: 3,
         };
         let fs = LocalFs::with_config(
             ProviderId::new("local"),

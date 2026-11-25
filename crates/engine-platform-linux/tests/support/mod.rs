@@ -6,8 +6,10 @@
 //! `std`, `tempfile`, and the `testing` feature of `engine-fs-local`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{FileType, Mode, mknodat};
 
 use engine_fs_local::testing::{
     Capabilities, Fixture, FixtureChange, FixtureEnv, FixtureFactory, FixtureNode, apply_on_disk,
@@ -60,6 +62,7 @@ impl FixtureFactory for LinuxFixtureFactory {
         let mut guard = FixtureGuard {
             _dir: dir,
             denied: Vec::new(),
+            extra: Vec::new(),
         };
         let mut denied = Vec::new();
 
@@ -87,6 +90,32 @@ impl FixtureFactory for LinuxFixtureFactory {
                     let full = root.join(path);
                     fs::create_dir_all(&full).expect("test setup: create denied dir");
                     denied.push(full);
+                }
+                FixtureNode::Special { path } => {
+                    let full = root.join(path);
+                    make_parent(&full);
+                    make_fifo(&full);
+                }
+                FixtureNode::ReadOnlyFile { path, bytes } => {
+                    let full = root.join(path);
+                    make_parent(&full);
+                    fs::write(&full, bytes).expect("test setup: write read-only file");
+                    fs::set_permissions(&full, fs::Permissions::from_mode(0o444))
+                        .expect("test setup: make file read-only");
+                }
+                FixtureNode::OtherDevice { path } => {
+                    let full = root.join(path);
+                    if let Some(parent) = full.parent() {
+                        fs::create_dir_all(parent).expect("test setup: create parent dir");
+                    }
+                    // A directory of its own on `/dev/shm`, reached through a
+                    // symlink at the fixture path, so a rename into it crosses
+                    // devices.
+                    let shm = tempfile::TempDir::new_in("/dev/shm")
+                        .expect("test setup: temp dir on /dev/shm");
+                    guard.extra.push(shm);
+                    std::os::unix::fs::symlink(shm_path(&guard), &full)
+                        .expect("test setup: other-device symlink");
                 }
                 FixtureNode::RawName {
                     dir: parent,
@@ -130,6 +159,8 @@ struct FixtureGuard {
     // Dropped after this guard's `Drop` body, which removes the tree.
     _dir: tempfile::TempDir,
     denied: Vec<PathBuf>,
+    /// Directories on another filesystem, removed with the guard.
+    extra: Vec<tempfile::TempDir>,
 }
 
 impl Drop for FixtureGuard {
@@ -157,6 +188,8 @@ fn probe_capabilities() -> Capabilities {
     let raw = path.join(Fixture::raw_name("probe"));
     let non_utf8_names = fs::write(&raw, b"").is_ok() && raw.exists();
 
+    let cross_device = shm_is_another_device(path);
+
     Capabilities {
         symlinks,
         symlink_traversal,
@@ -167,7 +200,50 @@ fn probe_capabilities() -> Capabilities {
         controlled_roots: false,
         // `LinuxPlatform` implements `watch` with inotify.
         watch: true,
+        operations: true,
+        special_files: true,
+        cross_device,
+        // Real-disk factories never let the suite use the user's Trash.
+        trash: false,
     }
+}
+
+/// Whether `/dev/shm` is a directory on a different device from `path`.
+fn shm_is_another_device(path: &Path) -> bool {
+    let (Ok(shm), Ok(here)) = (fs::metadata("/dev/shm"), fs::metadata(path)) else {
+        println!("cross-device cases skipped: /dev/shm is not available");
+        return false;
+    };
+    if !shm.is_dir() {
+        println!("cross-device cases skipped: /dev/shm is not a directory");
+        return false;
+    }
+    if shm.dev() == here.dev() {
+        println!("cross-device cases skipped: /dev/shm is on the same device as the fixture");
+        return false;
+    }
+    true
+}
+
+/// The path of the guard's most recent `/dev/shm` directory.
+fn shm_path(guard: &FixtureGuard) -> PathBuf {
+    guard
+        .extra
+        .last()
+        .map(|dir| dir.path().to_path_buf())
+        .unwrap_or_default()
+}
+
+/// Creates a FIFO at `path`.
+fn make_fifo(path: &Path) {
+    mknodat(
+        rustix::fs::CWD,
+        path,
+        FileType::Fifo,
+        Mode::from_bits_truncate(0o644),
+        0,
+    )
+    .unwrap_or_else(|err| panic!("test setup: cannot create FIFO {}: {err}", path.display()));
 }
 
 /// Creates the parent directory of `path`, when it has one.

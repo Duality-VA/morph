@@ -13,6 +13,8 @@ engine-fs-local.workspace = true
 # crate still builds as an empty library elsewhere.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
+# The freedesktop.org Trash, through the same crate Windows uses.
+trash.workspace = true
 
 [dev-dependencies]
 engine-fs-local = { workspace = true, features = ["testing"] }

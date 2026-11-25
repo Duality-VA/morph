@@ -44,6 +44,14 @@
 //!   [`PlatformError::Unsupported`](engine_fs_local::spi::PlatformError) without
 //!   being opened.
 //!
+//! # Trash
+//!
+//! `trash` moves one entry to the freedesktop.org Trash through the `trash`
+//! crate, and refuses with `Unsupported` and operation `trash` where no
+//! restorable trash can hold it: removable media, a network share, or another
+//! device whose mount has no per-volume trash to create. A link is trashed as
+//! the link, never as its target.
+//!
 //! # Roots
 //!
 //! `roots` never fails. It returns, in order:
@@ -95,8 +103,11 @@
 
 mod cursor;
 mod meta;
+mod names;
+mod ops;
 mod platform;
 mod roots;
+mod trash;
 mod watch;
 
 pub use platform::LinuxPlatform;

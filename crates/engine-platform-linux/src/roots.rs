@@ -55,6 +55,21 @@ const REMOVABLE_PARENTS: &[&str] = &["/media", "/run/media"];
 /// Directory whose *descendants* are mounted drives.
 const DRIVE_PARENT: &str = "/mnt";
 
+/// How the mount a path lives on is classified for Trash.
+///
+/// Only the three kinds the Trash rules distinguish: a network share and
+/// removable media have no trash worth offering, and everything else is an
+/// ordinary local filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MountKind {
+    /// An ordinary filesystem.
+    Filesystem,
+    /// Removable media: a mount strictly below `/media` or `/run/media`.
+    Removable,
+    /// A network share, wherever it is mounted.
+    Network,
+}
+
 /// One parsed mountinfo line, before classification.
 struct MountLine {
     /// The decoded mount point.
@@ -126,11 +141,52 @@ pub(crate) fn assemble_roots(
 /// skipped. When no line matches, the answer is `false`: the watch opens as if
 /// the filesystem were local.
 pub(crate) fn is_network_mount(mountinfo: &[u8], dir: &Path) -> bool {
-    let mut best: Option<MountLine> = None;
-    for line in parse_mount_lines(mountinfo) {
+    mount_line_for(&parse_mount_lines(mountinfo), dir)
+        .is_some_and(|line| matches_any(&line.fs_type, NETWORK_FS))
+}
+
+/// Classifies the mount `path` lives on, judging by `mountinfo`.
+///
+/// Pure, like [`is_network_mount`]: the longest whole-component mount prefix
+/// decides, so a local filesystem mounted below a network share is local. An
+/// empty or unreadable table classifies nothing, and the answer is
+/// [`MountKind::Filesystem`] — the caller skips a refusal rather than
+/// refusing every path on a system without `/proc`.
+pub(crate) fn mount_kind(mountinfo: &[u8], path: &Path) -> MountKind {
+    let lines = parse_mount_lines(mountinfo);
+    let Some(line) = mount_line_for(&lines, path) else {
+        return MountKind::Filesystem;
+    };
+    if matches_any(&line.fs_type, NETWORK_FS) {
+        MountKind::Network
+    } else if REMOVABLE_PARENTS
+        .iter()
+        .any(|parent| is_strictly_below(&line.mount_point, parent))
+    {
+        MountKind::Removable
+    } else {
+        MountKind::Filesystem
+    }
+}
+
+/// The mount point of the mount `path` lives on, judging by `mountinfo`.
+///
+/// The longest whole-component prefix, decoded as the kernel escapes it, or
+/// `None` when the table is empty, unreadable, or names no mount above `path`.
+pub(crate) fn mount_point_of(mountinfo: &[u8], path: &Path) -> Option<PathBuf> {
+    let lines = parse_mount_lines(mountinfo);
+    mount_line_for(&lines, path).map(|line| line.mount_point.clone())
+}
+
+/// The line whose mount point is the longest whole-component prefix of `path`.
+///
+/// `None` when no line covers `path`.
+fn mount_line_for<'a>(lines: &'a [MountLine], path: &Path) -> Option<&'a MountLine> {
+    let mut best: Option<&MountLine> = None;
+    for line in lines {
         // `Path::starts_with` compares whole components, so `/mnt/nfs` is a
         // prefix of `/mnt/nfs/a` but not of `/mnt/nfsdata`.
-        if !dir.starts_with(&line.mount_point) {
+        if !path.starts_with(&line.mount_point) {
             continue;
         }
         // `>=`, not `>`: mountinfo lists stacked mounts in mount order and the
@@ -138,14 +194,14 @@ pub(crate) fn is_network_mount(mountinfo: &[u8], dir: &Path) -> bool {
         // `autofs` and then as the real `nfs4` mount on the same point, so a
         // strict `>` would keep the `autofs` placeholder and call an NFS
         // directory local.
-        let longer = best.as_ref().is_none_or(|best| {
+        let longer = best.is_none_or(|best| {
             line.mount_point.components().count() >= best.mount_point.components().count()
         });
         if longer {
             best = Some(line);
         }
     }
-    best.is_some_and(|line| matches_any(&line.fs_type, NETWORK_FS))
+    best
 }
 
 /// Parses the bytes of `/proc/self/mountinfo` into the roots worth offering.
@@ -281,6 +337,9 @@ fn octal_byte(rest: &[u8]) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
     use proptest::prelude::*;
 
     use super::*;
@@ -409,6 +468,110 @@ mod tests {
         ));
     }
 
+    // Requirement 18.3: the mount lookup the Trash refusal uses.
+
+    /// A root, a USB stick, a network share with a local disk mounted
+    /// inside it, a second removable mount, and a network share below
+    /// `/media`.
+    const TRASH_TABLE: &str = "\
+10 1 0:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+11 10 0:2 / /media/ann/USB\\040STICK rw,relatime shared:2 - vfat /dev/sdb1 rw
+12 10 0:3 / /mnt/nfs rw,relatime shared:3 - nfs4 10.0.0.5:/export rw
+13 12 0:4 / /mnt/nfs/local rw,relatime shared:4 - ext4 /dev/sdc1 rw
+14 10 0:5 / /run/media/ann/STICK rw,relatime shared:5 - vfat /dev/sdd1 rw
+15 10 0:6 / /media/share rw,relatime shared:6 - cifs //srv/share rw
+";
+
+    #[test]
+    fn mount_kind_names_removable_media_and_network_shares() {
+        let table = TRASH_TABLE.as_bytes();
+        let kind = |path: &str| mount_kind(table, Path::new(path));
+
+        assert_eq!(kind("/home/ann/notes.txt"), MountKind::Filesystem);
+        assert_eq!(
+            kind("/media/ann/USB STICK/report.pdf"),
+            MountKind::Removable
+        );
+        assert_eq!(kind("/run/media/ann/STICK"), MountKind::Removable);
+        assert_eq!(kind("/mnt/nfs/file.txt"), MountKind::Network);
+        assert_eq!(kind("/mnt/nfs"), MountKind::Network);
+
+        // The longest prefix wins: a local disk mounted inside a network
+        // share is local.
+        assert_eq!(kind("/mnt/nfs/local/file.txt"), MountKind::Filesystem);
+
+        // Location decides only for a filesystem that is not a share, and
+        // `/media` itself and `/mediax` are not below `/media`.
+        assert_eq!(kind("/media/share/file.txt"), MountKind::Network);
+        assert_eq!(kind("/media"), MountKind::Filesystem);
+        assert_eq!(kind("/mediax/file.txt"), MountKind::Filesystem);
+    }
+
+    #[test]
+    fn mount_kind_without_a_usable_table_is_a_filesystem() {
+        for table in [
+            &b""[..],
+            b"not a mount line\n",
+            b"1 2 3 4 5\n",
+            &b"\xff\xfe\x00garbage"[..],
+        ] {
+            assert_eq!(
+                mount_kind(table, Path::new("/mnt/nfs/x")),
+                MountKind::Filesystem
+            );
+        }
+    }
+
+    #[test]
+    fn mount_kind_matches_mount_points_byte_for_byte() {
+        // The kernel escapes the space in the mount point; the path handed in
+        // is a real path, so its space is a space.
+        let escaped = b"\
+20 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+21 20 0:2 / /media/Removable\\040Disk rw - vfat /dev/sdb1 rw\n";
+        assert_eq!(
+            mount_kind(escaped, Path::new("/media/Removable Disk/x")),
+            MountKind::Removable
+        );
+        assert_eq!(
+            mount_kind(escaped, Path::new("/media/RemovableDisk/x")),
+            MountKind::Filesystem
+        );
+
+        // A mount point holding a byte that is not valid UTF-8 is compared as
+        // bytes, never through a lossy conversion.
+        let mut table = b"30 1 0:1 / / rw - ext4 /dev/sda1 rw\n31 30 0:2 / /media/usb".to_vec();
+        table.push(0xff);
+        table.extend_from_slice(b" rw - vfat /dev/sdb1 rw\n");
+        let mount_point = OsString::from_vec(b"/media/usb\xff".to_vec());
+        let below = Path::new(OsStr::from_bytes(b"/media/usb\xff/x.txt"));
+        assert_eq!(mount_kind(&table, below), MountKind::Removable);
+        assert_eq!(
+            mount_point_of(&table, below),
+            Some(PathBuf::from(mount_point))
+        );
+    }
+
+    #[test]
+    fn mount_point_of_returns_the_longest_whole_component_prefix() {
+        let table = TRASH_TABLE.as_bytes();
+        let point = |path: &str| mount_point_of(table, Path::new(path));
+
+        assert_eq!(
+            point("/mnt/nfs/local/file.txt"),
+            Some("/mnt/nfs/local".into())
+        );
+        assert_eq!(point("/mnt/nfs/file.txt"), Some("/mnt/nfs".into()));
+        assert_eq!(
+            point("/media/ann/USB STICK"),
+            Some("/media/ann/USB STICK".into())
+        );
+        // Nothing is below `/mediax`, so the root mount is the best match.
+        assert_eq!(point("/mediax/file.txt"), Some("/".into()));
+        // An unreadable or empty table names no mount point at all.
+        assert_eq!(mount_point_of(b"", Path::new("/mnt/x")), None);
+        assert_eq!(mount_point_of(b"garbage\n", Path::new("/mnt/x")), None);
+    }
     #[test]
     fn escaped_space_decodes_in_the_mount_point() {
         let line = b"36 35 98:0 / /media/usb\\040disk rw - vfat /dev/sdb1 rw\n";

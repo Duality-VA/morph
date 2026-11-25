@@ -39,6 +39,40 @@
 //! | `watch_close_releases_the_platform_watch` | `watch` |
 //! | `watch_does_not_block_the_runtime` | `watch` |
 //! | `stale_or_mismatched_cursor_is_rejected` | |
+//! | `create_dir_returns_entry_matching_stat` | `operations` |
+//! | `create_dir_refuses_a_taken_name` | `operations`; `symlinks` for the dangling-link variant |
+//! | `create_dir_reports_the_broken_name_rule` | `operations` |
+//! | `create_dir_missing_or_file_parent` | `operations` |
+//! | `create_dir_foreign_provider_never_reaches_platform` | `operations` |
+//! | `create_dir_is_reported_by_the_watch` | `operations`, `watch` |
+//! | `rename_returns_an_entry_with_a_new_id` | `operations` |
+//! | `rename_never_replaces` | `operations` |
+//! | `rename_to_the_same_name_is_a_noop` | `operations` |
+//! | `rename_case_only_leaves_one_entry` | `operations` |
+//! | `rename_of_a_link_renames_the_link` | `operations`, `symlinks` |
+//! | `rename_root_and_missing_path` | `operations` |
+//! | `rename_is_reported_by_the_watch_as_renamed` | `operations`, `watch` |
+//! | `start_rejects_a_destination_inside_a_source` | `operations` |
+//! | `start_rejects_bad_destinations` | `operations` |
+//! | `start_collapses_duplicates_and_nesting` | `operations` |
+//! | `start_with_no_sources_finishes_at_once` | `operations` |
+//! | `copy_into_its_own_folder_keeps_both` | `operations` |
+//! | `copy_conflict_names_follow_the_table` | `operations` |
+//! | `copy_of_a_tree_is_exact` | `operations` |
+//! | `copy_recreates_links_as_links` | `operations`, `symlinks` |
+//! | `copy_skips_a_special_file_without_opening_it` | `operations`, `special_files` |
+//! | `copy_keeps_the_readonly_flag` | `operations` |
+//! | `copy_missing_source_fails_only_that_item` | `operations` |
+//! | `operation_finishes_exactly_once_and_last` | `operations` |
+//! | `move_on_one_device_is_a_rename` | `operations` |
+//! | `move_into_its_own_folder_is_a_noop` | `operations` |
+//! | `move_keeps_both_on_conflict` | `operations` |
+//! | `move_across_devices_leaves_one_copy` | `operations`, `cross_device` |
+//! | `delete_permanently_removes_the_tree` | `operations` |
+//! | `delete_permanently_keeps_link_targets` | `operations`, `symlinks` |
+//! | `delete_permanently_removes_a_readonly_file` | `operations` |
+//! | `trash_removes_the_entry_from_its_folder` | `operations`, `trash` |
+//! | `cancel_twice_and_drop_are_harmless` | `operations` |
 //!
 //! Cases compare entries as sorted names or sets, never by enumeration order.
 
@@ -69,6 +103,14 @@ enum Need {
     /// The factory's platform can open a working watch and change its tree
     /// while one is open.
     Watch,
+    /// The factory's platform implements the file-operation primitives.
+    Operations,
+    /// The factory can create a special file, such as a FIFO.
+    SpecialFiles,
+    /// The factory can place a fixture entry on another device.
+    CrossDevice,
+    /// The factory's platform has a restorable trash.
+    Trash,
 }
 
 impl Need {
@@ -79,6 +121,10 @@ impl Need {
             Self::PermissionDenied => "permission_denied",
             Self::NonUtf8Names => "non_utf8_names",
             Self::Watch => "watch",
+            Self::Operations => "operations",
+            Self::SpecialFiles => "special_files",
+            Self::CrossDevice => "cross_device",
+            Self::Trash => "trash",
         }
     }
 
@@ -89,6 +135,10 @@ impl Need {
             Self::PermissionDenied => capabilities.permission_denied,
             Self::NonUtf8Names => capabilities.non_utf8_names,
             Self::Watch => capabilities.watch,
+            Self::Operations => capabilities.operations,
+            Self::SpecialFiles => capabilities.special_files,
+            Self::CrossDevice => capabilities.cross_device,
+            Self::Trash => capabilities.trash,
         }
     }
 }
@@ -182,6 +232,11 @@ macro_rules! case {
 ///                 }
 ///                 FixtureNode::Symlink { path, target } => builder.symlink(path, target),
 ///                 FixtureNode::Denied { path } => builder.deny(path),
+///                 FixtureNode::Special { path } => builder.special(path),
+///                 FixtureNode::ReadOnlyFile { path, bytes } => {
+///                     builder.file(path, bytes).readonly(path)
+///                 }
+///                 FixtureNode::OtherDevice { path } => builder.device(path),
 ///                 FixtureNode::RawName { dir, stem, bytes } => {
 ///                     builder.file(dir.join(Fixture::raw_name(stem)), bytes)
 ///                 }
@@ -323,6 +378,201 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
     );
     case!(runner, factory, [], stale_or_mismatched_cursor_is_rejected);
 
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        create_dir_returns_entry_matching_stat
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        create_dir_refuses_a_taken_name
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        create_dir_reports_the_broken_name_rule
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        create_dir_missing_or_file_parent
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        create_dir_foreign_provider_never_reaches_platform
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::Watch],
+        create_dir_is_reported_by_the_watch
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        rename_returns_an_entry_with_a_new_id
+    );
+    case!(runner, factory, [Need::Operations], rename_never_replaces);
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        rename_to_the_same_name_is_a_noop
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        rename_case_only_leaves_one_entry
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::Symlinks],
+        rename_of_a_link_renames_the_link
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        rename_root_and_missing_path
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        rename_is_reported_by_the_watch_as_renamed
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        start_rejects_a_destination_inside_a_source
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        start_rejects_bad_destinations
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        start_collapses_duplicates_and_nesting
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        start_with_no_sources_finishes_at_once
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        copy_into_its_own_folder_keeps_both
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        copy_conflict_names_follow_the_table
+    );
+    case!(runner, factory, [Need::Operations], copy_of_a_tree_is_exact);
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::Symlinks],
+        copy_recreates_links_as_links
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::SpecialFiles],
+        copy_skips_a_special_file_without_opening_it
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        copy_keeps_the_readonly_flag
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        copy_missing_source_fails_only_that_item
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        operation_finishes_exactly_once_and_last
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        move_on_one_device_is_a_rename
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        move_into_its_own_folder_is_a_noop
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        move_keeps_both_on_conflict
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::CrossDevice],
+        move_across_devices_leaves_one_copy
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        delete_permanently_removes_the_tree
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::Symlinks],
+        delete_permanently_keeps_link_targets
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        delete_permanently_removes_a_readonly_file
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::Trash],
+        trash_removes_the_entry_from_its_folder
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        cancel_twice_and_drop_are_harmless
+    );
+
     runner.report
 }
 
@@ -332,7 +582,7 @@ mod tests {
     use crate::testing::{FakePlatform, Fixture, FixtureChange, FixtureEnv, FixtureNode};
 
     /// Every case, in the order the suite runs them.
-    const ALL: [&str; 30] = [
+    const ALL: [&str; 64] = [
         "roots_have_ids_kind_and_provider",
         "paging_covers_directory_exactly",
         "paging_exact_multiple_has_no_empty_page",
@@ -363,10 +613,44 @@ mod tests {
         "watch_close_releases_the_platform_watch",
         "watch_does_not_block_the_runtime",
         "stale_or_mismatched_cursor_is_rejected",
+        "create_dir_returns_entry_matching_stat",
+        "create_dir_refuses_a_taken_name",
+        "create_dir_reports_the_broken_name_rule",
+        "create_dir_missing_or_file_parent",
+        "create_dir_foreign_provider_never_reaches_platform",
+        "create_dir_is_reported_by_the_watch",
+        "rename_returns_an_entry_with_a_new_id",
+        "rename_never_replaces",
+        "rename_to_the_same_name_is_a_noop",
+        "rename_case_only_leaves_one_entry",
+        "rename_of_a_link_renames_the_link",
+        "rename_root_and_missing_path",
+        "rename_is_reported_by_the_watch_as_renamed",
+        "start_rejects_a_destination_inside_a_source",
+        "start_rejects_bad_destinations",
+        "start_collapses_duplicates_and_nesting",
+        "start_with_no_sources_finishes_at_once",
+        "copy_into_its_own_folder_keeps_both",
+        "copy_conflict_names_follow_the_table",
+        "copy_of_a_tree_is_exact",
+        "copy_recreates_links_as_links",
+        "copy_skips_a_special_file_without_opening_it",
+        "copy_keeps_the_readonly_flag",
+        "copy_missing_source_fails_only_that_item",
+        "operation_finishes_exactly_once_and_last",
+        "move_on_one_device_is_a_rename",
+        "move_into_its_own_folder_is_a_noop",
+        "move_keeps_both_on_conflict",
+        "move_across_devices_leaves_one_copy",
+        "delete_permanently_removes_the_tree",
+        "delete_permanently_keeps_link_targets",
+        "delete_permanently_removes_a_readonly_file",
+        "trash_removes_the_entry_from_its_folder",
+        "cancel_twice_and_drop_are_harmless",
     ];
 
     /// The cases that need a capability.
-    const NEEDS_CAPABILITY: [&str; 15] = [
+    const NEEDS_CAPABILITY: [&str; 49] = [
         "symlinks_reported_not_followed",
         "denied_path_is_permission_denied",
         "identity_through_symlinked_dir_matches",
@@ -382,6 +666,40 @@ mod tests {
         "watched_dir_renamed_ends_stream",
         "watch_close_releases_the_platform_watch",
         "watch_does_not_block_the_runtime",
+        "create_dir_returns_entry_matching_stat",
+        "create_dir_refuses_a_taken_name",
+        "create_dir_reports_the_broken_name_rule",
+        "create_dir_missing_or_file_parent",
+        "create_dir_foreign_provider_never_reaches_platform",
+        "create_dir_is_reported_by_the_watch",
+        "rename_returns_an_entry_with_a_new_id",
+        "rename_never_replaces",
+        "rename_to_the_same_name_is_a_noop",
+        "rename_case_only_leaves_one_entry",
+        "rename_of_a_link_renames_the_link",
+        "rename_root_and_missing_path",
+        "rename_is_reported_by_the_watch_as_renamed",
+        "start_rejects_a_destination_inside_a_source",
+        "start_rejects_bad_destinations",
+        "start_collapses_duplicates_and_nesting",
+        "start_with_no_sources_finishes_at_once",
+        "copy_into_its_own_folder_keeps_both",
+        "copy_conflict_names_follow_the_table",
+        "copy_of_a_tree_is_exact",
+        "copy_recreates_links_as_links",
+        "copy_skips_a_special_file_without_opening_it",
+        "copy_keeps_the_readonly_flag",
+        "copy_missing_source_fails_only_that_item",
+        "operation_finishes_exactly_once_and_last",
+        "move_on_one_device_is_a_rename",
+        "move_into_its_own_folder_is_a_noop",
+        "move_keeps_both_on_conflict",
+        "move_across_devices_leaves_one_copy",
+        "delete_permanently_removes_the_tree",
+        "delete_permanently_keeps_link_targets",
+        "delete_permanently_removes_a_readonly_file",
+        "trash_removes_the_entry_from_its_folder",
+        "cancel_twice_and_drop_are_harmless",
     ];
 
     /// A factory over `FakePlatform` that reports the capabilities it is given.
@@ -419,6 +737,11 @@ mod tests {
                     }
                     FixtureNode::Symlink { path, target } => builder.symlink(path, target),
                     FixtureNode::Denied { path } => builder.deny(path),
+                    FixtureNode::Special { path } => builder.special(path),
+                    FixtureNode::ReadOnlyFile { path, bytes } => {
+                        builder.file(path, bytes).readonly(path)
+                    }
+                    FixtureNode::OtherDevice { path } => builder.device(path),
                     FixtureNode::RawName { dir, stem, bytes } => {
                         builder.file(dir.join(Fixture::raw_name(stem)), bytes)
                     }

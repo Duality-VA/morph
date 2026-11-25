@@ -1,0 +1,8 @@
+# cargo-nextest configuration, used by `make test`.
+# https://nexte.st/docs/configuration/
+
+[profile.default]
+# A test that makes no progress for a minute reports as slow, and one stuck
+# for four minutes is killed with its output captured, instead of stalling
+# the whole run.
+slow-timeout = { period = "60s", terminate-after = 4 }

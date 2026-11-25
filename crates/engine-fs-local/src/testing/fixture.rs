@@ -57,6 +57,27 @@ pub enum FixtureNode {
         /// Path relative to the environment root.
         path: PathBuf,
     },
+    /// A special file: a FIFO on Linux, an `EntryKind::Other` node in the
+    /// fake. A factory without `special_files` never receives one.
+    Special {
+        /// Path relative to the environment root.
+        path: PathBuf,
+    },
+    /// A regular file the platform must report as read-only: mode `0o444` on
+    /// Linux, the read-only attribute on Windows.
+    ReadOnlyFile {
+        /// Path relative to the environment root.
+        path: PathBuf,
+        /// The file content.
+        bytes: Vec<u8>,
+    },
+    /// A directory that lives on a different filesystem from the root, so a
+    /// rename into it crosses devices. A factory without `cross_device`
+    /// never receives one.
+    OtherDevice {
+        /// Path relative to the environment root.
+        path: PathBuf,
+    },
     /// A file whose name is not valid Unicode on this host.
     ///
     /// The name is [`Fixture::raw_name`]`(stem)`.
@@ -134,6 +155,31 @@ impl Fixture {
         self.nodes.push(FixtureNode::Symlink {
             path: path.as_ref().to_path_buf(),
             target: target.as_ref().to_path_buf(),
+        });
+        self
+    }
+
+    /// Adds a special file (a FIFO on Linux).
+    pub fn special(mut self, path: impl AsRef<Path>) -> Self {
+        self.nodes.push(FixtureNode::Special {
+            path: path.as_ref().to_path_buf(),
+        });
+        self
+    }
+
+    /// Adds a read-only file.
+    pub fn readonly_file(mut self, path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Self {
+        self.nodes.push(FixtureNode::ReadOnlyFile {
+            path: path.as_ref().to_path_buf(),
+            bytes: bytes.as_ref().to_vec(),
+        });
+        self
+    }
+
+    /// Adds a directory on another filesystem, when the factory has one.
+    pub fn other_device(mut self, path: impl AsRef<Path>) -> Self {
+        self.nodes.push(FixtureNode::OtherDevice {
+            path: path.as_ref().to_path_buf(),
         });
         self
     }
@@ -221,6 +267,18 @@ pub struct Capabilities {
     /// The environment can open a working watch and change the tree while one
     /// is open, through [`FixtureFactory::apply`].
     pub watch: bool,
+    /// The environment can run the file-operation cases: `create_dir`,
+    /// `rename`, and the long operations.
+    pub operations: bool,
+    /// The environment can create a special file such as a FIFO.
+    pub special_files: bool,
+    /// The environment has a second filesystem a fixture directory can live
+    /// on, so a cross-device rename can be produced.
+    pub cross_device: bool,
+    /// The environment has a restorable Trash the fixture may use. Real-disk
+    /// factories report `false` on purpose: the suite must never fill the
+    /// maintainer's Trash.
+    pub trash: bool,
 }
 
 impl Capabilities {
@@ -233,6 +291,10 @@ impl Capabilities {
             non_utf8_names: true,
             controlled_roots: true,
             watch: true,
+            operations: true,
+            special_files: true,
+            cross_device: true,
+            trash: true,
         }
     }
 
@@ -245,6 +307,10 @@ impl Capabilities {
             non_utf8_names: false,
             controlled_roots: false,
             watch: false,
+            operations: false,
+            special_files: false,
+            cross_device: false,
+            trash: false,
         }
     }
 }
@@ -640,6 +706,11 @@ mod tests {
                     }
                     FixtureNode::Symlink { path, target } => builder.symlink(path, target),
                     FixtureNode::Denied { path } => builder.deny(path),
+                    FixtureNode::Special { path } => builder.special(path),
+                    FixtureNode::ReadOnlyFile { path, bytes } => {
+                        builder.file(path, bytes).readonly(path)
+                    }
+                    FixtureNode::OtherDevice { path } => builder.device(path),
                     FixtureNode::RawName { dir, stem, bytes } => {
                         builder.file(dir.join(Fixture::raw_name(stem)), bytes)
                     }
