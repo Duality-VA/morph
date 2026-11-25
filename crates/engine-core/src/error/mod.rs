@@ -45,6 +45,51 @@ impl fmt::Display for IoKind {
     }
 }
 
+/// Why a name was refused by a platform's filename rules.
+///
+/// The rules are checked in the order the variants are declared: `Empty`,
+/// `DotOrDotDot`, `Nul`, `Separator`, `ForbiddenCharacter`, `ReservedName`,
+/// `TrailingDotOrSpace`, `TooLong`. A name that breaks several rules reports
+/// the first one in that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameRule {
+    /// The name has no bytes.
+    Empty,
+    /// The name is `.` or `..`.
+    DotOrDotDot,
+    /// The name contains a path separator.
+    Separator,
+    /// The name contains a NUL character.
+    Nul,
+    /// The name contains a character the platform forbids.
+    ForbiddenCharacter(char),
+    /// The name is reserved by Windows.
+    ReservedName,
+    /// The name ends in a dot or a space.
+    TrailingDotOrSpace,
+    /// The name is longer than the platform allows.
+    TooLong,
+}
+
+impl fmt::Display for NameRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("a name can't be empty"),
+            Self::DotOrDotDot => f.write_str("\".\" and \"..\" are reserved"),
+            Self::Separator => f.write_str("names can't contain a path separator"),
+            Self::Nul => f.write_str("names can't contain a NUL character"),
+            Self::ForbiddenCharacter(c) if c.is_control() => {
+                write!(f, "names can't contain 'U+{:04X}'", *c as u32)
+            }
+            Self::ForbiddenCharacter(c) => write!(f, "names can't contain '{c}'"),
+            Self::ReservedName => f.write_str("this name is reserved by Windows"),
+            Self::TrailingDotOrSpace => f.write_str("names can't end with a dot or a space"),
+            Self::TooLong => f.write_str("the name is too long"),
+        }
+    }
+}
+
 /// Everything that can go wrong in the engine's data layer.
 ///
 /// Marked `#[non_exhaustive]`: this type crosses the plugin boundary, so a new
@@ -117,6 +162,34 @@ pub enum EngineError {
         /// What went wrong.
         message: String,
     },
+    /// Something already exists at a path a creating call targeted.
+    #[error("already exists: {path}")]
+    AlreadyExists {
+        /// The taken path.
+        path: VfsPath,
+    },
+    /// A name broke the platform's filename rules.
+    #[error("invalid name {name:?}: {reason}")]
+    InvalidName {
+        /// The rejected name, as the caller supplied it.
+        name: String,
+        /// The first rule it broke.
+        reason: NameRule,
+    },
+    /// A copy or move would place a directory inside itself.
+    ///
+    /// The first field is `source_dir` rather than `source` because
+    /// `thiserror` treats any field named `source` as the error's cause and
+    /// requires it to implement [`std::error::Error`], which [`VfsPath`] does
+    /// not. It is always a directory, because only a directory can contain
+    /// the destination.
+    #[error("cannot copy or move {source_dir} into {destination}, which is inside it")]
+    DestinationInsideSource {
+        /// The source directory that contains the destination.
+        source_dir: VfsPath,
+        /// The destination that lies inside it.
+        destination: VfsPath,
+    },
 }
 
 impl EngineError {
@@ -140,6 +213,27 @@ impl EngineError {
         Self::Io {
             kind,
             message: message.into(),
+        }
+    }
+
+    /// The stable code for this variant: its name.
+    ///
+    /// This is the value the plugin boundary promises: codes are the
+    /// `EngineError` variant names, so a plugin never parses a message.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound { .. } => "NotFound",
+            Self::PermissionDenied { .. } => "PermissionDenied",
+            Self::InvalidPath { .. } => "InvalidPath",
+            Self::NotDirectory { .. } => "NotDirectory",
+            Self::IsDirectory { .. } => "IsDirectory",
+            Self::Unsupported { .. } => "Unsupported",
+            Self::Io { .. } => "Io",
+            Self::Cancelled => "Cancelled",
+            Self::Internal { .. } => "Internal",
+            Self::AlreadyExists { .. } => "AlreadyExists",
+            Self::InvalidName { .. } => "InvalidName",
+            Self::DestinationInsideSource { .. } => "DestinationInsideSource",
         }
     }
 }
@@ -190,6 +284,24 @@ mod tests {
                 },
                 "internal error: bad state",
             ),
+            (
+                EngineError::AlreadyExists { path: path() },
+                "already exists: ",
+            ),
+            (
+                EngineError::InvalidName {
+                    name: "con".into(),
+                    reason: NameRule::ReservedName,
+                },
+                "invalid name \"con\": this name is reserved by Windows",
+            ),
+            (
+                EngineError::DestinationInsideSource {
+                    source_dir: path(),
+                    destination: path(),
+                },
+                "which is inside it",
+            ),
         ];
 
         for (error, expected) in cases {
@@ -199,6 +311,69 @@ mod tests {
                 "expected {rendered:?} to contain {expected:?}"
             );
         }
+    }
+
+    /// Every `NameRule` message is a sentence the rename dialog can show.
+    #[test]
+    fn name_rules_render_their_message() {
+        let cases = [
+            (NameRule::Empty, "a name can't be empty"),
+            (NameRule::DotOrDotDot, "\".\" and \"..\" are reserved"),
+            (NameRule::Separator, "names can't contain a path separator"),
+            (NameRule::Nul, "names can't contain a NUL character"),
+            (NameRule::ForbiddenCharacter('?'), "names can't contain '?'"),
+            (
+                NameRule::ForbiddenCharacter('\u{1f}'),
+                "names can't contain 'U+001F'",
+            ),
+            (NameRule::ReservedName, "this name is reserved by Windows"),
+            (
+                NameRule::TrailingDotOrSpace,
+                "names can't end with a dot or a space",
+            ),
+            (NameRule::TooLong, "the name is too long"),
+        ];
+        for (rule, expected) in cases {
+            assert_eq!(rule.to_string(), expected);
+        }
+    }
+
+    /// `code()` is the stable value plugins match on, so every variant needs
+    /// its own. The list is written out by hand so a new variant is a
+    /// deliberate edit here.
+    #[test]
+    fn every_variant_has_a_distinct_code() {
+        let variants: Vec<EngineError> = vec![
+            EngineError::NotFound { path: path() },
+            EngineError::PermissionDenied { path: path() },
+            EngineError::invalid_path("x", "r"),
+            EngineError::NotDirectory { path: path() },
+            EngineError::IsDirectory { path: path() },
+            EngineError::unsupported("op"),
+            EngineError::io(IoKind::Other, "m"),
+            EngineError::Cancelled,
+            EngineError::Internal {
+                message: "m".into(),
+            },
+            EngineError::AlreadyExists { path: path() },
+            EngineError::InvalidName {
+                name: "n".into(),
+                reason: NameRule::Empty,
+            },
+            EngineError::DestinationInsideSource {
+                source_dir: path(),
+                destination: path(),
+            },
+        ];
+        let codes: Vec<&str> = variants.iter().map(EngineError::code).collect();
+        for (index, code) in codes.iter().enumerate() {
+            assert!(!code.is_empty());
+            assert!(
+                !codes[index + 1..].contains(code),
+                "duplicate code {code:?}"
+            );
+        }
+        assert_eq!(codes.len(), 12);
     }
 
     #[test]

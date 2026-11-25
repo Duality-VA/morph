@@ -33,6 +33,11 @@ impl FixtureFactory for FakeFactory {
                 }
                 FixtureNode::Symlink { path, target } => builder.symlink(path, target),
                 FixtureNode::Denied { path } => builder.deny(path),
+                FixtureNode::Special { path } => builder.special(path),
+                FixtureNode::ReadOnlyFile { path, bytes } => {
+                    builder.file(path, bytes).readonly(path)
+                }
+                FixtureNode::OtherDevice { path } => builder.device(path),
                 FixtureNode::RawName { dir, stem, bytes } => {
                     builder.file(dir.join(Fixture::raw_name(stem)), bytes)
                 }

@@ -117,11 +117,16 @@ The SPI grows by these primitives:
 | `rename_noreplace(from, to)` | Atomic rename that **never** replaces an existing `to` | Linux: `renameat2` with `RENAME_NOREPLACE` (rustix `renameat_with`). Windows: `MoveFileExW` **without** `MOVEFILE_REPLACE_EXISTING`. `std::fs::rename` replaces on both, so it is not used |
 | `open_read(path)` | Sequential reader for copying | Opens with the same share mode as `read_at` |
 | `create_new(path)` | Create and open a file for writing; fail if it exists | `O_CREAT \| O_EXCL` / `CREATE_NEW`. This is what makes "keep both" race-free |
-| `read_link(path)` / `create_symlink(target, path, kind)` | Copy a link as a link | Windows needs privilege or Developer Mode to create one |
-| `set_copied_meta(path, meta)` | Apply modified time and permission bits/attributes after a copy | Linux: mode bits. Windows: read-only and hidden attributes |
+| `read_link(path)` / `create_symlink(link, path)` | Copy a link as a link; `PlatformLink` carries the target text and `LinkKind` | Windows needs privilege or Developer Mode to create one, and a junction is never recreated |
+| `set_copied_meta(source, copy)` | Apply modified time and permission bits/attributes to `copy`, reading them from `source` | Linux: mode bits. Windows: read-only and hidden attributes |
 | `remove_file(path)` / `remove_dir(path)` | Remove one file, link, or empty directory | Windows removes a directory symlink or junction with `remove_dir`, never touching its target |
 | `trash(path)` | Move one entry to the user's Trash / Recycle Bin | Both via the `trash` crate (§7) |
 | `validate_name(name)` | Apply this platform's filename rules (§5.7) | Pure function, no syscall |
+
+`open_read` and `create_new` return a `PlatformReader` / `PlatformWriter`;
+those handles are the only place a copying file descriptor or Windows handle
+lives. `finish(durable)` closes the writer and, when asked, flushes it to
+stable storage, which the copy half of a cross-device move relies on.
 
 ## 4. Data model
 
@@ -310,7 +315,7 @@ pub enum EngineError {
     // v0.2 — additive, so existing matches keep compiling.
     AlreadyExists { path: VfsPath },
     InvalidName { name: String, reason: NameRule },
-    DestinationInsideSource { source: VfsPath, destination: VfsPath },
+    DestinationInsideSource { source_dir: VfsPath, destination: VfsPath },
 }
 
 #[non_exhaustive]
@@ -347,12 +352,20 @@ Rules:
   variants, not breaking ones.
 - `InvalidName` carries a `NameRule` so the shell can say *why* a name is
   refused ("names can't contain `:` on Windows") without parsing a string.
+- `DestinationInsideSource` names its first field `source_dir`, not `source`:
+  `thiserror` 2.0 treats a field named `source` as the error cause.
 - `AlreadyExists` maps `EEXIST` on Linux and `ERROR_ALREADY_EXISTS` /
   `ERROR_FILE_EXISTS` on Windows. A directory that is not empty when it should
   be (`ENOTEMPTY`, `ERROR_DIR_NOT_EMPTY`) is `Io { kind: Other }`; the walk in
   §5.6 never relies on it.
 - A cross-device rename (`EXDEV`, `ERROR_NOT_SAME_DEVICE`) never reaches a
   caller. It is the internal signal to fall back to copy-then-delete (§5.6).
+
+**Codes.** `EngineError::code()` returns the variant name, which is stable for
+logs and for the plugin boundary: `NotFound`, `PermissionDenied`, `InvalidPath`,
+`NotDirectory`, `IsDirectory`, `Unsupported`, `Io`, `Cancelled`, `Internal`,
+`AlreadyExists`, `InvalidName`, `DestinationInsideSource`. A new variant adds a
+code; an existing code never changes meaning.
 
 ### 4.8 Operation DTOs (v0.2)
 
@@ -386,8 +399,15 @@ pub enum OperationEvent {
     /// completes: a FIFO, a socket, a link Windows will not let us create.
     Skipped { path: VfsPath, error: EngineError },
     /// One top-level source failed. Anything the engine created for it was
-    /// removed again (§5.6); the source is untouched.
-    ItemFailed { source: VfsPath, error: EngineError },
+    /// removed again (§5.6); the source is untouched. `remaining` names the
+    /// engine-created entries that a failed rollback could not remove, or the
+    /// complete copy whose source could not be deleted after a cross-device
+    /// move.
+    ItemFailed {
+        source: VfsPath,
+        error: EngineError,
+        remaining: Vec<VfsPath>,
+    },
     /// Always the last event, exactly once.
     Finished(OperationSummary),
 }
@@ -409,6 +429,9 @@ pub struct CompletedItem {
 
 "Item" always means one **top-level** source, the thing the user selected.
 Copying a folder of 1,000 files is one item with 1,000 files' worth of bytes.
+
+`OperationKind` and `OperationEvent` are `#[non_exhaustive]`, so a later version
+can add a kind or an event without breaking the shell's matches.
 
 ## 5. Core interface
 
@@ -597,9 +620,30 @@ impl OperationHandle {
 }
 ```
 
-Dropping the handle cancels the operation. Each operation runs on its own
-blocking thread. The engine does not queue operations; running them one at a
-time is the shell's choice.
+Dropping the handle cancels the operation. The handle is `Send` but not
+`Sync`, and `next` needs `&mut self`, so one task owns it for the whole
+operation: the shell cancels with `tokio::select!` between `handle.next()`
+and a cancellation signal, dropping the `next` future before it calls
+`handle.cancel()`. Each operation runs on its own
+blocking thread, named `morph-op`, so minutes-long work stays off the async
+pool. The engine does not queue operations; running them one at a time is the
+shell's choice.
+
+The thread's event queue is bounded, so a consumer that falls behind blocks the
+operation instead of growing memory; only `Progress` is dropped. The copy half
+of a cross-device move flushes every file to stable storage
+(`finish(durable: true)`) before the source is deleted; a plain copy does not,
+because there is nothing to lose if the machine crashes.
+
+Walks re-check a directory's canonical path after reading it, so a directory
+swapped for a link between `lstat` and `open_dir` fails the item instead of
+steering the walk. A window remains between that check and each creation or
+removal, because the SPI has no handle-relative calls; another process with
+write access to the same directory is needed to hit it. Each walk also
+buffers one whole directory listing in memory — the cursor pages 256 entries
+at a time, but the walk keeps them all until the directory is done — so
+deleting or copying a very large flat folder allocates its full child list at
+once; streaming it in batches is a known follow-up, not a correctness defect.
 
 **Step 1 — request validation** (returns `Err` from `start`, nothing touched):
 
@@ -609,14 +653,18 @@ time is the shell's choice.
 - The destination is not a source and not inside a source directory:
   copying `/home/ana/photos` into `/home/ana/photos/2026` would never end
   (`DestinationInsideSource`).
-- Duplicate sources are collapsed. An empty source list finishes at once.
+- Duplicate sources are collapsed by identity, and a source strictly inside
+  another source directory is dropped for `Move`, `Trash`, and
+  `DeletePermanently`: deleting `a` and then `a/b` would only add a spurious
+  `NotFound`. `Copy` keeps both, because two copies were asked for.
+- An empty source list finishes at once.
 
 **Step 2 — per item, in request order:**
 
 | Kind | What happens to one item |
 |---|---|
-| `Copy` | Walk the source without following links. Create each directory with `create_dir` and each file with `create_new`, copying in 1 MiB chunks, then apply `set_copied_meta`. Links are recreated as links with the same target text. |
-| `Move` | Try `rename_noreplace` into the destination. On the same disk this is one atomic step and the item is done. On a cross-device error, fall back to `Copy` of the item, then delete the source with the `DeletePermanently` walk. |
+| `Copy` | Walk the source without following links. Create each directory with `create_dir` and each file with `create_new`, copying in chunks of `operation_chunk_size` (1 MiB by default), then apply `set_copied_meta`. Links are recreated as links with the same target text. |
+| `Move` | Try `rename_noreplace` into the destination. On the same disk this is one atomic step and the item is done. On a cross-device error, fall back to `Copy` of the item, then delete the source with the `DeletePermanently` walk, deliberately without cancellation checks so a cancelled move never leaves a partial source beside a complete copy. |
 | `Trash` | One platform `trash` call per item. |
 | `DeletePermanently` | Walk depth-first without following links: remove files and links with `remove_file`, then each emptied directory with `remove_dir`. |
 
@@ -638,18 +686,36 @@ time is the shell's choice.
 5. **Special files are never opened.** Opening a FIFO for reading blocks forever.
    FIFOs, sockets and device nodes (`EntryKind::Other`) are `Skipped` with
    `Unsupported { operation: "copy.special_file" }`.
-6. **Deleting removes, it does not repair.** A Windows read-only file refuses
-   deletion; the item fails with `PermissionDenied`. The engine does not clear
-   attributes to force it.
+6. **Deleting removes, it does not repair.** A permanent delete removes a
+   read-only file on both platforms: `unlink` ignores the mode on Linux, and
+   on Windows `DeleteFileW` refuses a read-only file with "access denied",
+   after which Rust's `remove_file` — which the engine's delete uses — reopens
+   the entry with delete access and a delete disposition that *ignores*
+   `FILE_ATTRIBUTE_READONLY`. The attribute is never cleared; nothing else is
+   repaired or forced.
+7. **A special entry as the whole item fails the item.** A FIFO, socket, device
+   node, junction, or a link the process may not create is `Skipped` inside a
+   copied folder, because the rest of the folder still copies. As the whole
+   item it has nothing else to complete, so the item fails. A move's copy half
+   fails for the same reason, which keeps the source.
+8. **Metadata is best effort.** A `set_copied_meta` failure is `Skipped`, not a
+   failure: the bytes are already written, and a `0555` directory would
+   otherwise block its own children and its rollback.
+9. **A failed item does not stop the others.** The runner continues with the
+   next item. Only a cancellation or a panic ends the operation early.
 
 **Cancellation** is checked between chunks and between entries. A `Trash` call
 is one OS call per item and cannot be interrupted, so cancelling takes effect
 before the next item. After cancellation the current item is rolled back
 (rule 3), completed items stay done, and `Finished` reports `cancelled: true`.
 
-**Progress.** Before copying an item the engine walks it once to count files and
-bytes, so `items_total` and `bytes_total` are known before the bytes move. The
-counting walk is itself cancellable.
+**Progress.** A `Copy` walks every item once before the first byte moves, so
+`items_total` and `bytes_total` are known up front. A `Move` has no bytes to
+count until it falls back to a copy, and counts that item then. The counting
+walk is itself cancellable. `Progress` is sent at most once per
+`operation_progress_interval` (100 ms by default); the queue holds
+`operation_queue_capacity` events (64), and a `Progress` is dropped when the
+queue is full while every other event waits for space.
 
 **What a copy keeps and drops.** It keeps file contents, the modified time,
 Linux permission bits, and the Windows read-only and hidden attributes. It drops
@@ -682,6 +748,13 @@ rule set of the platform the engine runs on:
 Windows can *reach* names that break these rules through `\\?\` paths (§7.2),
 and v0.1 lists them correctly. The engine does not *create* them, because most
 Windows programs, including Explorer, cannot open them afterwards.
+
+Both platforms apply the portable rules first, then their own. On Windows the
+control characters are `U+0001`–`U+001F`; `U+0000` is `Nul`. The reserved set
+is Microsoft's, including the superscript forms `COM¹`, `COM²`, `COM³`,
+`LPT¹`, `LPT²`, and `LPT³`; `COM0` and `LPT0` are ordinary names. Rules are
+checked in table order, so `a\0b` reports `Nul` before any forbidden character
+and `con.` reports `ReservedName` rather than a trailing dot.
 
 ### 5.8 Conflict naming — "keep both" (v0.2)
 
@@ -750,12 +823,20 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   flag with `EINVAL`; the platform then falls back to "check, then rename" and
   the race window is documented, not hidden.
 - Trash follows the freedesktop.org Trash specification through the `trash`
-  crate: `~/.local/share/Trash` for the home filesystem, `$topdir/.Trash-$uid`
-  on other mounts. A location with no usable trash returns
-  `Unsupported { operation: "trash" }` for that item, and the shell offers a
-  permanent delete instead. **Unverified:** what `trash` 5.4 does on a mount
-  without a writable trash directory — whether it fails or copies the file
-  across devices into the home trash. A test must pin this before E10 closes.
+  crate: `$XDG_DATA_HOME/Trash` (or `~/.local/share/Trash` when the variable
+  is unset) for the home filesystem, and `$topdir/.Trash/$uid` or
+  `$topdir/.Trash-$uid` on another one. An entry on a `Removable` or `Network`
+  mount, or on another device with no usable per-volume trash, returns
+  `Unsupported { operation: "trash" }` for that item without calling the crate,
+  and the shell offers a permanent delete instead. The probe creates
+  `$topdir/.Trash-$uid` with mode `0700` when neither location exists, so the
+  refusal only covers a mount where that is impossible. `trash` 5.4.0 would
+  otherwise copy the entry across devices into the home trash, which is why the
+  pre-check exists; that path is **read from `trash` 5.4.0 `src/freedesktop.rs`,
+  not observed**, because the pre-check refuses first. Observed by
+  `tests/linux_trash.rs`: a file lands in `Trash/files` with a `.trashinfo`
+  whose `Path=` is the original, a second device uses its own per-volume trash,
+  and a link is trashed as the link with its target left alone.
 - Watching uses the safe `rustix` inotify API.
 - The registered mask is exactly `IN_CREATE | IN_DELETE | IN_MODIFY |
   IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF |
@@ -818,13 +899,59 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   behaviour there is to delete permanently, which must never happen
   silently. The platform returns `Unsupported { operation: "trash" }` for
   entries on a `Removable` or `Network` root without calling the shell, and the
-  shell then asks for a permanent delete. **Unverified:** whether `trash` 5.4
-  can delete permanently without asking on a fixed drive whose Recycle Bin is
-  disabled or full. Pin this in the VM before E10 closes.
+  shell then asks for a permanent delete.
+- Two fixed-volume policies delete permanently as well, and the shell reports
+  both as success, so they cannot be detected after the call:
+  `NukeOnDelete` — the per-volume "don't move files to the Recycle Bin"
+  setting — and `MaxCapacity`, the volume's bin size in **megabytes**, which an
+  entry that does not fit is deleted instead of recycled. **Observed**
+  (Windows 11 Pro build 26300 in the VM, and build 26200 on a second
+  machine): `NukeOnDelete = 1` permanently deleted a 1 KiB file, and
+  `MaxCapacity = 1` (one megabyte) permanently deleted a 2 MiB file — both
+  with `failed = 0` and nothing in the bin — while a 64 KiB file under the
+  same capacity was recycled. The platform therefore reads both values for the
+  item's volume under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{GUID}`
+  (`GetVolumePathNameW`, `GetVolumeNameForVolumeMountPointW`, and
+  `RegGetValueW`, in `crates/engine-platform-windows/src/recycle_policy.rs`)
+  before calling the shell, and refuses with
+  `Unsupported { operation: "trash" }` when the bin would not keep the entry;
+  an unreadable or absent policy leaves the shell to decide, as before the
+  check existed. `MaxCapacity = 0` is a **literal zero**, not "use the global
+  default": a Windows 11 Home build 26200 laptop permanently deleted a 1 KiB
+  file and a directory under it, reporting success, so a configured zero
+  refuses every entry. A directory is measured by its **tree size**, summed
+  with a walk that stops as soon as the total crosses the capacity — the cost
+  is bounded by `MaxCapacity`, not by the tree — counting links and junctions
+  as themselves, never following them; a tree that cannot be fully read is
+  refused, because an unmeasurable tree must not be handed to a shell that
+  might destroy it. **Observed** on the same 26200 laptop: a 3 MiB directory
+  under `MaxCapacity = 1` was permanently deleted with the API returning
+  success, while a 64 KiB directory was recycled. Whether the shell *asks*
+  first depends on the user's "display delete confirmation dialog" setting:
+  with it on, the call blocks on a dialog until a human answers (cancel keeps
+  the tree and reports `0x80270000`); with it off — the VM, and many dev
+  machines — the identical call deletes silently. A background engine cannot
+  rely on that dialog, which is why the check happens before the shell call.
+  `MaxCapacity` is still the *total* bin size, not a per-entry limit: a bin
+  already full of other items can silently delete a small file. The round
+  trip is observed too:
+  `tests/recycle_bin.rs` trashed a uniquely named file and found it in the
+  Recycle Bin by name and original parent before purging exactly that item;
+  the file is gated behind `MORPH_WINDOWS_TRASH_TESTS` (set by the VM harness)
+  because it rewrites the machine's Recycle Bin configuration.
 - Creating a symbolic link needs `SeCreateSymbolicLinkPrivilege` or Developer
   Mode. Without it, copying a link is `Skipped` with `PermissionDenied`.
   Junctions are `Skipped` with `Unsupported { operation: "copy.junction" }` in
-  v0.2; moving one on the same volume is a rename and works.
+  v0.2; moving one on the same volume is a rename and works. With Developer
+  Mode a standard user can create a link but Windows 11 24H2 and later still
+  refuses to **traverse** it (`ERROR_UNTRUSTED_MOUNT_POINT`, os error 448), so
+  the copy keeps the link and its target text while reading through it may
+  fail on the host.
+- Creating a directory whose parent is a file is `NotDirectory`, not `NotFound`:
+  `CreateDirectoryW` reports `ERROR_PATH_NOT_FOUND` for both a missing parent
+  and a file parent, so a `NotFound` result re-checks the immediate parent
+  before it is reported.
 - Deleting a file opened elsewhere without `FILE_SHARE_DELETE` fails with
   `Io { kind: Busy }`.
 - Verbatim paths (`\\?\`) are accepted by `VfsPath` but not lexically folded: the OS
@@ -866,6 +993,10 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
 - **Platform integration tests:** exercise real Linux and Windows filesystems.
 - **Property-based tests:** path normalization, pagination invariants, and error mapping.
 - **CI matrix:** Linux and Windows must both run the contract and integration suites.
+- **Real Trash is never the suite's:** the real-disk factories report
+  `trash: false`, so the contract suite skips the Trash case there. The Trash
+  itself is proven by platform tests that use an isolated `XDG_DATA_HOME` or
+  purge exactly the item they created.
 
 ### 9.2 Fixtures
 
@@ -892,6 +1023,15 @@ At minimum, test:
 The fake platform gains every v0.2 SPI primitive, including a scripted
 "cross-device" boundary and injectable failures, so the contract suite proves
 rollback and fallback without a real second disk.
+
+Cross-device verification: the Linux suite moved a file from `/dev/shm` into a
+`TempDir`, read the bytes back identical, and confirmed the source was gone
+(`tests/linux_ops.rs`), skipping with a printed reason when `/dev/shm` is on the
+same device. The Windows suite carries the same manual test,
+`cross_volume_move_manual`, which reads `MORPH_XVOL_DIR` and has **not been
+run** yet: the Windows real-disk cross-volume fallback is **fake-only** until
+that test runs once with a second volume, and no gate on this branch claims
+otherwise.
 
 Property-based tests for v0.2:
 
@@ -975,6 +1115,11 @@ proceed in parallel once E8 is stable.
 | D17 | Trash through the `trash` crate (5.4, MIT), behind the `trash` SPI primitive | One maintained implementation of the freedesktop spec and the Recycle Bin. Its `unsafe` stays in the dependency, as with `notify` |
 | D18 | No undo in v0.2 | Trash already makes a delete recoverable. Undo needs an operation journal that is out of the POC's time budget |
 | D19 | Per-item rollback of what the engine created | A failed or cancelled item leaves no half-copied folder, and rollback can never delete user data because it only removes entries it created |
+| D20 | `trash` uses `default-features = false` with `freedesktop` and `coinit_apartmentthreaded` | Drops `jiff`, which only serves Trash listing, and keeps the Windows COM apartment requirement explicit |
+| D21 | A rename to the unchanged name is a no-op before name validation | Confirming an unchanged name creates nothing and cannot fail on rules |
+| D22 | A special entry as the whole item fails the item; inside a folder it is `Skipped` | "Skipped" means left out of a folder that otherwise completes; a skipped whole item would be a silent no-op |
+| D23 | Real-disk factories report `trash: false` | The suite runs on the maintainer's machines and must never fill their Trash |
+| D24 | `rustix` gains the `process` feature | `getuid` for `.Trash-$uid` |
 
 ## 12. Open questions
 

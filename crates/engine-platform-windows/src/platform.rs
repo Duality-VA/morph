@@ -1,24 +1,28 @@
 //! `WindowsPlatform`: the [`PlatformFs`] implementation for NTFS and Win32
 //! volumes.
 //!
-//! The six SPI methods, and nothing else: drive and profile discovery,
-//! directory enumeration, metadata, bounded reads, path resolution, and
-//! watching. Everything portable — paging, hidden filtering, scope checks,
-//! identity, async dispatch, merging, and timing — lives in `engine-fs-local`.
+//! Drive and profile discovery, directory enumeration, metadata, bounded reads,
+//! path resolution, watching, and the create/copy/move/delete primitives — the
+//! last of which [`crate::ops`] implements — and nothing else. Everything
+//! portable — paging, hidden filtering, scope checks, identity, async dispatch,
+//! merging, and timing — lives in `engine-fs-local`.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use engine_fs_local::spi::{
-    DirCursor, PlatformError, PlatformFs, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
-    PlatformWatch,
+    DirCursor, PlatformError, PlatformFs, PlatformLink, PlatformMeta, PlatformRead, PlatformReader,
+    PlatformResult, PlatformRoot, PlatformWatch, PlatformWriter,
 };
 
 use crate::cursor::WindowsDirCursor;
 use crate::error::platform_error;
 use crate::meta::to_platform_meta;
+use crate::ops;
 use crate::path::{strip_verbatim, to_verbatim};
+use crate::trash;
 use crate::watch::WindowsWatch;
 
 /// Upper bound on one `read_at` allocation.
@@ -183,6 +187,13 @@ impl PlatformFs for WindowsPlatform {
         Ok(Box::new(WindowsWatch::open(path)?))
     }
 
+    /// The Windows filename rules: portable rules, both separators, the
+    /// forbidden characters, reserved names, a trailing dot or space, and the
+    /// 255-unit limit.
+    fn validate_name(&self, name: &OsStr) -> Result<(), engine_core::NameRule> {
+        crate::names::validate(name)
+    }
+
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
         // `std::fs::canonicalize` resolves symlinks and returns the verbatim
         // `\\?\` form. The plain form is preferred when it still fits, so ids
@@ -195,6 +206,66 @@ impl PlatformFs for WindowsPlatform {
         let resolved =
             std::fs::canonicalize(native.as_ref()).map_err(|err| platform_error(&err))?;
         Ok(strip_verbatim(resolved))
+    }
+
+    /// `std::fs::create_dir` on the verbatim path; an occupied path is
+    /// `AlreadyExists` through the OS error mapping.
+    fn create_dir(&self, path: &Path) -> PlatformResult<()> {
+        ops::create_dir(path)
+    }
+
+    /// `MoveFileExW` with no flags, so nothing is replaced and a move across
+    /// volumes reports `CrossDevice` instead of copying.
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        ops::rename_noreplace(from, to)
+    }
+
+    /// A read-only handle opened on the entry itself, never through a link, and
+    /// refused unless the handle is a regular file.
+    fn open_read(&self, path: &Path) -> PlatformResult<Box<dyn PlatformReader>> {
+        ops::open_read(path)
+    }
+
+    /// `CREATE_NEW`, so the engine cannot overwrite even a dangling link.
+    fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
+        ops::create_new(path)
+    }
+
+    /// The stored target plus the kind the reparse tag gives: a junction, a
+    /// directory symlink, or a file symlink.
+    fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
+        ops::read_link(path)
+    }
+
+    /// A symbolic link of the requested kind. A junction is `Unsupported`: a
+    /// copy of one would need `IO_REPARSE_TAG_MOUNT_POINT` creation, which the
+    /// engine deliberately refuses.
+    fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
+        ops::create_symlink(link, path)
+    }
+
+    /// The modified time first, then the read-only and hidden bits, keeping the
+    /// copy's other attributes.
+    fn set_copied_meta(&self, source: &Path, copy: &Path) -> PlatformResult<()> {
+        ops::set_copied_meta(source, copy)
+    }
+
+    /// `DeleteFileW`, or `RemoveDirectoryW` for a directory link or junction, so
+    /// a link is removed as itself and its target is untouched.
+    fn remove_file(&self, path: &Path) -> PlatformResult<()> {
+        ops::remove_file(path)
+    }
+
+    /// `RemoveDirectoryW` on the verbatim path.
+    fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
+        ops::remove_dir(path)
+    }
+
+    /// The Recycle Bin, through [`crate::trash`]: a removable volume or a network
+    /// share is refused with `Unsupported`, and the shell is handed the plain
+    /// spelling of the path.
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        trash::trash(path)
     }
 }
 

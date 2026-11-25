@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use engine_core::{ListOptions, ProviderId, Vfs, VfsPath};
+use engine_core::{EntryKind, ListOptions, ProviderId, Vfs, VfsPath};
 use engine_fs_local::provider::LocalFs;
 use engine_fs_local::spi::PlatformFs;
 use engine_platform_linux::LinuxPlatform;
@@ -73,6 +73,39 @@ fn valid_name() -> impl Strategy<Value = Vec<u8>> {
             && bytes.as_slice() != b"."
             && bytes.as_slice() != b".."
     })
+}
+
+/// One character a Linux name may hold: ASCII, spaces, dots, and multi-byte
+/// characters.
+fn name_character() -> impl Strategy<Value = char> {
+    prop_oneof![
+        prop::char::range('a', 'z'),
+        prop::char::range('A', 'Z'),
+        prop::char::range('0', '9'),
+        Just(' '),
+        Just('.'),
+        Just('-'),
+        Just('_'),
+        Just('('),
+        Just(')'),
+        Just('#'),
+        // Two- and three-byte UTF-8.
+        prop::char::range('\u{a0}', '\u{2fff}'),
+        // Four-byte UTF-8.
+        prop::char::range('\u{10000}', '\u{10ffff}'),
+    ]
+}
+
+/// A name `validate_name` accepts, built the way a user's name is: at most 255
+/// bytes with no separator and no NUL, with `.` and `..` excluded by the rules.
+fn accepted_name() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(name_character(), 1..=120)
+        .prop_map(|chars| chars.into_iter().collect::<String>().into_bytes())
+        .prop_filter("accepted by validate_name", |bytes| {
+            LinuxPlatform::new()
+                .validate_name(OsStr::from_bytes(bytes))
+                .is_ok()
+        })
 }
 
 proptest! {
@@ -179,5 +212,41 @@ proptest! {
 
         let meta = batch[0].meta.as_ref().expect("metadata is filled");
         prop_assert_eq!(meta.hidden, name.starts_with(b"."));
+    }
+}
+
+proptest! {
+    // The property creates one real directory per case, so the suite stays
+    // quick while still above the 100 cases Requirement 24 asks for.
+    #![proptest_config(ProptestConfig {
+        cases: 120,
+        ..ProptestConfig::default()
+    })]
+
+    /// Feature: engine-operations, Property 5: Accepted names are creatable on Linux
+    ///
+    /// A name [`LinuxPlatform::validate_name`] accepts can be created as a
+    /// directory, and the listing reports the same bytes back. The generator's
+    /// filter is `validate_name` itself, so a case that runs is always a name
+    /// the platform promised to accept.
+    ///
+    /// **Validates: Requirements 5.2, 5.11, 24.5**
+    #[test]
+    fn accepted_names_are_creatable_on_linux(name in accepted_name()) {
+        let (_dir, root) = temp_tree();
+        let platform = LinuxPlatform::new();
+        let native = OsStr::from_bytes(&name);
+        prop_assert_eq!(platform.validate_name(native), Ok(()));
+
+        platform
+            .create_dir(&root.join(native))
+            .expect("an accepted name must be creatable");
+
+        let mut cursor = platform.open_dir(&root).expect("open_dir must succeed");
+        let batch = cursor.next_batch(16).expect("next_batch must succeed");
+        prop_assert_eq!(batch.len(), 1, "exactly one directory was created");
+        prop_assert_eq!(batch[0].name.as_bytes(), name.as_slice());
+        let meta = batch[0].meta.as_ref().expect("metadata is filled");
+        prop_assert_eq!(meta.kind, EntryKind::Directory);
     }
 }

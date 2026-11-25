@@ -10,14 +10,31 @@
 
 mod support;
 
-use engine_fs_local::testing::{Fixture, FixtureFactory, SuiteReport, run_contract_suite};
+use engine_fs_local::testing::{
+    Capabilities, Fixture, FixtureFactory, SuiteReport, run_contract_suite,
+};
 use support::{LinuxFixtureFactory, denial_capable};
 
-/// The only cases a process that is not denial-capable may skip.
-const ALLOWED_SKIPS: [&str; 2] = [
+/// The cases a process that is not denial-capable may skip.
+const DENIAL_SKIPS: [&str; 2] = [
     "denied_path_is_permission_denied",
     "watch_denied_is_permission_denied",
 ];
+
+/// Whether `case` may skip on a host with `capabilities`.
+fn allowed_skip(capabilities: &Capabilities, case: &str) -> bool {
+    match case {
+        "denied_path_is_permission_denied" | "watch_denied_is_permission_denied" => {
+            !capabilities.permission_denied
+        }
+        // The real-disk factories report `trash: false`: a test must never
+        // fill the maintainer's Trash.
+        "trash_removes_the_entry_from_its_folder" => !capabilities.trash,
+        "move_across_devices_leaves_one_copy" => !capabilities.cross_device,
+        "copy_skips_a_special_file_without_opening_it" => !capabilities.special_files,
+        _ => false,
+    }
+}
 
 #[test]
 fn contract_suite_passes_on_real_disk() {
@@ -28,18 +45,29 @@ fn contract_suite_passes_on_real_disk() {
     assert!(!report.passed.is_empty(), "the suite ran no cases");
 
     // The probe and the factory must agree on what this host can express.
+    let capabilities = factory.capabilities();
     let capable = denial_capable();
-    assert_eq!(capable, factory.capabilities().permission_denied);
+    assert_eq!(capable, capabilities.permission_denied);
 
     for (case, reason) in &report.skipped {
         assert!(
-            ALLOWED_SKIPS.contains(case) && !capable,
+            allowed_skip(&capabilities, case),
             "unexpected skip of `{case}`: {reason}"
         );
     }
+    if capable && capabilities.operations && capabilities.cross_device && capabilities.special_files
+    {
+        // Only the Trash case may skip on a host with every other capability:
+        // the real-disk factory never fills the maintainer's Trash.
+        for (case, reason) in &report.skipped {
+            assert_eq!(
+                *case, "trash_removes_the_entry_from_its_folder",
+                "unexpected skip of `{case}`: {reason}"
+            );
+        }
+    }
     if capable {
-        assert!(report.is_complete(), "skipped: {:?}", report.skipped);
-        for case in ALLOWED_SKIPS {
+        for case in DENIAL_SKIPS {
             assert!(
                 report.did_pass(case),
                 "case `{case}` did not run on a denial-capable host"

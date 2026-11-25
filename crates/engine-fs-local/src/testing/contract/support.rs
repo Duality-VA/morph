@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use engine_core::{
     ChangeEvent, DirectoryPage, EngineError, Entry, EntryId, EntryKind, FileReadResult,
-    ListOptions, ProviderId, ReadOptions, Vfs, VfsPath, WatchHandle,
+    ListOptions, OperationEvent, OperationRequest, OperationSummary, ProviderId, ReadOptions, Vfs,
+    VfsPath, WatchHandle,
 };
 
 use crate::provider::LocalFs;
@@ -167,6 +168,73 @@ pub(super) async fn stat_ok(fs: &impl Vfs, path: &VfsPath) -> Result<Entry, Stri
     fs.stat(path)
         .await
         .map_err(|e| format!("stat {path} failed: {e}"))
+}
+
+/// Runs one operation to its `Finished` and returns every event.
+pub(super) async fn run_operation(
+    fs: &impl Vfs,
+    request: OperationRequest,
+) -> Result<Vec<OperationEvent>, String> {
+    let mut handle = fs
+        .start(request)
+        .await
+        .map_err(|e| format!("start failed: {e}"))?;
+    let mut events = Vec::new();
+    loop {
+        match tokio::time::timeout(WATCH_TIMEOUT, handle.next()).await {
+            Err(_) => {
+                return Err(format!(
+                    "the operation did not finish within {} s; events: {events:?}",
+                    WATCH_TIMEOUT.as_secs()
+                ));
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "the stream ended before Finished; events: {events:?}"
+                ));
+            }
+            Ok(Some(event)) => {
+                let finished = matches!(event, OperationEvent::Finished(_));
+                events.push(event);
+                if finished {
+                    return Ok(events);
+                }
+            }
+        }
+    }
+}
+
+/// The summary of a run, after proving `Finished` came exactly once and last.
+pub(super) fn summary_of(events: &[OperationEvent]) -> Result<OperationSummary, String> {
+    let mut finished = None;
+    let mut count = 0usize;
+    for (index, event) in events.iter().enumerate() {
+        if let OperationEvent::Finished(summary) = event {
+            count += 1;
+            finished = Some(summary.clone());
+            ensure_eq(index, events.len() - 1, "the index of Finished")?;
+        }
+    }
+    ensure_eq(count, 1, "the number of Finished events")?;
+    finished.ok_or_else(|| "no Finished event".to_owned())
+}
+
+/// The completed sources of a summary, by name, sorted.
+pub(super) fn completed_names(summary: &OperationSummary) -> Vec<String> {
+    let mut names: Vec<String> = summary
+        .completed
+        .iter()
+        .filter_map(|item| item.source.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Every name in `dir`, hidden entries included, sorted.
+pub(super) async fn names_in(fs: &impl Vfs, dir: &VfsPath) -> Result<Vec<String>, String> {
+    let page = list_ok(fs, dir, opts(true, None, None)).await?;
+    Ok(sorted_names(&page.entries))
 }
 
 /// `fs.read`, with the error turned into a message.

@@ -1,14 +1,14 @@
 //! Synchronous platform SPI that `engine-platform-linux` and
 //! `engine-platform-windows` implement.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-// `EntryKind`, `IoKind`, and `RootKind` come from engine-core.
-use engine_core::{EntryKind, IoKind, RootKind};
+// `EntryKind`, `IoKind`, `NameRule`, and `RootKind` come from engine-core.
+use engine_core::{EntryKind, IoKind, NameRule, RootKind};
 
 /// Result of a platform call.
 pub type PlatformResult<T> = std::result::Result<T, PlatformError>;
@@ -49,6 +49,17 @@ pub enum PlatformError {
         /// Human-readable message from the operating system.
         message: String,
     },
+    /// Something already exists at the path a creating call targeted.
+    ///
+    /// Reported by `create_dir`, `create_new`, `create_symlink`, and
+    /// `rename_noreplace` when anything, including a dangling link, is in the
+    /// way.
+    AlreadyExists,
+    /// Source and target of a rename are on different filesystems.
+    ///
+    /// Only `rename_noreplace` reports it; EFL turns it into the copy-then-
+    /// delete fallback of a move.
+    CrossDevice,
 }
 
 impl PlatformError {
@@ -87,6 +98,8 @@ impl PlatformError {
             ErrorKind::PermissionDenied => return Self::PermissionDenied,
             ErrorKind::NotADirectory => return Self::NotDirectory,
             ErrorKind::IsADirectory => return Self::IsDirectory,
+            ErrorKind::AlreadyExists => return Self::AlreadyExists,
+            ErrorKind::CrossesDevices => return Self::CrossDevice,
             ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
                 return Self::InvalidPath {
                     reason: err.to_string(),
@@ -123,6 +136,8 @@ impl fmt::Display for PlatformError {
             Self::InvalidPath { reason } => write!(f, "invalid path: {reason}"),
             Self::Unsupported { operation } => write!(f, "unsupported: {operation}"),
             Self::Io { message, .. } => write!(f, "I/O error: {message}"),
+            Self::AlreadyExists => f.write_str("already exists"),
+            Self::CrossDevice => f.write_str("cross-device rename"),
         }
     }
 }
@@ -190,6 +205,57 @@ pub struct PlatformRoot {
     /// Why the root is offered, for example the home directory or a drive.
     // `RootKind`.
     pub kind: RootKind,
+}
+
+/// What a link points at, as far as the platform distinguishes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkKind {
+    /// The platform does not distinguish link kinds (Linux, the fake).
+    #[default]
+    Unspecified,
+    /// A Windows file symbolic link.
+    File,
+    /// A Windows directory symbolic link.
+    Directory,
+    /// A Windows junction (mount point reparse point).
+    Junction,
+}
+
+/// A link read without following it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformLink {
+    /// The stored target, byte for byte; relative targets stay relative.
+    pub target: PathBuf,
+    /// What kind of link the platform reports.
+    pub kind: LinkKind,
+}
+
+/// Sequential reader over one regular file. Owns the OS handle.
+///
+/// This and [`PlatformWriter`] are, with [`DirCursor`] and [`PlatformWatch`],
+/// the only places an OS handle may live. Dropping one releases the handle.
+pub trait PlatformReader: Send {
+    /// Reads into `buf` from the current position. `Ok(0)` means end of file.
+    /// Never returns more than `buf.len()`.
+    fn read_chunk(&mut self, buf: &mut [u8]) -> PlatformResult<usize>;
+}
+
+/// Writer over one newly created file. Owns the OS handle.
+///
+/// Dropping it without `finish` closes the file and leaves what was written.
+pub trait PlatformWriter: Send {
+    /// Writes all of `bytes` or fails.
+    fn write_chunk(&mut self, bytes: &[u8]) -> PlatformResult<()>;
+    /// Flushes and closes. `durable: true` also forces the data to stable
+    /// storage (`fsync` / `FlushFileBuffers`).
+    fn finish(self: Box<Self>, durable: bool) -> PlatformResult<()>;
+}
+
+/// The default body's error for a method a platform does not implement.
+fn unsupported<T>(operation: &str) -> PlatformResult<T> {
+    Err(PlatformError::Unsupported {
+        operation: operation.to_owned(),
+    })
 }
 
 /// Synchronous access to one operating system's filesystem.
@@ -282,6 +348,112 @@ pub trait PlatformFs: Send + Sync + 'static {
         Err(PlatformError::Unsupported {
             operation: "watch".to_owned(),
         })
+    }
+
+    /// Creates one directory.
+    ///
+    /// Fails with [`PlatformError::AlreadyExists`] if anything exists at
+    /// `path`, and [`PlatformError::NotFound`] if the parent is missing. The
+    /// method must not panic.
+    fn create_dir(&self, path: &Path) -> PlatformResult<()> {
+        let _ = path;
+        unsupported("create_dir")
+    }
+
+    /// Renames `from` to `to`, never replacing an existing `to`.
+    ///
+    /// Returns [`PlatformError::CrossDevice`] when the two are on different
+    /// filesystems. A case-only rename on a case-insensitive filesystem
+    /// succeeds. Both the source and the target are moved as themselves; a
+    /// link is never followed. The method must not panic.
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
+        let _ = (from, to);
+        unsupported("rename_noreplace")
+    }
+
+    /// Opens a regular file for sequential reading.
+    ///
+    /// The final link is never followed, and the open must not block on a
+    /// FIFO. Anything that is not a regular file, and a path whose final
+    /// component is a link, is [`PlatformError::Unsupported`]. The returned
+    /// reader owns the handle. The method must not panic.
+    fn open_read(&self, path: &Path) -> PlatformResult<Box<dyn PlatformReader>> {
+        let _ = path;
+        unsupported("open_read")
+    }
+
+    /// Creates and opens a new file for writing.
+    ///
+    /// Fails with [`PlatformError::AlreadyExists`] if anything, including a
+    /// dangling link, exists at `path`. The returned writer owns the handle.
+    /// The method must not panic.
+    fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
+        let _ = path;
+        unsupported("create_new")
+    }
+
+    /// Reads a link without following it.
+    ///
+    /// A path that is not a link returns [`PlatformError::InvalidPath`] or
+    /// [`PlatformError::NotFound`] as the platform reports it. The method must
+    /// not panic.
+    fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
+        let _ = path;
+        unsupported("read_link")
+    }
+
+    /// Creates a link at `path` with `link`'s target and kind.
+    ///
+    /// Fails with [`PlatformError::AlreadyExists`] if anything exists at
+    /// `path`. The method must not panic.
+    fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
+        let _ = (link, path);
+        unsupported("create_symlink")
+    }
+
+    /// Applies the metadata a copy keeps from `source` to `copy`.
+    ///
+    /// Copies the modified time, Linux permission bits, and the Windows
+    /// read-only and hidden attributes. `copy` is always a file or directory
+    /// the engine created. The method must not panic.
+    fn set_copied_meta(&self, source: &Path, copy: &Path) -> PlatformResult<()> {
+        let _ = (source, copy);
+        unsupported("set_copied_meta")
+    }
+
+    /// Removes one file, special file, or link of any kind, never its target.
+    ///
+    /// A read-only file is removed like any other. The method must not panic.
+    fn remove_file(&self, path: &Path) -> PlatformResult<()> {
+        let _ = path;
+        unsupported("remove_file")
+    }
+
+    /// Removes one empty directory.
+    ///
+    /// A non-empty directory fails; the platform's error is classified by
+    /// [`PlatformError::from_io`]. The method must not panic.
+    fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
+        let _ = path;
+        unsupported("remove_dir")
+    }
+
+    /// Moves one entry to the user's Trash or Recycle Bin.
+    ///
+    /// Returns exactly [`PlatformError::Unsupported`] with operation `trash`,
+    /// without touching the entry, where no restorable trash exists. A link is
+    /// trashed as the link. The method must not panic.
+    fn trash(&self, path: &Path) -> PlatformResult<()> {
+        let _ = path;
+        unsupported("trash")
+    }
+
+    /// Applies this platform's filename rules.
+    ///
+    /// Pure: no syscall, no panic, deterministic. The default applies the
+    /// portable rules, so a platform that has no extra rules needs no code.
+    fn validate_name(&self, name: &OsStr) -> std::result::Result<(), NameRule> {
+        crate::names::portable_rules(name)
     }
 }
 
@@ -603,6 +775,130 @@ mod tests {
         assert_ne!(RenameKey(7), RenameKey(8));
     }
 
+    /// Every new primitive has a default body that touches nothing and names
+    /// itself, so a read-only double needs no code for it.
+    #[test]
+    fn a_platform_without_operations_reports_unsupported() {
+        let fs = Minimal;
+        let path = Path::new("/x");
+        let link = PlatformLink {
+            target: PathBuf::from("/y"),
+            kind: LinkKind::Unspecified,
+        };
+        macro_rules! unsupported {
+            ($call:expr, $name:literal) => {
+                match $call {
+                    Err(PlatformError::Unsupported { operation }) => {
+                        assert_eq!(operation, $name)
+                    }
+                    Ok(_) => panic!("{} must not succeed by default", $name),
+                    Err(other) => panic!("{} gave {other:?}", $name),
+                }
+            };
+        }
+        unsupported!(fs.create_dir(path), "create_dir");
+        unsupported!(
+            fs.rename_noreplace(path, Path::new("/y")),
+            "rename_noreplace"
+        );
+        unsupported!(fs.open_read(path), "open_read");
+        unsupported!(fs.create_new(path), "create_new");
+        unsupported!(fs.read_link(path), "read_link");
+        unsupported!(fs.create_symlink(&link, path), "create_symlink");
+        unsupported!(fs.set_copied_meta(path, Path::new("/y")), "set_copied_meta");
+        unsupported!(fs.remove_file(path), "remove_file");
+        unsupported!(fs.remove_dir(path), "remove_dir");
+        unsupported!(fs.trash(path), "trash");
+    }
+
+    #[test]
+    fn the_default_validate_name_applies_the_portable_rules() {
+        let fs = Minimal;
+        assert_eq!(
+            fs.validate_name(std::ffi::OsStr::new("")),
+            Err(NameRule::Empty)
+        );
+        assert_eq!(
+            fs.validate_name(std::ffi::OsStr::new("a/b")),
+            Err(NameRule::Separator)
+        );
+        assert_eq!(fs.validate_name(std::ffi::OsStr::new("notes.txt")), Ok(()));
+    }
+
+    /// A reader and a writer that hand out scripted results, used only to
+    /// prove the traits work as trait objects.
+    struct ScriptReader(Vec<u8>);
+
+    impl PlatformReader for ScriptReader {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> PlatformResult<usize> {
+            let take = buf.len().min(self.0.len());
+            buf[..take].copy_from_slice(&self.0[..take]);
+            self.0.drain(..take);
+            Ok(take)
+        }
+    }
+
+    struct ScriptWriter(Vec<u8>);
+
+    impl PlatformWriter for ScriptWriter {
+        fn write_chunk(&mut self, bytes: &[u8]) -> PlatformResult<()> {
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>, durable: bool) -> PlatformResult<()> {
+            let _ = durable;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reader_and_writer_are_object_safe() {
+        fn takes_reader(_: Box<dyn PlatformReader>) {}
+        fn takes_writer(_: Box<dyn PlatformWriter>) {}
+        fn is_send<T: Send + ?Sized>() {}
+
+        takes_reader(Box::new(ScriptReader(b"abc".to_vec())));
+        takes_writer(Box::new(ScriptWriter(Vec::new())));
+        is_send::<dyn PlatformReader>();
+        is_send::<dyn PlatformWriter>();
+
+        let mut reader: Box<dyn PlatformReader> = Box::new(ScriptReader(b"abcdef".to_vec()));
+        let mut buf = [0u8; 4];
+        assert_eq!(reader.read_chunk(&mut buf), Ok(4));
+        assert_eq!(&buf, b"abcd");
+        assert_eq!(reader.read_chunk(&mut buf), Ok(2));
+
+        let mut writer: Box<dyn PlatformWriter> = Box::new(ScriptWriter(Vec::new()));
+        assert_eq!(writer.write_chunk(b"xy"), Ok(()));
+        assert_eq!(writer.finish(true), Ok(()));
+    }
+
+    #[test]
+    fn from_io_already_exists_and_cross_device() {
+        let exists = Error::from(ErrorKind::AlreadyExists);
+        assert_eq!(
+            PlatformError::from_io(&exists),
+            PlatformError::AlreadyExists
+        );
+        let crosses = Error::from(ErrorKind::CrossesDevices);
+        assert_eq!(PlatformError::from_io(&crosses), PlatformError::CrossDevice);
+    }
+
+    /// A non-empty directory must stay a generic I/O failure: `remove_dir` on
+    /// it is a programming error in the caller, not a new platform kind.
+    #[test]
+    fn from_io_directory_not_empty_stays_io_other() {
+        let e = Error::from(ErrorKind::DirectoryNotEmpty);
+        assert_eq!(
+            PlatformError::from_io(&e),
+            PlatformError::Io {
+                kind: IoKind::Other,
+                message: e.to_string()
+            }
+        );
+    }
+
     #[test]
     fn from_io_not_found() {
         let e = Error::from(ErrorKind::NotFound);
@@ -723,11 +1019,15 @@ mod tests {
                 kind: IoKind::Other,
                 message: "m".into(),
             },
+            PlatformError::AlreadyExists,
+            PlatformError::CrossDevice,
         ];
         for e in &all {
             assert!(!e.to_string().is_empty());
         }
         assert_eq!(all[4].to_string(), "invalid path: r");
+        assert_eq!(all[7].to_string(), "already exists");
+        assert_eq!(all[8].to_string(), "cross-device rename");
     }
 
     #[test]
