@@ -917,10 +917,25 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   before calling the shell, and refuses with
   `Unsupported { operation: "trash" }` when the bin would not keep the entry;
   an unreadable or absent policy leaves the shell to decide, as before the
-  check existed. `MaxCapacity` is the *total* bin size, not a per-file limit: a
-  bin already full of other items can still silently delete a small file, and
-  a directory's tree size is not known at `trash` time, so the size check
-  covers files only. The round trip is observed too:
+  check existed. `MaxCapacity = 0` is a **literal zero**, not "use the global
+  default": a Windows 11 Home build 26200 laptop permanently deleted a 1 KiB
+  file and a directory under it, reporting success, so a configured zero
+  refuses every entry. A directory is measured by its **tree size**, summed
+  with a walk that stops as soon as the total crosses the capacity — the cost
+  is bounded by `MaxCapacity`, not by the tree — counting links and junctions
+  as themselves, never following them; a tree that cannot be fully read is
+  refused, because an unmeasurable tree must not be handed to a shell that
+  might destroy it. **Observed** on the same 26200 laptop: a 3 MiB directory
+  under `MaxCapacity = 1` was permanently deleted with the API returning
+  success, while a 64 KiB directory was recycled. Whether the shell *asks*
+  first depends on the user's "display delete confirmation dialog" setting:
+  with it on, the call blocks on a dialog until a human answers (cancel keeps
+  the tree and reports `0x80270000`); with it off — the VM, and many dev
+  machines — the identical call deletes silently. A background engine cannot
+  rely on that dialog, which is why the check happens before the shell call.
+  `MaxCapacity` is still the *total* bin size, not a per-entry limit: a bin
+  already full of other items can silently delete a small file. The round
+  trip is observed too:
   `tests/recycle_bin.rs` trashed a uniquely named file and found it in the
   Recycle Bin by name and original parent before purging exactly that item;
   the file is gated behind `MORPH_WINDOWS_TRASH_TESTS` (set by the VM harness)

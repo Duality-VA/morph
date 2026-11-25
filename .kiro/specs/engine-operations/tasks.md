@@ -177,7 +177,7 @@ keeps its current lint level.
 
 - [x] 8. Checkpoint: E8 complete
   - Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` on Linux, and `./tests/vm/windows/vm.sh test`; report the observed exit statuses and test counts
-  - Confirm the case-only rename case passed in the VM and the unsafe policy lists exactly two files
+  - Confirm the case-only rename case passed in the VM and the unsafe policy lists exactly three files (`ffi_ops.rs`, `volumes.rs`, `recycle_policy.rs`)
   - Ensure all tests pass, ask the user if questions arise.
   - _Requirements: 9.6, 9.7, 26.1, 26.2, 26.4_
 
@@ -268,6 +268,7 @@ keeps its current lint level.
     - _Requirements: 25.3_
   - [x] 11.5 Add a registry pre-check only if task 11.4 observed a silent permanent delete
     - Task 11.4 **did** observe one, on both machines, so the pre-check exists: `crates/engine-platform-windows/src/recycle_policy.rs` reads `NukeOnDelete` and `MaxCapacity` for the item's volume (`GetVolumePathNameW` + `GetVolumeNameForVolumeMountPointW` + `RegGetValueW`) and the platform returns `Unsupported { operation: "trash" }` when the Recycle Bin would not keep the entry; task 11.4's tests expect `Kept` with `failed = 1`, a 64 KiB positive control pins the megabyte unit, and `engine.md` §7.2 records the behaviour. The file joins `ffi_ops.rs` and `volumes.rs` on the approved-`unsafe` list
+    - **Re-review decision (recorded)**: a Windows 11 Home build 26200 laptop then showed the two remaining holes are real — `MaxCapacity = 0` permanently deleted a 1 KiB file and a directory (zero is a literal limit, not the global default), and a 3 MiB directory under `MaxCapacity = 1` was permanently deleted while the API returned success. With the user's delete-confirmation dialog on, the shell asks first and a cancel keeps the tree (`0x80270000`); with it off — the VM — the same call deletes silently, so the engine must not rely on the dialog. The chosen fix is tree-size accounting in the pre-check: a directory's files are summed with a walk that stops once the total crosses the capacity (cost bounded by `MaxCapacity`, links counted as themselves, never followed), a configured zero refuses every entry, and an unreadable tree is refused rather than passed to the shell. Pinned by `trash_directory_too_large_for_recycle_bin_keeps_the_tree`, `a_directory_that_fits_the_capacity_is_recycled`, and `trash_with_zero_capacity_keeps_the_file`
     - _Requirements: 18.3, 25.3_
 
 - [x] 12. Real-disk operation tests

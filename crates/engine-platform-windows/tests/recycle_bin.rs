@@ -20,6 +20,13 @@
 //!   same capacity is recycled. The value is in megabytes; an earlier version
 //!   read it as bytes, so the small fixture was recycled and the test failed
 //!   while hiding the permanent delete the too-large policy performs;
+//! - **directories are measured by their tree**: a 3 MiB tree under one
+//!   megabyte of capacity is refused and stays, a 64 KiB tree under the same
+//!   capacity is recycled. A Windows 11 26200 laptop showed the shell
+//!   permanently deleting the oversized tree and reporting success — with the
+//!   delete-confirmation dialog off, silently;
+//! - **`MaxCapacity = 0` is a literal zero**: the same laptop permanently
+//!   deleted a 1 KiB file under it, so the pre-check refuses every entry;
 //! - **a link and a junction are trashed as themselves**, their targets left in
 //!   place (Requirement 18.10).
 //!
@@ -61,7 +68,9 @@ const GATE: &str = "MORPH_WINDOWS_TRASH_TESTS";
 /// Whether the gate is open; the reason is printed when it is not, so a log
 /// says "skipping" rather than showing a silent pass.
 fn gated() -> bool {
-    if std::env::var(GATE).is_ok() {
+    // Exactly `1`, so `MORPH_WINDOWS_TRASH_TESTS=0` — or any other value a
+    // caller might have set expecting "off" — cannot enable this file.
+    if std::env::var(GATE).as_deref() == Ok("1") {
         true
     } else {
         eprintln!("skipping: set {GATE}=1 to let this file rewrite the Recycle Bin configuration");
@@ -230,6 +239,53 @@ fn recorded_outcome(tag: &str, bytes: usize) -> Recorded {
     Recorded { outcome, returned }
 }
 
+/// Runs a Trash request for a uniquely named directory holding files of
+/// `file_bytes` bytes each, prints what the operation returned and what became
+/// of the directory, purges anything of this test's that landed in the Recycle
+/// Bin, and answers both. A kept directory must still hold all its files.
+fn recorded_dir_outcome(tag: &str, file_bytes: &[usize]) -> Recorded {
+    let (fs, runtime) = provider();
+    let dir = TempDir::new().expect("a temporary folder on a local volume");
+    let name = unique_name(tag);
+    let path = dir.path().join(&name);
+    fs::create_dir(&path).expect("create the fixture directory");
+    for (i, bytes) in file_bytes.iter().enumerate() {
+        fs::write(path.join(format!("f{i}.bin")), vec![b'x'; *bytes])
+            .expect("write the fixture file");
+    }
+
+    let result = run_trash(&runtime, &fs, &path);
+    let outcome = match &result {
+        Err(EngineError::Unsupported { .. }) => Outcome::Refused,
+        _ => outcome(&name, dir.path(), &path),
+    };
+    let returned = match &result {
+        Ok(summary) => format!("failed = {}", summary.failed),
+        Err(err) => format!("{err}"),
+    };
+    println!(
+        "{tag}: {outcome:?}; the Trash operation returned {returned} for {}",
+        path.display()
+    );
+    if outcome == Outcome::Kept {
+        let held = fs::read_dir(&path)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(
+            held,
+            file_bytes.len(),
+            "a kept directory must still hold every file: {}",
+            path.display()
+        );
+    }
+
+    let recycled = trashed_items(&name, dir.path());
+    if !recycled.is_empty() {
+        trash::os_limited::purge_all(&recycled).expect("purge the items this test recycled");
+    }
+    Recorded { outcome, returned }
+}
+
 // ---------------------------------------------------------------------------
 // Task 11.3: the round trip
 // ---------------------------------------------------------------------------
@@ -381,6 +437,80 @@ fn a_file_that_fits_the_capacity_is_recycled() {
     assert!(
         recorded.returned.contains("failed = 0"),
         "a recycled entry is the operation's success, not {}",
+        recorded.returned
+    );
+}
+
+#[test]
+fn trash_directory_too_large_for_recycle_bin_keeps_the_tree() {
+    let _serial = serial();
+    if !gated() {
+        return;
+    }
+    // A 3 MiB tree under one megabyte of capacity. Observed on a Windows 11
+    // 26200 laptop: the shell deletes the whole tree permanently and returns
+    // success — with delete-confirmation on it asks first, with it off the
+    // delete is silent. The pre-check must refuse before the shell is asked.
+    let Some(_settings) = RecycleBinSettings::configure("MaxCapacity", "1") else {
+        return;
+    };
+    let recorded = recorded_dir_outcome("big-dir", &[1024 * 1024; 3]);
+    assert_eq!(
+        recorded.outcome,
+        Outcome::Kept,
+        "MaxCapacity = 1 MB and a 3 MiB tree: the pre-check must refuse and the tree must stay. {PINNED}"
+    );
+    assert!(
+        recorded.returned.contains("failed = 1"),
+        "the refused tree must be the operation's one failure, not {}",
+        recorded.returned
+    );
+}
+
+#[test]
+fn a_directory_that_fits_the_capacity_is_recycled() {
+    let _serial = serial();
+    if !gated() {
+        return;
+    }
+    // The positive control for the tree-size check: a 64 KiB tree under one
+    // megabyte of capacity must still be recycled, not refused.
+    let Some(_settings) = RecycleBinSettings::configure("MaxCapacity", "1") else {
+        return;
+    };
+    let recorded = recorded_dir_outcome("small-dir", &[64 * 1024]);
+    assert_eq!(
+        recorded.outcome,
+        Outcome::Recycled,
+        "MaxCapacity = 1 MB and a 64 KiB tree: the shell must recycle it. {PINNED}"
+    );
+    assert!(
+        recorded.returned.contains("failed = 0"),
+        "a recycled tree is the operation's success, not {}",
+        recorded.returned
+    );
+}
+
+#[test]
+fn trash_with_zero_capacity_keeps_the_file() {
+    let _serial = serial();
+    if !gated() {
+        return;
+    }
+    // `MaxCapacity = 0` is a literal zero, not "the global default": the same
+    // laptop permanently deleted a 1 KiB file under it and reported success.
+    let Some(_settings) = RecycleBinSettings::configure("MaxCapacity", "0") else {
+        return;
+    };
+    let recorded = recorded_outcome("zero-cap", 1024);
+    assert_eq!(
+        recorded.outcome,
+        Outcome::Kept,
+        "MaxCapacity = 0: the pre-check must refuse and the file must stay. {PINNED}"
+    );
+    assert!(
+        recorded.returned.contains("failed = 1"),
+        "the refused item must be the operation's one failure, not {}",
         recorded.returned
     );
 }

@@ -16,7 +16,8 @@
 //!    (`MaxCapacity`, in megabytes) will not keep the entry is refused with
 //!    [`PlatformError::Unsupported`] too, because the shell deletes such an
 //!    entry permanently **and reports success**, so the outcome cannot be
-//!    detected after the call.
+//!    detected after the call. A directory is measured by its tree size, with
+//!    a walk bounded by the capacity; an unreadable tree is refused.
 //! 4. **Otherwise `trash::delete` runs** on the plain spelling of the path. The
 //!    shell parses names with `SHCreateItemFromParsingName`, which does not
 //!    accept `\\?\`, so [`strip_verbatim`] hands it `C:\…`.
@@ -67,10 +68,10 @@ pub(crate) fn trash(path: &Path) -> PlatformResult<()> {
     // The Recycle Bin policy, read before the shell is involved: a disabled
     // bin (`NukeOnDelete`) and an entry the bin's capacity (`MaxCapacity`, in
     // megabytes) will not keep are deleted permanently, and the shell reports
-    // that as success, so it cannot be detected after the call. Only a file's
-    // own size is checked; a directory's tree size is not known here.
-    let file_size = meta.file_type().is_file().then_some(meta.len());
-    if recycle_policy::refusal_for(path, file_size).is_some() {
+    // that as success, so it cannot be detected after the call. A file is
+    // checked by its own length, a directory by its tree size (the walk stops
+    // once the capacity is crossed), a link as itself.
+    if recycle_policy::refusal_for(path, &meta).is_some() {
         return Err(PlatformError::Unsupported {
             operation: "trash".to_owned(),
         });

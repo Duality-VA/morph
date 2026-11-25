@@ -228,9 +228,15 @@ impl OperationHandle {
 // provider's stream cancels the operation in its Drop.
 ```
 
-`cancel(&self)` takes a shared reference so the shell can cancel from a button
-handler while another task awaits `next`; the provider backs it with an
-`AtomicBool`.
+`OperationHandle` is `Send` but **not** `Sync`, and `next` takes
+`&mut self`, so one task owns the handle for the whole operation. The
+usable pattern is a `tokio::select!` between `handle.next()` and a
+cancellation signal: drop the `next` future, then call `handle.cancel()` —
+`cancel` never blocks, because the provider's stream reads an `AtomicBool`
+shared with its operation thread. A second task cannot call `cancel` while
+the first awaits `next`, because the borrows cannot be split; a shell that
+wants a cancel button independent of the event loop needs its own signal that
+the event task selects on.
 
 ### 4.3 Errors, `NameRule`, codes, and the mapping table
 
