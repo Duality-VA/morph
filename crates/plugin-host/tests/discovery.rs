@@ -137,6 +137,10 @@ fn an_unreadable_manifest_is_diagnosed() {
         .expect("restore permissions");
 }
 
+fn is_untrusted_mount_point(message: &str) -> bool {
+    message.contains("untrusted mount point") || message.contains("os error 448")
+}
+
 #[test]
 fn an_entry_that_escapes_through_a_link_is_rejected() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -162,6 +166,15 @@ fn an_entry_that_escapes_through_a_link_is_rejected() {
     }
 
     let discovery = discover(std::slice::from_ref(&temp.path().to_path_buf()));
+    if discovery
+        .diagnostics
+        .iter()
+        .any(|diagnostic| is_untrusted_mount_point(&diagnostic.message))
+    {
+        // Windows 11 24H2+ cannot traverse an unprivileged symlink at all, so
+        // this case cannot be expressed on that machine; see the VM README.
+        return;
+    }
     assert!(
         discovery.diagnostics.iter().any(|diagnostic| diagnostic
             .message

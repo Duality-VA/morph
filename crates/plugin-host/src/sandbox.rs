@@ -26,6 +26,8 @@ pub(crate) struct SandboxContext {
     pub(crate) dir: PathBuf,
     pub(crate) phase: Rc<Cell<Option<Phase>>>,
     pub(crate) diagnostics: Arc<Mutex<DiagnosticStore>>,
+    pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
+    pub(crate) fs: Option<crate::runtime::FsAccess>,
     pub(crate) tripped: Rc<Cell<Option<BudgetKind>>>,
     pub(crate) test_hooks: bool,
 }
@@ -57,6 +59,7 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
     install_print(&lua, context)?;
     install_log(&lua, context)?;
     install_host(&lua)?;
+    crate::fs_api::install(&lua, context)?;
     install_require(&lua, context)?;
     install_error_handlers(&lua, context)?;
 

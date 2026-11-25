@@ -1,0 +1,63 @@
+return {
+    views = {
+        {
+            id = 7,
+            title = "Bad id",
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+        {
+            id = "bad-title",
+            title = 7,
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+        {
+            id = "bad-matches",
+            title = "Bad matches",
+            matches = 7,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+        {
+            id = "bad-init",
+            title = "Bad init",
+            matches = function(ctx) return 0 end,
+            init = true,
+            render = function(state, data) return nil end,
+        },
+        {
+            id = "bad-render",
+            title = "Bad render",
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = {},
+        },
+        {
+            id = "bad-icon",
+            title = "Bad icon",
+            icon = 3,
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+        {
+            id = "bad-update",
+            title = "Bad update",
+            update = "nope",
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+        {
+            id = "bad-scrape",
+            title = "Bad scrape",
+            scrape = 1,
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+    },
+}

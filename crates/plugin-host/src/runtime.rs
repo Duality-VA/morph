@@ -16,7 +16,7 @@ use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
 use crate::discovery::discover;
 use crate::error::RuntimeError;
 use crate::manifest::{Manifest, PluginId};
-use crate::protocol::{Envelope, Request, Response, Seq};
+use crate::protocol::{Envelope, Message, Request, Response, Seq};
 use crate::worker;
 
 /// The receiver half of the response channel.
@@ -38,11 +38,30 @@ pub enum LoadStatus {
     Stopped,
 }
 
+/// The Vfs and async runtime that serve `fs.*` (requirement 15.1).
+#[derive(Clone)]
+pub struct FsAccess {
+    /// The Caller-supplied filesystem.
+    pub vfs: Arc<dyn engine_core::Vfs>,
+    /// The async runtime the Vfs calls run on.
+    pub handle: tokio::runtime::Handle,
+}
+
+impl std::fmt::Debug for FsAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsAccess")
+            .field("provider", self.vfs.provider_id())
+            .finish()
+    }
+}
+
 /// How the runtime is configured.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeConfig {
     /// Ordered plugin roots; earlier roots win on duplicate ids.
     pub plugin_roots: Vec<PathBuf>,
+    /// Filesystem access for `fs.*`; `None` makes every call return `Unsupported`.
+    pub fs: Option<FsAccess>,
     /// Installs `__test` in the sandbox. Exists only with the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub test_hooks: bool,
@@ -108,6 +127,9 @@ pub(crate) struct Shared {
     pub(crate) status: Mutex<BTreeMap<PluginId, LoadStatus>>,
     pub(crate) status_changed: Condvar,
     pub(crate) diagnostics: Arc<Mutex<DiagnosticStore>>,
+    pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
+    pub(crate) views: Mutex<BTreeMap<PluginId, Vec<crate::view::ViewInfo>>>,
+    pub(crate) fs: Option<FsAccess>,
     pub(crate) shutting_down: AtomicBool,
 }
 
@@ -125,17 +147,18 @@ struct PluginMeta {
 }
 
 struct Worker {
-    sender: Sender<Envelope>,
+    sender: Sender<Message>,
     join: Option<JoinHandle<()>>,
 }
 
 /// The plugin runtime: one worker per loaded plugin.
 pub struct Runtime {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     plugins: Vec<PluginMeta>,
     workers: BTreeMap<PluginId, Worker>,
     responses: UnboundedSender<Response>,
     seqs: BTreeMap<PluginId, u64>,
+    pub(crate) location: crate::location::LocationState,
 }
 
 impl Runtime {
@@ -179,6 +202,9 @@ impl Runtime {
             status: Mutex::new(statuses),
             status_changed: Condvar::new(),
             diagnostics: Arc::new(Mutex::new(diagnostics)),
+            ids: Arc::new(Mutex::new(crate::session::IdTable::new())),
+            views: Mutex::new(BTreeMap::new()),
+            fs: config.fs.clone(),
             shutting_down: AtomicBool::new(false),
         });
         let (responses, receiver) = unbounded_channel();
@@ -218,6 +244,7 @@ impl Runtime {
             workers,
             responses,
             seqs,
+            location: crate::location::LocationState::default(),
         };
 
         let ids: Vec<PluginId> = runtime.workers.keys().cloned().collect();
@@ -228,6 +255,18 @@ impl Runtime {
         }
         runtime.wait_until_loaded();
         (runtime, receiver)
+    }
+
+    /// Every registered view, sorted by address.
+    pub fn views(&self) -> Vec<crate::view::ViewInfo> {
+        let views = self
+            .shared
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<_> = views.values().flatten().cloned().collect();
+        all.sort_by(|left, right| left.address.cmp(&right.address));
+        all
     }
 
     /// Known plugins sorted by id, with their current status.
@@ -269,9 +308,26 @@ impl Runtime {
         let seq = Seq::new(*counter);
         worker
             .sender
-            .send(Envelope { seq, request })
+            .send(Message::Request(Envelope { seq, request }))
             .map_err(|_| protocol(plugin, "worker is not running"))?;
         Ok(seq)
+    }
+
+    pub(crate) fn send_message(
+        &self,
+        plugin: &PluginId,
+        message: Message,
+    ) -> Result<(), RuntimeError> {
+        let Some(worker) = self.workers.get(plugin) else {
+            return Err(protocol(plugin, "unknown plugin"));
+        };
+        if worker.join.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Err(protocol(plugin, "worker is not running"));
+        }
+        worker
+            .sender
+            .send(message)
+            .map_err(|_| protocol(plugin, "worker is not running"))
     }
 
     /// Reloads one plugin, spawning a fresh worker if the old one panicked.
@@ -316,6 +372,89 @@ impl Runtime {
             .count()
     }
 
+    /// Runs a plugin function under `phase` and returns its first value.
+    ///
+    /// Exists only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_call(
+        &self,
+        plugin: &PluginId,
+        phase: crate::budget::Phase,
+        function: &str,
+    ) -> Result<crate::worker::TestValue, RuntimeError> {
+        self.test_call_with(plugin, phase, function, &[])
+    }
+
+    /// Runs a plugin function with arguments under `phase`.
+    ///
+    /// Exists only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_call_with(
+        &self,
+        plugin: &PluginId,
+        phase: crate::budget::Phase,
+        function: &str,
+        args: &[crate::worker::TestValue],
+    ) -> Result<crate::worker::TestValue, RuntimeError> {
+        self.test_send(
+            plugin,
+            crate::worker::TestOp::Call {
+                function: function.to_owned(),
+                phase,
+                args: args.to_vec(),
+            },
+        )
+    }
+
+    /// Snapshots one plugin's `data` table as owned values.
+    ///
+    /// Exists only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_data(&self, plugin: &PluginId) -> Result<crate::worker::TestValue, RuntimeError> {
+        self.test_send(plugin, crate::worker::TestOp::Data)
+    }
+
+    /// Returns the plugin's Lua memory use in bytes.
+    ///
+    /// Exists only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_lua_memory(
+        &self,
+        plugin: &PluginId,
+    ) -> Result<crate::worker::TestValue, RuntimeError> {
+        self.test_send(plugin, crate::worker::TestOp::LuaMemory)
+    }
+
+    /// Returns the Lua pointer of one entry table, to observe table identity.
+    ///
+    /// Exists only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_table_identity(
+        &self,
+        plugin: &PluginId,
+        id: &crate::session::SessionId,
+    ) -> Result<crate::worker::TestValue, RuntimeError> {
+        self.test_send(
+            plugin,
+            crate::worker::TestOp::TableIdentity {
+                id: id.as_str().to_owned(),
+            },
+        )
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn test_send(
+        &self,
+        plugin: &PluginId,
+        op: crate::worker::TestOp,
+    ) -> Result<crate::worker::TestValue, RuntimeError> {
+        let (reply, receiver) = std::sync::mpsc::channel();
+        self.send_message(plugin, Message::Test(crate::worker::TestCall { op, reply }))?;
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| protocol(plugin, "test call timed out"))?
+    }
+
     /// Sends `Shutdown` to every live worker, then joins them all.
     ///
     /// The wait is bounded by the largest in-flight call budget; the shell must
@@ -342,7 +481,7 @@ impl Runtime {
         }
     }
 
-    fn status(&self, plugin: &PluginId) -> LoadStatus {
+    pub(crate) fn status(&self, plugin: &PluginId) -> LoadStatus {
         self.shared
             .status
             .lock()
@@ -420,10 +559,10 @@ impl Runtime {
             }
             let counter = self.seqs.entry(id.clone()).or_insert(0);
             *counter += 1;
-            let _ = worker.sender.send(Envelope {
+            let _ = worker.sender.send(Message::Request(Envelope {
                 seq: Seq::new(*counter),
                 request: Request::Shutdown,
-            });
+            }));
         }
 
         let mut joins = Vec::new();
@@ -480,7 +619,16 @@ fn test_config(config: &RuntimeConfig, plugin: &PluginId) -> TestConfig {
     }
 }
 
+pub(crate) fn clear_views(shared: &Shared, plugin: &PluginId) {
+    shared
+        .views
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(plugin);
+}
+
 pub(crate) fn mark_failed(shared: &Shared, plugin: &PluginId, reason: String) {
+    clear_views(shared, plugin);
     let mut statuses = shared.status.lock().unwrap_or_else(PoisonError::into_inner);
     statuses.insert(
         plugin.clone(),

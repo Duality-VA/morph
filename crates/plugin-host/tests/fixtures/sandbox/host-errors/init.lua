@@ -4,4 +4,14 @@ local ok3, e3 = pcall(function() log.nope() end)
 log.info(tostring(ok1) .. ":" .. tostring(e1))
 log.info(tostring(ok2) .. ":" .. tostring(e2))
 log.info(tostring(ok3) .. ":" .. tostring(e3))
-return { views = {} }
+return {
+    views = {
+        {
+            id = "default",
+            title = "Default",
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data) return nil end,
+        },
+    },
+}

@@ -81,13 +81,22 @@ pub(crate) struct PhaseLimits {
 }
 
 /// Enabled phase limits. MOR-19 defines only `Load`; MOR-20/21 add rows.
-pub(crate) const PHASE_LIMITS: &[(Phase, PhaseLimits)] = &[(
-    Phase::Load,
-    PhaseLimits {
-        instructions: Some(10_000_000),
-        wall_clock: Some(Duration::from_millis(250)),
-    },
-)];
+pub(crate) const PHASE_LIMITS: &[(Phase, PhaseLimits)] = &[
+    (
+        Phase::Load,
+        PhaseLimits {
+            instructions: Some(10_000_000),
+            wall_clock: Some(Duration::from_millis(250)),
+        },
+    ),
+    (
+        Phase::Matches,
+        PhaseLimits {
+            instructions: Some(1_000_000),
+            wall_clock: Some(Duration::from_millis(10)),
+        },
+    ),
+];
 
 /// The limits for `phase`, or `None` when the phase is not enabled yet.
 pub(crate) fn limits_for(phase: Phase) -> Option<PhaseLimits> {
@@ -186,6 +195,13 @@ mod tests {
         assert_eq!(Phase::Update.to_string(), "update");
         assert_eq!(Phase::ScrapeWants.to_string(), "scrape.wants");
         assert_eq!(Phase::ScrapeRun.to_string(), "scrape.run");
+    }
+
+    #[test]
+    fn matches_uses_the_documented_budget() {
+        let limits = limits_for(Phase::Matches).expect("matches has a row");
+        assert_eq!(limits.instructions, Some(1_000_000));
+        assert_eq!(limits.wall_clock, Some(Duration::from_millis(10)));
     }
 
     #[test]

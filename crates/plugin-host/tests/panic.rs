@@ -114,7 +114,12 @@ fn reload_after_a_panic_spawns_a_fresh_worker() {
     let mut stash = Vec::new();
     let panic = id(&runtime, "panic");
 
-    std::fs::write(root.join("panic/init.lua"), "return { views = {} }\n").expect("fix entry");
+    std::fs::write(
+        root.join("panic/init.lua"),
+        r#"return { views = { { id = "default", title = "Default", matches = function(ctx) return 0 end, init = function(ctx) return {} end, render = function(state, data) return nil end } } }
+"#,
+    )
+    .expect("fix entry");
 
     let seq = runtime.reload(&panic).expect("reload panicked plugin");
     let response = recv_for(&mut responses, &mut stash, "panic", seq.get());
@@ -163,7 +168,12 @@ fn start_cannot_hang_when_a_worker_dies_before_the_loop() {
             ),
         )
         .expect("write manifest");
-        std::fs::write(dir.join("init.lua"), "return { views = {} }\n").expect("write entry");
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"return { views = { { id = "default", title = "Default", matches = function(ctx) return 0 end, init = function(ctx) return {} end, render = function(state, data) return nil end } } }
+"#,
+        )
+        .expect("write entry");
     }
 
     let mut faults = BTreeMap::new();
@@ -171,6 +181,7 @@ fn start_cannot_hang_when_a_worker_dies_before_the_loop() {
     faults.insert("exit-before".to_owned(), TestFault::ExitBeforeLoop);
     let config = RuntimeConfig {
         plugin_roots: vec![root],
+        fs: None,
         test_hooks: true,
         test_faults: faults,
     };
