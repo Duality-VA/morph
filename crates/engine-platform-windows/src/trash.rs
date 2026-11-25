@@ -11,7 +11,13 @@
 //!    user — a USB stick is unplugged, a share belongs to another machine — so
 //!    the shell says Trash is unavailable instead of deleting the entry or
 //!    copying it to another volume.
-//! 3. **Otherwise `trash::delete` runs** on the plain spelling of the path. The
+//! 3. **The Recycle Bin policy is read** through [`crate::recycle_policy`]: a
+//!    volume whose bin is disabled (`NukeOnDelete`) or whose capacity
+//!    (`MaxCapacity`, in megabytes) will not keep the entry is refused with
+//!    [`PlatformError::Unsupported`] too, because the shell deletes such an
+//!    entry permanently **and reports success**, so the outcome cannot be
+//!    detected after the call.
+//! 4. **Otherwise `trash::delete` runs** on the plain spelling of the path. The
 //!    shell parses names with `SHCreateItemFromParsingName`, which does not
 //!    accept `\\?\`, so [`strip_verbatim`] hands it `C:\…`.
 //!
@@ -32,25 +38,39 @@ use engine_fs_local::spi::{PlatformError, PlatformResult};
 
 use crate::error::platform_error;
 use crate::path::{strip_verbatim, to_verbatim};
+use crate::recycle_policy;
 use crate::trash_error::from_os_code;
 use crate::volumes::volume_kind;
 
 /// Moves one entry — a link as the link — to the Recycle Bin.
 ///
 /// Returns exactly [`PlatformError::Unsupported`] with operation `trash`, and
-/// touches nothing, for a removable volume or a network share. A missing entry
-/// is [`PlatformError::NotFound`].
+/// touches nothing, for a removable volume or a network share, and for a
+/// volume whose Recycle Bin is disabled or will not keep the entry. A missing
+/// entry is [`PlatformError::NotFound`].
 pub(crate) fn trash(path: &Path) -> PlatformResult<()> {
     // The verbatim form is what names `trail.` or `nul.txt` correctly, and
     // `symlink_metadata` reports a link itself: a dangling link is an existing
     // entry and is trashed as the link, leaving its target alone.
     let native = to_verbatim(path);
-    std::fs::symlink_metadata(native.as_ref()).map_err(|err| platform_error(&err))?;
+    let meta = std::fs::symlink_metadata(native.as_ref()).map_err(|err| platform_error(&err))?;
 
     // `volume_kind` answers `None` for a volume type no user browses (a RAM
     // disk, say); the refusal is only for the two kinds whose bin cannot be
     // trusted.
     if let Some(RootKind::Removable | RootKind::Network) = volume_kind(path) {
+        return Err(PlatformError::Unsupported {
+            operation: "trash".to_owned(),
+        });
+    }
+
+    // The Recycle Bin policy, read before the shell is involved: a disabled
+    // bin (`NukeOnDelete`) and an entry the bin's capacity (`MaxCapacity`, in
+    // megabytes) will not keep are deleted permanently, and the shell reports
+    // that as success, so it cannot be detected after the call. Only a file's
+    // own size is checked; a directory's tree size is not known here.
+    let file_size = meta.file_type().is_file().then_some(meta.len());
+    if recycle_policy::refusal_for(path, file_size).is_some() {
         return Err(PlatformError::Unsupported {
             operation: "trash".to_owned(),
         });

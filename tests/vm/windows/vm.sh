@@ -98,7 +98,7 @@ remote_ps() {
 # relative to stdout. cmd.exe passes both streams through untouched, and it is
 # the guest's default SSH shell, so no wrapper is needed at all.
 remote_cargo() {
-  remote "cd /d %USERPROFILE%\work\morph && set \"PATH=%USERPROFILE%\.cargo\bin;%PATH%\" && set \"CARGO_TERM_COLOR=never\" && cargo test $1 2>&1"
+  remote "cd /d %USERPROFILE%\work\morph && set \"PATH=%USERPROFILE%\.cargo\bin;%PATH%\" && set \"CARGO_TERM_COLOR=never\" && set \"MORPH_WINDOWS_TRASH_TESTS=1\" && cargo test $1 2>&1"
 }
 
 img_size() {  # -U: read sizes even while the VM holds the image locked

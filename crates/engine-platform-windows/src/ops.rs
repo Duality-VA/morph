@@ -18,9 +18,12 @@
 //! - A read-only file refuses the write-attributes open that setting its time
 //!   needs, which is why `set_copied_meta` sets the time before the read-only
 //!   bit.
-//! - `DeleteFileW` removes a read-only file like any other: the bit stops
-//!   writes, not deletion. Requirement 19.2 keeps that behaviour on both
-//!   platforms.
+//! - `DeleteFileW` refuses a read-only file with "access denied"; Rust's
+//!   `std::fs::remove_file` — which this engine's delete uses — then reopens
+//!   the entry with delete access and a delete disposition that *ignores*
+//!   `FILE_ATTRIBUTE_READONLY`. The attribute is never cleared, and
+//!   Requirement 19.2's "a delete removes a read-only file" holds on both
+//!   platforms because of that retry, not because Windows ignores the bit.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -221,9 +224,11 @@ pub(crate) fn set_copied_meta(source: &Path, copy: &Path) -> PlatformResult<()> 
 /// Removes one file, special file, or link of any kind, never its target.
 ///
 /// A directory symlink or a junction is removed with `RemoveDirectoryW`;
-/// `DeleteFileW` refuses it with "access denied". Any other entry — including a
-/// read-only file — is removed with `DeleteFileW`. The path names the link
-/// itself, so nothing under its target is touched.
+/// `DeleteFileW` refuses it with "access denied". Any other entry is removed
+/// with `std::fs::remove_file`: on a read-only file `DeleteFileW` fails with
+/// "access denied" and `std` retries with a delete disposition that ignores
+/// `FILE_ATTRIBUTE_READONLY`, so the bit is never cleared. The path names the
+/// link itself, so nothing under its target is touched.
 pub(crate) fn remove_file(path: &Path) -> PlatformResult<()> {
     let native = to_verbatim(path);
     let meta = std::fs::symlink_metadata(native.as_ref()).map_err(|err| platform_error(&err))?;

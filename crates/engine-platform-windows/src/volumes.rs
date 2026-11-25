@@ -1,5 +1,6 @@
-//! Win32 calls that `std` cannot make, and the only module allowed to contain
-//! `unsafe`.
+//! Win32 calls that `std` cannot make. `ffi_ops.rs` and `recycle_policy.rs`
+//! hold the rest of the crate's `unsafe` blocks, and all three files are on
+//! the approved list of `crates/engine-core/tests/unsafe_policy.rs`.
 //!
 //! `std` covers everything else this crate needs: it has attribute bits,
 //! `seek_read`, automatic `\\?\` prefixing for long paths, and it reports

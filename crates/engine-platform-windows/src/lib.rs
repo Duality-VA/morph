@@ -37,11 +37,14 @@
 //!
 //! # Invariants
 //!
-//! - `unsafe` is permitted in [`volumes`] and [`ffi_ops`] only: Win32 drive
-//!   enumeration has no `std` equivalent, and neither has a non-replacing rename
-//!   (`MoveFileExW`) or setting the hidden attribute on an existing entry
-//!   (`SetFileAttributesW`). Every block there carries a `// SAFETY:` comment,
-//!   and `crates/engine-core/tests/unsafe_policy.rs` lists exactly those two
+//! - `unsafe` is permitted in [`volumes`], [`ffi_ops`], and [`recycle_policy`]
+//!   only: Win32 drive enumeration has no `std` equivalent, and neither has a
+//!   non-replacing rename (`MoveFileExW`), setting the hidden attribute on an
+//!   existing entry (`SetFileAttributesW`), or reading the registry policy
+//!   that decides whether the Recycle Bin would keep an entry
+//!   (`RegGetValueW`, `GetVolumeNameForVolumeMountPointW`). Every block there
+//!   carries a `// SAFETY:` comment, and
+//!   `crates/engine-core/tests/unsafe_policy.rs` lists exactly those three
 //!   files. Watching uses `notify`, whose `unsafe` code lives in that dependency
 //!   and not in this crate.
 //! - No `unwrap` or `expect` on filesystem input outside tests.
@@ -63,6 +66,8 @@ mod ops;
 mod path;
 #[cfg(windows)]
 mod platform;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod recycle_policy;
 #[cfg(windows)]
 mod trash;
 #[cfg_attr(not(windows), allow(dead_code))]

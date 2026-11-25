@@ -73,11 +73,13 @@ pub(crate) fn move_item<P: PlatformFs + ?Sized>(
     );
 
     match outcome {
-        Ok(target) => {
-            let entry = stat_blocking(&*ctx.platform, &ctx.provider, &target)
-                .map_err(|err| (err, Vec::new()))?;
-            Ok(Some(entry))
-        }
+        Ok(target) => match stat_blocking(&*ctx.platform, &ctx.provider, &target) {
+            Ok(entry) => Ok(Some(entry)),
+            // The rename already moved the entry, so a `stat` that fails
+            // afterwards must still name the moved entry in `remaining`
+            // rather than report an empty set for something that exists.
+            Err(err) => Err((err, vec![target])),
+        },
         Err(KeepBothFailure::InvalidName { name, reason }) => {
             Err((EngineError::InvalidName { name, reason }, Vec::new()))
         }

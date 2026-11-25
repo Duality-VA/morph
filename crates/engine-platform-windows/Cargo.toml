@@ -15,11 +15,13 @@ engine-fs-local.workspace = true
 #
 # `notify` supplies the `ReadDirectoryChangesW` wrapper that watching uses, so
 # the `unsafe` that call needs stays in that dependency rather than here.
+# The registry (`RegGetValueW`) and the volume-name calls the Recycle Bin
+# pre-check needs have no `std` equivalent either.
 [target.'cfg(windows)'.dependencies]
 notify.workspace = true
 # The Recycle Bin, through the same crate Linux uses.
 trash.workspace = true
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Registry", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 engine-fs-local = { path = "../engine-fs-local", features = ["testing"] }

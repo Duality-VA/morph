@@ -150,8 +150,17 @@ impl fmt::Debug for WatchHandle {
 /// The event stream behind an [`OperationHandle`].
 ///
 /// A provider's implementation reads cancellation from an atomic flag it
-/// shares with its operation thread, so `cancel` never blocks and the shell
-/// may call it from a button handler while another task awaits `next`.
+/// shares with its operation thread, so `cancel` never blocks and is safe to
+/// call while an event is pending.
+///
+/// The handle that wraps this is `Send` but **not** `Sync` (this trait is
+/// `Send` only), and `next` takes `&mut self`, so one task owns the handle and
+/// holds it for the whole operation. The usable pattern is
+/// `tokio::select!` between `handle.next()` and a cancellation signal: drop
+/// the `next` future, then call `handle.cancel()`. A second task cannot call
+/// `cancel` while the first awaits `next`, because the borrows cannot be
+/// split; a shell that wants a cancel button independent of the event loop
+/// needs its own signal that the event task selects on.
 #[async_trait]
 pub trait OperationStream: Send {
     /// The next event.

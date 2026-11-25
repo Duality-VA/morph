@@ -620,7 +620,11 @@ impl OperationHandle {
 }
 ```
 
-Dropping the handle cancels the operation. Each operation runs on its own
+Dropping the handle cancels the operation. The handle is `Send` but not
+`Sync`, and `next` needs `&mut self`, so one task owns it for the whole
+operation: the shell cancels with `tokio::select!` between `handle.next()`
+and a cancellation signal, dropping the `next` future before it calls
+`handle.cancel()`. Each operation runs on its own
 blocking thread, named `morph-op`, so minutes-long work stays off the async
 pool. The engine does not queue operations; running them one at a time is the
 shell's choice.
@@ -635,7 +639,11 @@ Walks re-check a directory's canonical path after reading it, so a directory
 swapped for a link between `lstat` and `open_dir` fails the item instead of
 steering the walk. A window remains between that check and each creation or
 removal, because the SPI has no handle-relative calls; another process with
-write access to the same directory is needed to hit it.
+write access to the same directory is needed to hit it. Each walk also
+buffers one whole directory listing in memory — the cursor pages 256 entries
+at a time, but the walk keeps them all until the directory is done — so
+deleting or copying a very large flat folder allocates its full child list at
+once; streaming it in batches is a known follow-up, not a correctness defect.
 
 **Step 1 — request validation** (returns `Err` from `start`, nothing touched):
 
@@ -680,7 +688,10 @@ write access to the same directory is needed to hit it.
    `Unsupported { operation: "copy.special_file" }`.
 6. **Deleting removes, it does not repair.** A permanent delete removes a
    read-only file on both platforms: `unlink` ignores the mode on Linux, and
-   Windows clears `FILE_ATTRIBUTE_READONLY` for the removal. Nothing else is
+   on Windows `DeleteFileW` refuses a read-only file with "access denied",
+   after which Rust's `remove_file` — which the engine's delete uses — reopens
+   the entry with delete access and a delete disposition that *ignores*
+   `FILE_ATTRIBUTE_READONLY`. The attribute is never cleared; nothing else is
    repaired or forced.
 7. **A special entry as the whole item fails the item.** A FIFO, socket, device
    node, junction, or a link the process may not create is `Skipped` inside a
@@ -888,12 +899,32 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   behaviour there is to delete permanently, which must never happen
   silently. The platform returns `Unsupported { operation: "trash" }` for
   entries on a `Removable` or `Network` root without calling the shell, and the
-  shell then asks for a permanent delete. **Observed in the VM** (Windows 11
-  Pro build 26300, standard user `dev`): with `NukeOnDelete = 1`, and separately
-  with `MaxCapacity = 1`, the entry stays and the Trash operation fails, so no
-  registry pre-check is needed. The round trip is observed too:
+  shell then asks for a permanent delete.
+- Two fixed-volume policies delete permanently as well, and the shell reports
+  both as success, so they cannot be detected after the call:
+  `NukeOnDelete` — the per-volume "don't move files to the Recycle Bin"
+  setting — and `MaxCapacity`, the volume's bin size in **megabytes**, which an
+  entry that does not fit is deleted instead of recycled. **Observed**
+  (Windows 11 Pro build 26300 in the VM, and build 26200 on a second
+  machine): `NukeOnDelete = 1` permanently deleted a 1 KiB file, and
+  `MaxCapacity = 1` (one megabyte) permanently deleted a 2 MiB file — both
+  with `failed = 0` and nothing in the bin — while a 64 KiB file under the
+  same capacity was recycled. The platform therefore reads both values for the
+  item's volume under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{GUID}`
+  (`GetVolumePathNameW`, `GetVolumeNameForVolumeMountPointW`, and
+  `RegGetValueW`, in `crates/engine-platform-windows/src/recycle_policy.rs`)
+  before calling the shell, and refuses with
+  `Unsupported { operation: "trash" }` when the bin would not keep the entry;
+  an unreadable or absent policy leaves the shell to decide, as before the
+  check existed. `MaxCapacity` is the *total* bin size, not a per-file limit: a
+  bin already full of other items can still silently delete a small file, and
+  a directory's tree size is not known at `trash` time, so the size check
+  covers files only. The round trip is observed too:
   `tests/recycle_bin.rs` trashed a uniquely named file and found it in the
-  Recycle Bin by name and original parent before purging exactly that item.
+  Recycle Bin by name and original parent before purging exactly that item;
+  the file is gated behind `MORPH_WINDOWS_TRASH_TESTS` (set by the VM harness)
+  because it rewrites the machine's Recycle Bin configuration.
 - Creating a symbolic link needs `SeCreateSymbolicLinkPrivilege` or Developer
   Mode. Without it, copying a link is `Skipped` with `PermissionDenied`.
   Junctions are `Skipped` with `Unsupported { operation: "copy.junction" }` in
@@ -982,8 +1013,10 @@ Cross-device verification: the Linux suite moved a file from `/dev/shm` into a
 `TempDir`, read the bytes back identical, and confirmed the source was gone
 (`tests/linux_ops.rs`), skipping with a printed reason when `/dev/shm` is on the
 same device. The Windows suite carries the same manual test,
-`cross_volume_move_manual`, which reads `MORPH_XVOL_DIR` and has **not been run**
-yet.
+`cross_volume_move_manual`, which reads `MORPH_XVOL_DIR` and has **not been
+run** yet: the Windows real-disk cross-volume fallback is **fake-only** until
+that test runs once with a second volume, and no gate on this branch claims
+otherwise.
 
 Property-based tests for v0.2:
 

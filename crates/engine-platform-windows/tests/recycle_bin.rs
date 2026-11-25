@@ -1,29 +1,40 @@
-//! Requirements 18.8 and 25.3: what the Recycle Bin really does with what the
-//! engine hands it.
+//! Requirements 18.8, 18.10 and 25.3: what the Recycle Bin really does with
+//! what the engine hands it.
 //!
-//! Two things are only observable on a real Windows machine, so this file runs
-//! in the VM harness (`./tests/vm/windows/vm.sh test`) and nowhere else:
+//! Four things are only observable on a real Windows machine, so this file is
+//! gated behind `MORPH_WINDOWS_TRASH_TESTS` — the VM harness
+//! (`./tests/vm/windows/vm.sh test`) sets it, and on any other Windows machine
+//! each test skips with a printed reason rather than rewriting the registry:
 //!
 //! - the **round trip**: an entry trashed through `LocalFs` appears in the
 //!   Recycle Bin under its own name and original parent, and can be purged from
 //!   there by exactly that item;
-//! - the two **pinning tests** of design §8.3: a Recycle Bin that is disabled
-//!   for the volume, and one whose capacity is smaller than the entry, must
-//!   leave the entry in place and report the failure instead of deleting it
-//!   permanently. Task 11.5 — a registry pre-check in `ffi_ops.rs` — exists only
-//!   if these tests observe a silent permanent delete instead; the outcome is
-//!   printed either way so the VM log records it for `engine.md` §7.2.
+//! - the **pinning tests** of design §8.3: a Recycle Bin that is disabled for
+//!   the volume, and one whose capacity is smaller than the entry, make the
+//!   platform refuse with `Unsupported { operation: "trash" }` before the shell
+//!   is called, so the entry stays. The pre-check exists because the shell
+//!   deletes both permanently and reports success — the observation that task
+//!   11.5 exists for, recorded in `docs/specs/engine.md` §7.2;
+//! - the **unit of `MaxCapacity`**, pinned from both sides: a 2 MiB entry
+//!   against one megabyte of capacity is refused, and a 64 KiB entry under the
+//!   same capacity is recycled. The value is in megabytes; an earlier version
+//!   read it as bytes, so the small fixture was recycled and the test failed
+//!   while hiding the permanent delete the too-large policy performs;
+//! - **a link and a junction are trashed as themselves**, their targets left in
+//!   place (Requirement 18.10).
 //!
-//! The pinning tests rewrite the per-user `NukeOnDelete` and `MaxCapacity`
-//! values of every per-volume Recycle Bin key with `reg.exe` and restore what
-//! they found in a drop guard, so a failed assertion cannot leave the machine's
-//! Recycle Bin reconfigured.
+//! The registry-rewriting tests set the per-user `NukeOnDelete` and
+//! `MaxCapacity` values of every per-volume Recycle Bin key with `reg.exe` and
+//! restore what they found in a drop guard, and every scenario purges whatever
+//! it recycled before it returns, so a failed assertion cannot leave items in
+//! the machine's bin either.
 
 #![cfg(windows)]
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::os::windows::fs::symlink_file;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -41,9 +52,26 @@ type Provider = LocalFs<WindowsPlatform>;
 const VOLUME_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume";
 
-/// The assertion message of both pinning tests: it names what the design
-/// expects and the task that follows if the VM disagrees.
-const PINNED: &str = "design §8.3 expects the shell to skip an entry the Recycle Bin will not keep, so `trash` returns an error and the entry stays. `Recycled` or `Deleted` is the observation task 11.5 exists for: read `NukeOnDelete` and `MaxCapacity` for the item's volume through `windows-sys` and return `Unsupported { operation: \"trash\" }`, then record it in `docs/specs/engine.md` §7.2";
+/// The gate: these tests rewrite the user's Recycle Bin configuration and
+/// recycle real items, so they run only when asked for — the VM harness sets
+/// this variable — and `cargo test` on any other Windows machine skips them
+/// with a printed reason instead.
+const GATE: &str = "MORPH_WINDOWS_TRASH_TESTS";
+
+/// Whether the gate is open; the reason is printed when it is not, so a log
+/// says "skipping" rather than showing a silent pass.
+fn gated() -> bool {
+    if std::env::var(GATE).is_ok() {
+        true
+    } else {
+        eprintln!("skipping: set {GATE}=1 to let this file rewrite the Recycle Bin configuration");
+        false
+    }
+}
+
+/// The assertion message of the pinning tests: it names the contract the
+/// pre-check promises, and what a disagreement would mean.
+const PINNED: &str = "design §8.3: the platform reads `NukeOnDelete` and `MaxCapacity` for the item's volume before calling the shell and refuses with `Unsupported { operation: \"trash\" }`, because the shell deletes an entry the bin will not keep and reports success. `Recycled` or `Deleted` here means the pre-check did not see the policy this test just configured; `engine.md` §7.2 records the observation that made the pre-check necessary";
 
 /// What became of the entry, the answer the pinning tests record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,10 +186,19 @@ fn outcome(name: &str, dir: &Path, path: &Path) -> Outcome {
     }
 }
 
+/// One recorded scenario: what became of the entry, and what the operation
+/// reported for it.
+struct Recorded {
+    outcome: Outcome,
+    /// `failed = n`, or the error `start` refused with.
+    returned: String,
+}
+
 /// Runs a Trash request for a uniquely named file of `bytes` bytes in a
-/// temporary folder, prints what the operation returned and what became of the
-/// file, and answers the outcome.
-fn recorded_outcome(tag: &str, bytes: usize) -> Outcome {
+/// temporary folder, prints what the operation returned and what became of
+/// the file, purges anything of this test's that landed in the Recycle Bin,
+/// and answers both.
+fn recorded_outcome(tag: &str, bytes: usize) -> Recorded {
     let (fs, runtime) = provider();
     let dir = TempDir::new().expect("a temporary folder on a local volume");
     let name = unique_name(tag);
@@ -183,7 +220,14 @@ fn recorded_outcome(tag: &str, bytes: usize) -> Outcome {
         "{tag}: {outcome:?}; the Trash operation returned {returned} for {}",
         path.display()
     );
-    outcome
+
+    // Whatever happened, nothing of this test's may stay in the machine's
+    // Recycle Bin — not even when a caller's assertion fails afterwards.
+    let recycled = trashed_items(&name, dir.path());
+    if !recycled.is_empty() {
+        trash::os_limited::purge_all(&recycled).expect("purge the items this test recycled");
+    }
+    Recorded { outcome, returned }
 }
 
 // ---------------------------------------------------------------------------
@@ -193,6 +237,9 @@ fn recorded_outcome(tag: &str, bytes: usize) -> Outcome {
 #[test]
 fn trashed_entry_is_found_in_the_recycle_bin_by_name_and_parent() {
     let _serial = serial();
+    if !gated() {
+        return;
+    }
     let (fs, runtime) = provider();
     let dir = TempDir::new().expect("a temporary folder on a local volume");
     let name = unique_name("round-trip");
@@ -244,47 +291,185 @@ fn trashed_entry_is_found_in_the_recycle_bin_by_name_and_parent() {
 }
 
 // ---------------------------------------------------------------------------
-// Task 11.4: pinning a disabled or undersized Recycle Bin
+// Task 11.4: pinning a disabled or undersized Recycle Bin, and the
+// pre-check (task 11.5) that answers both
 // ---------------------------------------------------------------------------
 
 #[test]
 fn trash_with_recycle_bin_disabled_keeps_the_file() {
     let _serial = serial();
+    if !gated() {
+        return;
+    }
     // `NukeOnDelete = 1` is Explorer's "do not move files to the Recycle Bin".
     let Some(_settings) = RecycleBinSettings::configure("NukeOnDelete", "1") else {
         return;
     };
-    let outcome = recorded_outcome("disabled", 1024);
+    let recorded = recorded_outcome("disabled", 1024);
     assert_ne!(
-        outcome,
+        recorded.outcome,
         Outcome::Refused,
-        "the platform never reached the shell, so NukeOnDelete was not exercised"
+        "the platform refused before the policy was read, so NukeOnDelete was not exercised"
     );
     assert_eq!(
-        outcome,
+        recorded.outcome,
         Outcome::Kept,
-        "NukeOnDelete = 1: the file must stay and the Trash operation must fail. {PINNED}"
+        "NukeOnDelete = 1: the pre-check must refuse and the file must stay. {PINNED}"
+    );
+    assert!(
+        recorded.returned.contains("failed = 1"),
+        "the refused item must be the operation's one failure, not {}",
+        recorded.returned
     );
 }
 
 #[test]
 fn trash_too_large_for_recycle_bin_keeps_the_file() {
     let _serial = serial();
-    // One byte of capacity: the 64 KiB entry below cannot fit.
+    if !gated() {
+        return;
+    }
+    // `MaxCapacity` is in megabytes: one megabyte of capacity, and a 2 MiB
+    // entry that cannot fit it. An earlier version read the value as bytes,
+    // so its 64 KiB fixture was recycled and the test failed while hiding
+    // the permanent delete the too-large policy performs.
     let Some(_settings) = RecycleBinSettings::configure("MaxCapacity", "1") else {
         return;
     };
-    let outcome = recorded_outcome("too-large", 64 * 1024);
+    let recorded = recorded_outcome("too-large", 2 * 1024 * 1024);
     assert_ne!(
-        outcome,
+        recorded.outcome,
         Outcome::Refused,
-        "the platform never reached the shell, so MaxCapacity was not exercised"
+        "the platform refused before the policy was read, so MaxCapacity was not exercised"
     );
     assert_eq!(
-        outcome,
+        recorded.outcome,
         Outcome::Kept,
-        "MaxCapacity = 1: the file must stay and the Trash operation must fail. {PINNED}"
+        "MaxCapacity = 1 MB: the pre-check must refuse and the file must stay. {PINNED}"
     );
+    assert!(
+        recorded.returned.contains("failed = 1"),
+        "the refused item must be the operation's one failure, not {}",
+        recorded.returned
+    );
+}
+
+#[test]
+fn a_file_that_fits_the_capacity_is_recycled() {
+    let _serial = serial();
+    if !gated() {
+        return;
+    }
+    // The unit of `MaxCapacity` pinned from the other side: one megabyte of
+    // capacity keeps a 64 KiB entry, and the shell recycles it. Without this
+    // control a wrong unit reading cannot be told from a pre-check that
+    // refuses everything.
+    let Some(_settings) = RecycleBinSettings::configure("MaxCapacity", "1") else {
+        return;
+    };
+    let recorded = recorded_outcome("fits", 64 * 1024);
+    assert_ne!(
+        recorded.outcome,
+        Outcome::Refused,
+        "the platform refused before the policy was read, so MaxCapacity was not exercised"
+    );
+    assert_eq!(
+        recorded.outcome,
+        Outcome::Recycled,
+        "MaxCapacity = 1 MB and a 64 KiB entry: the shell must recycle it. {PINNED}"
+    );
+    assert!(
+        recorded.returned.contains("failed = 0"),
+        "a recycled entry is the operation's success, not {}",
+        recorded.returned
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Requirement 18.10: a link or a junction is trashed as itself
+// ---------------------------------------------------------------------------
+
+#[test]
+fn trashing_a_link_or_junction_leaves_the_target_in_place() {
+    let _serial = serial();
+    if !gated() {
+        return;
+    }
+    let (fs, runtime) = provider();
+    let dir = TempDir::new().expect("a temporary folder on a local volume");
+
+    // The targets: a file, and a directory with a file inside.
+    let file = dir.path().join("link-target.txt");
+    fs::write(&file, b"target").expect("write the target file");
+    let target_dir = dir.path().join("junction-target");
+    fs::create_dir(&target_dir).expect("create the target directory");
+    fs::write(target_dir.join("inner.txt"), b"inner").expect("write the inner file");
+
+    // A file symlink needs Developer Mode or `SeCreateSymbolicLinkPrivilege`;
+    // the junction below needs neither, so the test runs what the account can
+    // make and says so otherwise.
+    let link = dir.path().join(unique_name("link"));
+    let mut links: Vec<PathBuf> = Vec::new();
+    match symlink_file(&file, &link) {
+        Ok(()) => links.push(link),
+        Err(err) if err.raw_os_error() == Some(1314) => {
+            // 1314 is `ERROR_PRIVILEGE_NOT_HELD`: no Developer Mode, no
+            // `SeCreateSymbolicLinkPrivilege`.
+            eprintln!("skipping the symlink half: this account cannot create one: {err}");
+        }
+        Err(err) => panic!("creating a file symlink failed: {err}"),
+    }
+
+    let junction = dir.path().join(unique_name("junction"));
+    make_junction(&junction, &target_dir);
+    links.push(junction);
+
+    for link in &links {
+        let summary = run_trash(&runtime, &fs, link).expect("trashing the link succeeds");
+        assert_eq!(
+            summary.failed,
+            0,
+            "the Trash operation failed for {}: {summary:?}",
+            link.display()
+        );
+        assert!(
+            fs::symlink_metadata(link).is_err(),
+            "the link itself must go: {}",
+            link.display()
+        );
+    }
+
+    assert!(
+        fs::symlink_metadata(&file).is_ok(),
+        "trashing the link must leave its target file in place"
+    );
+    assert!(
+        fs::symlink_metadata(&target_dir).is_ok()
+            && fs::read(target_dir.join("inner.txt")).is_ok_and(|inner| inner == b"inner"),
+        "trashing the junction must leave its target directory and its contents in place"
+    );
+
+    // The shell recycles the reparse points themselves; purge them so nothing
+    // of this test's stays in the machine's bin.
+    for link in &links {
+        let name = link.file_name().expect("a link has a name");
+        let recycled = trashed_items(&name.to_string_lossy(), dir.path());
+        if !recycled.is_empty() {
+            trash::os_limited::purge_all(&recycled).expect("purge the recycled link");
+        }
+    }
+}
+
+/// Creates a junction at `link` pointing at `target`, which needs no
+/// privilege.
+fn make_junction(link: &Path, target: &Path) {
+    let status = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .expect("run cmd /C mklink /J");
+    assert!(status.success(), "cannot create the junction");
 }
 
 // ---------------------------------------------------------------------------

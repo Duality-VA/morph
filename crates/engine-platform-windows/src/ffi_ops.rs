@@ -5,9 +5,9 @@
 //! - `SetFileAttributesW` — `std` can set a file's read-only bit but not its
 //!   hidden bit, and a copy keeps both.
 //!
-//! This file and [`crate::volumes`] are the only ones allowed to relax the
-//! crate's `deny(unsafe_code)`, and `crates/engine-core/tests/unsafe_policy.rs`
-//! lists exactly those two.
+//! This file, [`crate::volumes`], and [`crate::recycle_policy`] are the only
+//! ones allowed to relax the crate's `deny(unsafe_code)`, and
+//! `crates/engine-core/tests/unsafe_policy.rs` lists exactly those three.
 //!
 //! # Why this is sound
 //!

@@ -263,10 +263,11 @@ keeps its current lint level.
     - _Requirements: 18.8_
   - [x] 11.4 Write the pinning tests for a disabled or full Recycle Bin (`crates/engine-platform-windows/tests/recycle_bin.rs`)
     - `trash_with_recycle_bin_disabled_keeps_the_file` and `trash_too_large_for_recycle_bin_keeps_the_file`: set `NukeOnDelete` or `MaxCapacity` for every per-volume key under `HKCU\...\BitBucket\Volume` with `reg.exe`, restore the old values in a drop guard, trash a file, and record whether it was kept, recycled, or deleted; skip with a printed reason when no key exists
-    - Run in the VM and write the observed outcome into `engine.md` §7.2
+    - **Observed** (VM, Windows 11 Pro build 26300; confirmed on a second machine, build 26200): `NukeOnDelete = 1` **deleted** the entry and `MaxCapacity = 1` **recycled** the 64 KiB fixture — both with `failed = 0`, because `MaxCapacity` is in megabytes, not bytes. The disabled case is a silent permanent delete; the capacity case hid the second one until the unit was fixed (the 2 MiB fixture is deleted, not kept). The observation is recorded in `engine.md` §7.2
+    - The file is gated behind `MORPH_WINDOWS_TRASH_TESTS` (the VM harness sets it) because it rewrites the machine's Recycle Bin configuration; every scenario purges what it recycles before returning
     - _Requirements: 25.3_
   - [x] 11.5 Add a registry pre-check only if task 11.4 observed a silent permanent delete
-    - Read `NukeOnDelete` and `MaxCapacity` for the item's volume in `ffi_ops.rs`; return `Unsupported { operation: "trash" }` when the Recycle Bin would not keep the entry; rerun task 11.4's tests and expect `Unsupported`
+    - Task 11.4 **did** observe one, on both machines, so the pre-check exists: `crates/engine-platform-windows/src/recycle_policy.rs` reads `NukeOnDelete` and `MaxCapacity` for the item's volume (`GetVolumePathNameW` + `GetVolumeNameForVolumeMountPointW` + `RegGetValueW`) and the platform returns `Unsupported { operation: "trash" }` when the Recycle Bin would not keep the entry; task 11.4's tests expect `Kept` with `failed = 1`, a 64 KiB positive control pins the megabyte unit, and `engine.md` §7.2 records the behaviour. The file joins `ffi_ops.rs` and `volumes.rs` on the approved-`unsafe` list
     - _Requirements: 18.3, 25.3_
 
 - [x] 12. Real-disk operation tests
