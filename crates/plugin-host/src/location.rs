@@ -21,12 +21,13 @@ use engine_core::{ChangeEvent, DirectoryPage, Entry, VfsPath};
 
 use crate::bridge::{DataSnapshot, DataUpdate, LocationSnapshot};
 use crate::choice::{ScoreBoard, choose};
+use crate::diagnostics::Severity;
 use crate::error::RuntimeError;
 use crate::manifest::PluginId;
 use crate::model::{EntryModel, Filters};
 use crate::projection::{EntryRecord, project};
 use crate::protocol::{MatchesRequest, Message, Reply, Request, Response, Seq};
-use crate::runtime::{LoadStatus, Runtime};
+use crate::runtime::{LoadStatus, Runtime, record};
 use crate::session::{LocationSessionId, SessionId};
 use crate::view::{OfferedView, ViewAddress};
 
@@ -63,6 +64,8 @@ struct Session {
     displayed_children: BTreeMap<SessionId, Vec<EntryRecord>>,
     loading: bool,
     sample: Vec<EntryRecord>,
+    /// Whether the visible entries exceed the Data cap, so Data is withheld.
+    data_capped: bool,
 }
 
 impl Session {
@@ -77,6 +80,7 @@ impl Session {
             displayed_children: BTreeMap::new(),
             loading: true,
             sample: Vec::new(),
+            data_capped: false,
         }
     }
 
@@ -87,8 +91,9 @@ impl Session {
     }
 
     fn visible_records(&self, filters: &Filters) -> Vec<(SessionId, EntryRecord)> {
+        let matcher = filters.matcher();
         self.model
-            .visible(filters)
+            .visible(&matcher)
             .into_iter()
             .filter_map(|id| {
                 self.model
@@ -99,8 +104,9 @@ impl Session {
     }
 
     fn child_records(&self, dir: &SessionId, filters: &Filters) -> Vec<(SessionId, EntryRecord)> {
+        let matcher = filters.matcher();
         self.model
-            .visible_children(dir, filters)
+            .visible_children(dir, &matcher)
             .into_iter()
             .filter_map(|id| {
                 self.model
@@ -126,9 +132,10 @@ impl Session {
     }
 
     fn referenced_ids(&self, filters: &Filters) -> HashSet<SessionId> {
-        let mut ids: HashSet<SessionId> = self.model.visible(filters).into_iter().collect();
+        let matcher = filters.matcher();
+        let mut ids: HashSet<SessionId> = self.model.visible(&matcher).into_iter().collect();
         for dir in self.model.expanded() {
-            ids.extend(self.model.visible_children(dir, filters));
+            ids.extend(self.model.visible_children(dir, &matcher));
         }
         ids
     }
@@ -160,6 +167,54 @@ impl Session {
             loading: self.loading,
             now: now_ms(),
         }
+    }
+}
+
+/// Appends the incremental Data updates for one uncapped refresh to `updates`.
+fn visible_delta(
+    session: &mut Session,
+    filters: &Filters,
+    new_records: &[(SessionId, EntryRecord)],
+    new_ids: Vec<SessionId>,
+    updates: &mut Vec<DataUpdate>,
+) {
+    let appended = new_ids.starts_with(&session.displayed);
+    let old_ids: HashSet<SessionId> = session.displayed.iter().cloned().collect();
+    let new_set: HashSet<SessionId> = new_ids.iter().cloned().collect();
+
+    let upserts: Vec<EntryRecord> = new_records
+        .iter()
+        .filter(|(id, record)| session.displayed_records.get(id) != Some(record))
+        .map(|(_, record)| record.clone())
+        .collect();
+
+    if appended {
+        if !upserts.is_empty() {
+            updates.push(DataUpdate::Upsert(upserts));
+        }
+        let added: Vec<SessionId> = new_ids
+            .iter()
+            .filter(|id| !old_ids.contains(*id))
+            .cloned()
+            .collect();
+        if !added.is_empty() {
+            updates.push(DataUpdate::AppendVisible(added));
+        }
+    } else {
+        if !upserts.is_empty() {
+            updates.push(DataUpdate::Upsert(upserts));
+        }
+        let referenced = session.referenced_ids(filters);
+        let drops: Vec<SessionId> = session
+            .displayed
+            .iter()
+            .filter(|id| !new_set.contains(*id) && !referenced.contains(*id))
+            .cloned()
+            .collect();
+        if !drops.is_empty() {
+            updates.push(DataUpdate::Drop(drops));
+        }
+        updates.push(DataUpdate::ResetVisible(new_ids));
     }
 }
 
@@ -693,6 +748,11 @@ impl Runtime {
         let Some(session) = self.location.session.as_ref() else {
             return;
         };
+        if session.data_capped {
+            // Data is withheld while the session is over the cap.
+            let _ = self.send_message(plugin, Message::Data(DataUpdate::Release));
+            return;
+        }
         let snapshot = session.snapshot(&self.location.filters, &self.location.selection);
         let _ = self.send_message(
             plugin,
@@ -705,6 +765,8 @@ impl Runtime {
         let filters = self.location.filters.clone();
         let mut updates = Vec::new();
         let mut sample = None;
+        let mut capped_now = false;
+        let mut uncapped_now = false;
         let already_ready = self.location.sample_ready;
         {
             let Some(session) = self.location.session.as_mut() else {
@@ -714,43 +776,25 @@ impl Runtime {
             let new_ids: Vec<SessionId> = new_records.iter().map(|(id, _)| id.clone()).collect();
             let new_map: HashMap<SessionId, EntryRecord> = new_records.iter().cloned().collect();
 
-            let appended = new_ids.starts_with(&session.displayed);
-            let old_ids: HashSet<SessionId> = session.displayed.iter().cloned().collect();
-            let new_set: HashSet<SessionId> = new_ids.iter().cloned().collect();
-
-            let upserts: Vec<EntryRecord> = new_records
-                .iter()
-                .filter(|(id, record)| session.displayed_records.get(id) != Some(record))
-                .map(|(_, record)| record.clone())
-                .collect();
-
-            if appended {
-                if !upserts.is_empty() {
-                    updates.push(DataUpdate::Upsert(upserts));
+            let over_cap = new_ids.len() > self.shared.data_entry_cap;
+            if over_cap {
+                if !session.data_capped {
+                    session.data_capped = true;
+                    capped_now = true;
                 }
-                let added: Vec<SessionId> = new_ids
-                    .iter()
-                    .filter(|id| !old_ids.contains(*id))
-                    .cloned()
-                    .collect();
-                if !added.is_empty() {
-                    updates.push(DataUpdate::AppendVisible(added));
-                }
+            } else if session.data_capped {
+                // Back under the cap: a full snapshot rebuilds Data after the
+                // borrow, instead of a delta built from withheld entries.
+                session.data_capped = false;
+                uncapped_now = true;
             } else {
-                if !upserts.is_empty() {
-                    updates.push(DataUpdate::Upsert(upserts));
-                }
-                let referenced = session.referenced_ids(&filters);
-                let drops: Vec<SessionId> = session
-                    .displayed
-                    .iter()
-                    .filter(|id| !new_set.contains(*id) && !referenced.contains(*id))
-                    .cloned()
-                    .collect();
-                if !drops.is_empty() {
-                    updates.push(DataUpdate::Drop(drops));
-                }
-                updates.push(DataUpdate::ResetVisible(new_ids.clone()));
+                visible_delta(
+                    session,
+                    &filters,
+                    &new_records,
+                    new_ids.clone(),
+                    &mut updates,
+                );
             }
 
             session.displayed = new_ids;
@@ -761,9 +805,28 @@ impl Runtime {
                     Some(session.records(&session.displayed[..session.displayed.len().min(200)]));
             }
         }
+        if capped_now {
+            // Data is withheld past the cap; a diagnostic reports it, and the
+            // visible notice is MOR-21's.
+            if let Some(plugin) = self.location.active_plugin.clone() {
+                record(
+                    &self.shared,
+                    &plugin,
+                    Severity::Warning,
+                    format!(
+                        "the location has more than {} visible entries; data is withheld until it shrinks",
+                        self.shared.data_entry_cap
+                    ),
+                );
+            }
+            updates.push(DataUpdate::Release);
+        }
         updates.push(DataUpdate::Now(now_ms()));
         for update in updates {
             self.send_data(update);
+        }
+        if uncapped_now {
+            self.send_snapshot();
         }
         if let Some(sample) = sample {
             self.location.sample_ready = true;

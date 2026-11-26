@@ -68,6 +68,9 @@ pub struct RuntimeConfig {
     /// Faults injected for tests, keyed by plugin id. Only with `test-hooks`.
     #[cfg(feature = "test-hooks")]
     pub test_faults: BTreeMap<String, TestFault>,
+    /// Overrides the Data entry cap for tests. Only with `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub test_data_entry_cap: Option<usize>,
 }
 
 /// A fault injected into a worker for tests. Only with `test-hooks`.
@@ -131,6 +134,22 @@ pub(crate) struct Shared {
     pub(crate) views: Mutex<BTreeMap<PluginId, Vec<crate::view::ViewInfo>>>,
     pub(crate) fs: Option<FsAccess>,
     pub(crate) shutting_down: AtomicBool,
+    /// The Data entry cap: past this many visible entries, Data is withheld.
+    pub(crate) data_entry_cap: usize,
+}
+
+/// The default Data cap: 100,000 entries, about 42 MiB of Lua state at the
+/// measured 442–460 bytes per entry, leaving room for plugin state.
+pub(crate) const DATA_ENTRY_CAP: usize = 100_000;
+
+/// The configured Data entry cap, test-overridable with `test-hooks`.
+fn data_entry_cap(config: &RuntimeConfig) -> usize {
+    #[cfg(feature = "test-hooks")]
+    if let Some(cap) = config.test_data_entry_cap {
+        return cap;
+    }
+    let _ = config;
+    DATA_ENTRY_CAP
 }
 
 #[derive(Clone, Copy, Default)]
@@ -206,6 +225,7 @@ impl Runtime {
             views: Mutex::new(BTreeMap::new()),
             fs: config.fs.clone(),
             shutting_down: AtomicBool::new(false),
+            data_entry_cap: data_entry_cap(&config),
         });
         let (responses, receiver) = unbounded_channel();
         let mut workers = BTreeMap::new();

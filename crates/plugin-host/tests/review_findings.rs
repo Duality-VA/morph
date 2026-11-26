@@ -219,6 +219,142 @@ fn filters_refresh_expanded_children() {
     );
 }
 
+/// A re-sent child page upserts its entries instead of duplicating them
+/// (the location-page upsert rule, R6.2, applied to children).
+#[test]
+fn a_readded_child_page_does_not_duplicate_children() {
+    let tag = "dedup";
+    let (mut runtime, mut responses) = start();
+    runtime.open_location(location(tag));
+    runtime
+        .add_page(page(
+            tag,
+            vec![entry(tag, "folder", EntryKind::Directory, false)],
+            false,
+        ))
+        .expect("page");
+    let plugin = choose_notes(&mut runtime, &mut responses);
+    let folder = first_id(entries_of(&snapshot_of(&runtime, &plugin)));
+
+    runtime
+        .add_child_page(
+            &folder,
+            DirectoryPage {
+                path: path(tag, "folder"),
+                entries: vec![child_entry(tag, "a.txt", false)],
+                next_cursor: None,
+            },
+        )
+        .expect("first child page");
+    runtime
+        .add_child_page(
+            &folder,
+            DirectoryPage {
+                path: path(tag, "folder"),
+                entries: vec![
+                    child_entry(tag, "a.txt", false),
+                    child_entry(tag, "b.txt", false),
+                ],
+                next_cursor: None,
+            },
+        )
+        .expect("re-added child page");
+
+    let data = snapshot_of(&runtime, &plugin);
+    assert_eq!(
+        child_names(&data, &folder),
+        ["a.txt", "b.txt"],
+        "a re-added page must not duplicate a child"
+    );
+}
+
+/// The Data cap: past the cap the Runtime withholds Data and reports it; a
+/// session that shrinks below the cap gets its Data back.
+#[test]
+fn the_data_cap_withholds_data_and_restores_it() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    copy_plugin(
+        &data_fixtures().join("notes-data"),
+        &temp.path().join("notes-data"),
+    );
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![temp.path().to_path_buf()],
+        test_data_entry_cap: Some(3),
+        ..RuntimeConfig::default()
+    });
+    let tag = "cap";
+    runtime.open_location(location(tag));
+    runtime
+        .add_page(page(
+            tag,
+            vec![
+                entry(tag, "a.txt", EntryKind::File, false),
+                entry(tag, "b.txt", EntryKind::File, false),
+                entry(tag, "c.txt", EntryKind::File, false),
+            ],
+            false,
+        ))
+        .expect("page");
+    let plugin = choose_notes(&mut runtime, &mut responses);
+    assert_eq!(
+        names(entries_of(&snapshot_of(&runtime, &plugin))),
+        ["a.txt", "b.txt", "c.txt"]
+    );
+
+    // A fourth visible entry crosses the cap: Data is released and reported.
+    runtime
+        .add_page(page(
+            tag,
+            vec![entry(tag, "d.txt", EntryKind::File, false)],
+            true,
+        ))
+        .expect("over-cap page");
+    assert!(
+        matches!(snapshot_of(&runtime, &plugin), TestValue::Nil),
+        "data must be withheld past the cap"
+    );
+    let capped: Vec<String> = runtime
+        .diagnostics(&plugin)
+        .expect("diagnostics")
+        .into_iter()
+        .filter(|diagnostic| diagnostic.message.contains("data is withheld"))
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    assert_eq!(capped.len(), 1, "one cap diagnostic: {capped:?}");
+
+    // A filter that keeps everything visible stays over the cap.
+    runtime
+        .set_filters(Filters {
+            show_hidden: false,
+            name: "txt".to_owned(),
+        })
+        .expect("filter that keeps everything");
+    assert!(
+        matches!(snapshot_of(&runtime, &plugin), TestValue::Nil),
+        "still over the cap"
+    );
+    // A filter that shrinks the view below the cap restores Data.
+    runtime
+        .set_filters(Filters {
+            show_hidden: false,
+            name: "a".to_owned(),
+        })
+        .expect("filter that shrinks the view");
+    let data = snapshot_of(&runtime, &plugin);
+    assert_eq!(
+        names(entries_of(&data)),
+        ["a.txt"],
+        "data returns once the session is under the cap"
+    );
+}
+
+fn copy_plugin(source: &Path, target: &Path) {
+    std::fs::create_dir_all(target).expect("create plugin directory");
+    for file in ["plugin.toml", "init.lua"] {
+        std::fs::copy(source.join(file), target.join(file)).expect("copy fixture file");
+    }
+}
+
 fn write_plugin(root: &Path, plugin_id: &str, score: i64) {
     let dir = root.join(plugin_id);
     std::fs::create_dir_all(&dir).expect("plugin directory");

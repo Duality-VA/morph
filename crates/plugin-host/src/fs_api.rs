@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use engine_core::{EngineError, ListOptions, ReadOptions, VfsPath};
+use engine_core::{EngineError, ListOptions, ReadOptions};
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
 use crate::bridge::entry_table;
@@ -234,7 +234,7 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         return error_result(lua, "TooLarge", format!("fs.read({id}): TooLarge"));
     }
 
-    let path: VfsPath = {
+    let (path, session) = {
         let ids = ids(context);
         let Some(record) = ids.lookup(&SessionId::new(id.clone())).cloned() else {
             return error_result(lua, "OutOfScope", format!("fs.read({id}): OutOfScope"));
@@ -242,7 +242,7 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         if record.is_symlink() {
             return error_result(lua, "OutOfScope", format!("fs.read({id}): OutOfScope"));
         }
-        record.path.clone()
+        (record.path.clone(), ids.session())
     };
 
     let options = ReadOptions {
@@ -264,6 +264,11 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     };
 
     let mut values = MultiValue::new();
+    // A read started before the Location_Session ended must not return bytes
+    // after it, matching `fs.list` and `fs.stat`.
+    if ids(context).session() != session {
+        return error_result(lua, "OutOfScope", format!("fs.read({id}): OutOfScope"));
+    }
     values.push_back(Value::String(lua.create_string(&result.bytes)?));
     values.push_back(Value::Boolean(result.eof));
     Ok(values)

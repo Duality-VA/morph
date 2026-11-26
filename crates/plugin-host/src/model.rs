@@ -2,7 +2,7 @@
 //!
 //! Why this file exists: every view must see the same order and the same filters, and requirement 9 needs the apply rule in one testable place.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use engine_core::{ChangeEvent, Entry, EntryId, EntryKind};
 
@@ -18,18 +18,32 @@ pub struct Filters {
 }
 
 impl Filters {
+    /// A [`FilterMatcher`] that lowercases the filter once, for bulk use.
+    pub(crate) fn matcher(&self) -> FilterMatcher {
+        FilterMatcher {
+            show_hidden: self.show_hidden,
+            needle: (!self.name.is_empty()).then(|| self.name.to_lowercase()),
+        }
+    }
+}
+
+/// [`Filters`] with the name filter lowercased once, for iterating many entries.
+#[derive(Clone, Debug)]
+pub(crate) struct FilterMatcher {
+    show_hidden: bool,
+    needle: Option<String>,
+}
+
+impl FilterMatcher {
     /// Whether `entry` passes both rules.
     pub(crate) fn matches(&self, entry: &Entry) -> bool {
         if entry.hidden && !self.show_hidden {
             return false;
         }
-        if self.name.is_empty() {
-            return true;
+        match self.needle.as_deref() {
+            None => true,
+            Some(needle) => entry.display_name.to_lowercase().contains(needle),
         }
-        entry
-            .display_name
-            .to_lowercase()
-            .contains(&self.name.to_lowercase())
     }
 }
 
@@ -41,7 +55,9 @@ pub(crate) struct EntryModel {
     by_session: HashMap<SessionId, EntryId>,
     live: usize,
     children: BTreeMap<SessionId, Vec<(SessionId, Entry)>>,
-    child_sessions: HashSet<SessionId>,
+    /// Child Session_Id to its `(dir, position)` in `children`, so lookups do
+    /// not scan every expanded folder.
+    child_index: HashMap<SessionId, (SessionId, usize)>,
 }
 
 impl EntryModel {
@@ -129,25 +145,24 @@ impl EntryModel {
     /// The entry behind a Session_Id, from the location or an expanded child.
     pub(crate) fn entry_by_session(&self, id: &SessionId) -> Option<&Entry> {
         self.entry(id).or_else(|| {
-            self.children
-                .values()
-                .flatten()
-                .find(|(child, _)| child == id)
+            self.child_index
+                .get(id)
+                .and_then(|(dir, position)| self.children.get(dir)?.get(*position))
                 .map(|(_, entry)| entry)
         })
     }
 
     /// Whether `id` names a location entry or an expanded child.
     pub(crate) fn contains_session(&self, id: &SessionId) -> bool {
-        self.by_session.contains_key(id) || self.child_sessions.contains(id)
+        self.by_session.contains_key(id) || self.child_index.contains_key(id)
     }
 
     /// Visible location entries in model order.
-    pub(crate) fn visible(&self, filters: &Filters) -> Vec<SessionId> {
+    pub(crate) fn visible(&self, matcher: &FilterMatcher) -> Vec<SessionId> {
         self.slots
             .iter()
             .flatten()
-            .filter(|(_, entry)| filters.matches(entry))
+            .filter(|(_, entry)| matcher.matches(entry))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -164,14 +179,31 @@ impl EntryModel {
         self.live
     }
 
-    /// Adds one child page in page order.
+    /// Adds one child page in page order, replacing a re-added entry in place
+    /// (the same upsert rule as `upsert`), so a page sent twice never lists a
+    /// child twice.
+    ///
+    /// A removed or renamed expanded folder keeps its children until it is
+    /// collapsed; watch events do not prune expanded folders (R9.9, R9.11).
     pub(crate) fn add_children(&mut self, dir: &SessionId, entries: Vec<(SessionId, Entry)>) {
-        self.child_sessions
-            .extend(entries.iter().map(|(id, _)| id.clone()));
-        self.children
-            .entry(dir.clone())
-            .or_default()
-            .extend(entries);
+        for (id, entry) in entries {
+            if let Some((owner, position)) = self.child_index.get(&id) {
+                if let Some(slot) = self
+                    .children
+                    .get_mut(owner)
+                    .and_then(|page| page.get_mut(*position))
+                {
+                    slot.1 = entry;
+                }
+                continue;
+            }
+            let position = self.children.get(dir).map_or(0, Vec::len);
+            self.children
+                .entry(dir.clone())
+                .or_default()
+                .push((id.clone(), entry));
+            self.child_index.insert(id, (dir.clone(), position));
+        }
     }
 
     /// The expanded children of `dir`, in page order.
@@ -185,12 +217,16 @@ impl EntryModel {
     }
 
     /// Visible children of `dir` in page order.
-    pub(crate) fn visible_children(&self, dir: &SessionId, filters: &Filters) -> Vec<SessionId> {
+    pub(crate) fn visible_children(
+        &self,
+        dir: &SessionId,
+        matcher: &FilterMatcher,
+    ) -> Vec<SessionId> {
         self.children
             .get(dir)
             .into_iter()
             .flatten()
-            .filter(|(_, entry)| filters.matches(entry))
+            .filter(|(_, entry)| matcher.matches(entry))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -204,7 +240,7 @@ impl EntryModel {
         for key in gone {
             if let Some(entries) = self.children.remove(&key) {
                 for (id, _) in entries {
-                    self.child_sessions.remove(&id);
+                    self.child_index.remove(&id);
                 }
             }
         }
@@ -450,12 +486,12 @@ mod tests {
         model.upsert(id("e1"), entry("visible", EntryKind::File));
         model.upsert(id("e2"), hidden(entry("secret", EntryKind::File)));
         let filters = Filters::default();
-        assert_eq!(model.visible(&filters), vec![id("e1")]);
+        assert_eq!(model.visible(&filters.matcher()), vec![id("e1")]);
         let filters = Filters {
             show_hidden: true,
             ..Filters::default()
         };
-        assert_eq!(model.visible(&filters), vec![id("e1"), id("e2")]);
+        assert_eq!(model.visible(&filters.matcher()), vec![id("e1"), id("e2")]);
     }
 
     #[test]
@@ -467,14 +503,14 @@ mod tests {
             name: "äbc".to_owned(),
             ..Filters::default()
         };
-        assert_eq!(model.visible(&filters), vec![id("e1")]);
+        assert_eq!(model.visible(&filters.matcher()), vec![id("e1")]);
     }
 
     #[test]
     fn an_empty_name_filter_matches_everything() {
         let mut model = EntryModel::new();
         model.upsert(id("e1"), entry("a", EntryKind::File));
-        assert_eq!(model.visible(&Filters::default()), vec![id("e1")]);
+        assert_eq!(model.visible(&Filters::default().matcher()), vec![id("e1")]);
     }
 
     #[test]
@@ -489,14 +525,68 @@ mod tests {
             ],
         );
         assert_eq!(
-            model.visible_children(&dir, &Filters::default()),
+            model.visible_children(&dir, &Filters::default().matcher()),
             vec![id("e2")]
         );
         let filters = Filters {
             show_hidden: true,
             name: "SEC".to_owned(),
         };
-        assert_eq!(model.visible_children(&dir, &filters), vec![id("e3")]);
+        assert_eq!(
+            model.visible_children(&dir, &filters.matcher()),
+            vec![id("e3")]
+        );
+    }
+
+    #[test]
+    fn a_readded_child_page_replaces_in_place() {
+        let mut model = EntryModel::new();
+        let dir = id("e1");
+        model.add_children(
+            &dir,
+            vec![
+                (id("e2"), entry("a", EntryKind::File)),
+                (id("e3"), entry("b", EntryKind::File)),
+            ],
+        );
+        let mut modified = entry("a", EntryKind::File);
+        modified.size = Some(10);
+        model.add_children(&dir, vec![(id("e2"), modified)]);
+
+        let children: Vec<String> = model
+            .children(&dir)
+            .into_iter()
+            .flatten()
+            .map(|(_, entry)| entry.display_name.clone())
+            .collect();
+        assert_eq!(children, ["a", "b"], "no duplicate from the re-added page");
+        let entry = model.entry_by_session(&id("e2")).expect("indexed child");
+        assert_eq!(
+            entry.size,
+            Some(10),
+            "the re-added entry replaced the old one"
+        );
+        assert_eq!(
+            model.visible_children(&dir, &Filters::default().matcher()),
+            vec![id("e2"), id("e3")]
+        );
+    }
+
+    #[test]
+    fn entry_by_session_finds_a_child_without_scanning() {
+        let mut model = EntryModel::new();
+        let dir = id("e1");
+        model.add_children(&dir, vec![(id("e2"), entry("a", EntryKind::File))]);
+        assert_eq!(
+            model
+                .entry_by_session(&id("e2"))
+                .map(|entry| entry.display_name.clone()),
+            Some("a".to_owned())
+        );
+        assert!(model.contains_session(&id("e2")));
+        model.collapse(&dir);
+        assert!(model.entry_by_session(&id("e2")).is_none());
+        assert!(!model.contains_session(&id("e2")));
     }
 
     #[test]

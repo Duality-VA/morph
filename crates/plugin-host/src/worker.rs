@@ -294,10 +294,21 @@ fn test_inner(
                 return Err(protocol(plugin, format!("{phase} has no budget row")));
             };
             let previous = state.phase.replace(Some(phase));
-            let guard = BudgetGuard::enter(lua, limits, Rc::clone(&state.tripped))
-                .map_err(|error| protocol(plugin, error.to_string()))?;
-            let arguments =
-                test_arguments(lua, &args).map_err(|error| protocol(plugin, error.to_string()))?;
+            let guard = match BudgetGuard::enter(lua, limits, Rc::clone(&state.tripped)) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    state.phase.set(previous);
+                    return Err(protocol(plugin, error.to_string()));
+                }
+            };
+            let arguments = match test_arguments(lua, &args) {
+                Ok(arguments) => arguments,
+                Err(error) => {
+                    drop(guard);
+                    state.phase.set(previous);
+                    return Err(protocol(plugin, error.to_string()));
+                }
+            };
             let result = function.call::<MultiValue>(arguments);
             let tripped = guard.tripped();
             drop(guard);
