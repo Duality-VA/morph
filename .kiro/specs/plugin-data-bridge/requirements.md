@@ -345,11 +345,11 @@ Terms specific to this spec:
 
 ## Open questions
 
-1. **Large folders and the 64 MiB Lua memory limit.** Data for a 300,000-entry
-   folder will not fit in one Plugin's 64 MiB state. Options: cap
-   `data.entries` and report the cap, raise the limit for the Active_View's
-   Plugin, or page Data. My recommendation is a cap with a visible notice;
-   the design must pick one and measure the per-entry cost.
+1. **Large folders and the 64 MiB Lua memory limit** — decided: cap Data at
+   100,000 entries (design open question 1). Past the cap the Runtime releases
+   Data with a diagnostic and restores it with a fresh Snapshot once the
+   session shrinks below the cap. Recorded in `plugin.md` §7.3 and §14; the
+   visible notice belongs to MOR-21.
 2. **Fs_Api time and phase budgets.** An `fs.read` can block for up to 2 s while
    `update` has a 50 ms wall-clock budget. MOR-21 must decide whether Fs_Api
    time is excluded from the phase clock.

@@ -576,7 +576,7 @@ observed (R18).
 |---|---|---|
 | M1 | The worker channel carries a crate-private `Message` (`Request`, `Data`, `Test`); `Request` keeps the eight §13 kinds | Design-internal; keeps MOR-19 R5.4 |
 | M2 | Data messages are applied in arrival order before the next queued Request | Design-internal |
-| M3 | Cursor tokens: at most 1,024 per session, oldest evicted (an evicted token gives `OutOfScope`) | Addition (needs plugin.md review) |
+| M3 | Cursor tokens: at most 1,024 per session, oldest evicted (an evicted token gives `OutOfScope`) | Accepted into `plugin.md` §11 |
 | M4 | `data.entries` is an array of references into a per-id table cache; `ResetVisible` rebuilds only the array | Design-internal (serves R9.7) |
 | M5 | Contract validation uses mlua raw access; verified by a metamethod-counting fixture | Design-internal (serves B-5) |
 | M6 | `fs.*` blocks on a std channel with `recv_timeout` and aborts the tokio task; tokio gains only the `rt` feature | Design-internal (within R16.1) |
@@ -585,18 +585,20 @@ observed (R18).
 | M9 | One `Matches` request per plugin scores all its views, each view under its own `matches` budget | Design-internal |
 | M10 | `RuntimeConfig::fs` is an `Option`; `None` makes `fs.*` return `Unsupported`, so MOR-19 tests and configs stay valid | Design-internal |
 | M11 | The Caller drives the score board by passing each `Response` to `observe`; no background thread inside the Runtime | Design-internal (keeps R15.4) |
-| M12 | After a reload of the active plugin, the Runtime re-sends `Matches` and a fresh `Snapshot`; the Active_View does not change unless its view disappeared | Addition (needs plugin.md review) |
+| M12 | After a reload of the active plugin, the Runtime re-sends `Matches` and a fresh `Snapshot`; the Active_View does not change unless its view disappeared | Accepted into `plugin.md` §8 |
 
 ## Open questions
 
-1. **Large folders vs. 64 MiB** (requirements open question 1). Measured on
-   Linux x86_64 with the ignored `measure_the_lua_cost_of_data` test: `Lua`'s
-   `used_memory` grows by 4,601,303 bytes for 10,000 entries (460 bytes per
-   entry) and 22,113,815 bytes for 50,000 entries (442 bytes per entry). At
-   442 bytes per entry, 64 MiB holds about 151,000 entries before plugin state.
-   Proposed cap: 100,000 entries in Data (about 42 MiB), leaving room for the
-   plugin's own state; the visible notice belongs to MOR-21. The number is the
-   user's to decide before MOR-21.
+1. **Large folders vs. 64 MiB** (requirements open question 1) — decided:
+   cap Data at 100,000 entries. Measured on Linux x86_64 with the ignored
+   `measure_the_lua_cost_of_data` test: `Lua`'s `used_memory` grows by
+   4,601,303 bytes for 10,000 entries (460 bytes per entry) and 22,113,815
+   bytes for 50,000 entries (442 bytes per entry). At 442 bytes per entry,
+   64 MiB holds about 151,000 entries before plugin state. The cap of 100,000
+   entries in Data (about 42 MiB) leaves room for the plugin's own state.
+   Past the cap the Runtime releases Data with a diagnostic and re-sends a
+   fresh Snapshot once the session shrinks below it; the visible notice
+   belongs to MOR-21. Recorded in `plugin.md` §7.3 and §14.
 2. **Id table growth.** `fs.list` can walk a whole subtree and issue an id per
    entry. No cap is set; if the measurement shows a problem, cap ids per session
    and return `TooLarge` past it.

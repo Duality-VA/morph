@@ -206,9 +206,15 @@ local notes = {
 return { views = { notes } }
 ```
 
-- `id` is unique within the plugin. The host addresses a view as `<plugin-id>.<view-id>`.
+- `id` is unique within the plugin. The host addresses a view as
+  `<plugin-id>.<view-id>`; view ids match `[a-z0-9-]` and are 1–64 characters.
+- `title` is required, non-empty, and at most 128 characters; `icon` is at
+  most 64. A duplicate view id keeps the first and skips the later one.
 - `matches`, `init`, `render` are required; `scrape` and `update` are optional.
+- A missing, non-sequence, or empty `views` table fails the Load.
 - Functions are kept as Lua registry references; nothing about them is serialised.
+- The host reads the plugin and view tables without invoking Lua metamethods,
+  so contract validation runs no plugin code.
 
 ## 7. Data handed to plugins
 
@@ -221,7 +227,7 @@ Projected from the engine's `Entry` (`engine.md` §4.3). Plain values only, no u
 | `id` | string | Session id. The only way to refer to an entry in API calls |
 | `name` | string | Display name (lossy UTF-8) |
 | `kind` | string | `"file"`, `"dir"`, `"link"`, `"other"` |
-| `ext` | string | Lowercase last extension without the dot; `""` when none. `.bashrc` has none |
+| `ext` | string | Files and links only: lowercase last extension without the dot; `""` when none. `.bashrc` has none; a folder named `v1.2` has none |
 | `size` | integer or nil | Files only |
 | `modified`, `created` | integer or nil | Unix epoch milliseconds |
 | `hidden`, `readonly` | boolean | |
@@ -233,12 +239,16 @@ table from session id to `VfsPath`. A plugin can only pass ids the host gave it,
 which scopes every API call to the current location and the folders under it
 that the user expanded, without a separate path check.
 
+Session ids are short ASCII tokens unrelated to entry names, and are never
+reused: a stale id fails as `OutOfScope` instead of naming another file, and
+ids leak nothing about the user's file names.
+
 ### 7.2 `ctx` (for `matches` and `init`)
 
 | Field | Content |
 |---|---|
 | `ctx.location` | `{ id, name, display_path }` |
-| `ctx.sample` | Up to 200 entry tables from the first page, without fields |
+| `ctx.sample` | Up to 200 entry tables from the first 200 visible entries or the end of the listing, whichever comes first, without fields |
 | `ctx.platform` | `"linux"` or `"windows"` |
 
 ### 7.3 `data` (for `render` and `update`)
@@ -257,10 +267,29 @@ The entry tables live in the plugin's Lua state. The host applies changes to
 them (new page, watch event, scraped fields) instead of rebuilding them for each
 render, so a 10,000-entry folder is not copied into Lua on every frame.
 
+Only the active view's plugin holds `data`; the host releases it when the
+active view changes. `data` is read-only by contract: the host patches the
+entry tables in place, so a change a plugin makes to them may be overwritten
+by the next update.
+
+The host's entry model keeps hidden entries too and applies the hidden rule
+itself, so toggling show-hidden or changing the name filter recomputes the
+visible entries without listing the folder again. The name filter is a
+substring of the display name, compared after Unicode lowercase mapping on
+both sides. Entry order is page order; an entry whose id is already present
+replaces it in place, and a removal keeps the order of the rest. Child pages
+upsert the same way: a re-sent page replaces matching entries in place instead
+of duplicating them.
+
+`data.entries` holds at most 100,000 entries (§14). Past the cap the host
+withholds `data` and logs a diagnostic; a session that shrinks below the cap
+gets its `data` back with a fresh snapshot.
+
 ## 8. Choosing a view
 
 1. `matches(ctx)` returns a score from 0 to 100, or a boolean (`true` = 1,
-   `false` = 0). 0 means "not offered for this folder".
+   `false` = 0). A number outside the range is clamped to it; NaN and any
+   other type score 0. 0 means "not offered for this folder".
 2. The view switcher (`view.md` §4.1) lists every view scoring above 0, highest first.
 3. The view shown on opening a folder is:
    1. the user's remembered choice for this folder, if that view still exists
@@ -276,7 +305,12 @@ render, so a 10,000-entry folder is not copied into Lua on every frame.
    stored by the shell.
 6. A `matches` that raises or exceeds its budget scores 0 and logs a diagnostic.
 7. A remembered view that disappeared (plugin removed or failed) falls back
-   through step 3, and the status bar says which view was lost.
+   through step 3; the status bar says which view was lost and why, and the
+   memory keeps the entry so the choice returns if the view becomes
+   available again.
+8. After the host reloads the active view's plugin, it re-runs `matches` and
+   re-sends a fresh `data` snapshot; the active view does not change unless
+   its view disappeared.
 
 ## 9. Scrapers
 
@@ -384,7 +418,7 @@ host, so the frame stays truthful even when the view is selective.
 
 | Namespace | Functions | Notes |
 |---|---|---|
-| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })` | Read-only, id-scoped. `read` returns a Lua string of bytes, at most 1 MiB per call |
+| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope` |
 | `ui` | Templates `table`, `tree`, `grid`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
 | `action` | `open(id)`, `select(ids)` | Build reserved host actions |
 | `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)` | Same formatting as the frame, so every view reads alike |
@@ -394,8 +428,11 @@ host, so the frame stays truthful even when the view is selective.
 Fallible calls return `nil, err` with `err = { code = "...", message = "..." }`.
 Codes are the `EngineError` variant names (`NotFound`, `PermissionDenied`, …)
 plus `OutOfScope` (an id the host did not issue), `TooLarge`, `Timeout`, and
-`NotAvailable` (a function called in a phase that does not allow it). Calling a
-function that does not exist raises a catchable Lua error naming it.
+`NotAvailable` (a function called in a phase that does not allow it). Calling
+a function that does not exist raises a catchable Lua error naming it. So
+does a call with arguments of the wrong type: those are programming errors,
+not runtime conditions a plugin can handle. Error messages never contain
+native paths (D6).
 
 **What each phase may call:**
 
@@ -427,13 +464,19 @@ clicked file into its state. It blocks only the plugin's own thread.
   `tokio::sync::mpsc` and carry the request's sequence number.
 - One request is in flight per plugin. Render and update are prioritised over
   queued scrape batches (§9.2).
+- One location session is open at a time in v1; opening a new one ends the
+  previous. Every result the host reports for a location (scores, the active
+  view, lost views) carries that location session's identifier, so the shell
+  can discard results of a folder the user has already left.
 - `fs.*` calls from Lua block the plugin thread while the engine works on the
   async runtime. They never block the UI thread.
 - A panic on a plugin thread is caught at the thread boundary and reported for
   that plugin only.
 - **Reload** discards the plugin's Lua state, runs its entry script again, and
   re-initialises its view instances. View state is lost; template state (sort,
-  scroll, expanded folders) is host-held and survives.
+  scroll, expanded folders) is host-held and survives. After reloading the
+  active view's plugin, the host re-runs `matches` and re-sends a fresh `data`
+  snapshot; the active view does not change unless its view disappeared.
 
 ## 14. Budgets
 
@@ -448,6 +491,7 @@ clicked file into its state. It blocks only the plugin's own thread.
 | View definition | 5,000 nodes, depth 32, 4 KiB per text | Definition rejected |
 | Action payload | 4 KiB | Action dropped |
 | Scraped entries per location | 5,000 | Remaining entries stay unscraped; status bar says so |
+| Visible entries in `data` | 100,000 | `data` is withheld with a diagnostic until the session shrinks (§7.3) |
 
 Time is checked by an instruction-count hook every 10,000 instructions, which
 also reads the wall clock. Every breach is a diagnostic, never a crash.
