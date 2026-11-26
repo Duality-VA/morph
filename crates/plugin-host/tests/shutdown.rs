@@ -86,7 +86,7 @@ fn a_stopped_worker_rejects_later_requests() {
     assert!(matches!(response.result, Ok(Reply::Stopped)));
 
     assert!(matches!(
-        runtime.send(&valid, Request::Matches),
+        runtime.send(&valid, Request::Init),
         Err(RuntimeError::Protocol { .. })
     ));
 }
@@ -116,7 +116,7 @@ fn shutdown_answers_queued_requests_without_running_them() {
 
     runtime.reload(&looping).expect("start a looping reload");
     let queued = runtime
-        .send(&looping, Request::Matches)
+        .send(&looping, Request::Init)
         .expect("queue matches behind the reload");
 
     let report = runtime.shutdown();

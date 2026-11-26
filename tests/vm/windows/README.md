@@ -3,6 +3,12 @@
 Runs the Rust test suite on a real Windows kernel from a Linux host, headless,
 in a disposable QEMU virtual machine.
 
+**This is the fallback.** From a Linux host, Windows tests run first on the
+developer's Windows machine through `hc`, in a session that can be watched live:
+`node tests/windows/windows-test.mjs test` (see
+`docs/references/windows-test-environment.md`). Use this VM when that machine is
+unreachable or a clean machine matters.
+
 **Linux host only.** It needs KVM (`/dev/kvm`) and QEMU; there is no macOS or
 Windows-host path. This is not part of `make test`, because `make test` must
 stay runnable everywhere.

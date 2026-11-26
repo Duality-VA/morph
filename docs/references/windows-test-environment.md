@@ -1,27 +1,123 @@
 # Windows Test Environment
 
 **Status:** Living document
-**Last updated:** 2026-11-19
+**Last updated:** 2026-11-26
 
-A Windows virtual machine (VM) on the Linux development host, already built and
-provisioned, used to run the Rust test suite on a real Windows kernel. Read this
-before running Windows tests or touching anything under `tests/vm/`.
+How Windows tests run from the Linux development host. There are two Windows
+machines, in this order of preference:
 
-**Do not re-provision it.** Building it costs an hour of downloads and
-installation. It exists; use it.
+1. **The developer's Windows machine, through `hc`** (herdr-core). The default.
+   Tests run in a terminal the developer can watch live from herdr.
+2. **A provisioned QEMU VM on the Linux host.** The fallback, for when the
+   Windows machine is unreachable or a clean machine matters. **Do not
+   re-provision it.** Building it costs an hour of downloads and installation.
+
+Read this before running Windows tests or touching `tests/windows/` or `tests/vm/`.
 
 ## Does this apply to me?
 
 | Host you are running on | What to do |
 | --- | --- |
-| **Windows** | Nothing in this document applies. The host *is* Windows: `cargo test --workspace` in the repository is the entire procedure — no VM, no QEMU, no provisioning, no `vm.sh`. This is the maintainer's normal setup. |
-| **Linux** | Use this harness. It exists only because Linux cannot execute Windows binaries natively. |
-| **macOS** | Neither: it has no KVM, so this harness cannot run there. Windows verification needs a real Windows machine or CI. |
+| **Windows** | Nothing in this document applies. The host *is* Windows: `cargo test --workspace` in the repository is the entire procedure. This is the maintainer's normal setup. |
+| **Linux** | Use `tests/windows/windows-test.mjs` (the `hc` path); fall back to `tests/vm/windows/vm.sh`. Linux cannot execute Windows binaries natively. |
+| **macOS** | Neither is set up: no `hc` machine and no KVM. Windows verification needs a real Windows machine or CI. |
 
 Check with `uname -s` (`Linux`, `Darwin`, `MINGW64_NT-*`, `MSYS_NT-*`,
 `CYGWIN_NT-*`) or, in PowerShell, `$env:OS -eq 'Windows_NT'`.
 
-## Why it exists
+## Windows tests: the dev machine through `hc`
+
+### What is there
+
+| Property | Value |
+| --- | --- |
+| `hc` machine | `windows` (`hc machine ls`), reached over SSH as `cryonb@100.121.123.2` |
+| Session | the live terminal in the herdr space `morph` on that machine (pwsh), found by name, never by address |
+| Operating system | Windows 11, build 26200 |
+| Toolchain | rustc and cargo 1.100.0, `stable-x86_64-pc-windows-msvc`; Git for Windows |
+| Account | `cryonb`, a member of Administrators; `hc` processes run at **medium integrity** (not elevated), so symlink behaviour matches a standard user |
+| Scope | `D:\Projects`. The repository is `D:\Projects\morph`, a clone of `origin` |
+| Tool state | `D:\Projects\.morph-test\` (runner and job files), `D:\Projects\logs\<id>.log` |
+| Local log copies | `target/windows-test/<id>.log` |
+
+`MORPH_WINDOWS_MACHINE` and `MORPH_WINDOWS_SESSION` override the machine and
+session names; `--session ADDR` picks a terminal explicitly.
+
+### How to run tests
+
+```bash
+node tests/windows/windows-test.mjs status                  # machine, session, both commits, last job
+node tests/windows/windows-test.mjs test -p engine-fs-local  # fast loop
+node tests/windows/windows-test.mjs test                    # full workspace, before handing off
+node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings
+node tests/windows/windows-test.mjs show [ID] [--raw]        # summary or full log of a job
+node tests/windows/windows-test.mjs logs                    # recent jobs
+node tests/windows/windows-test.mjs screen                  # what the session shows now
+```
+
+`make` equivalents: `test-windows` (with `ARGS="…"`), `test-windows-trash`,
+`windows-status`.
+
+`test` does four things:
+
+1. **Sync.** On Windows: `git fetch origin`, then check out the local branch and
+   fast-forward it to the local `HEAD`. A commit that is not on `origin` is
+   refused with the `git push` to run; uncommitted local changes are not tested.
+2. **Job.** Writes `D:\Projects\.morph-test\jobs\<id>.cmd` (working directory,
+   toolchain `PATH`, `CARGO_TERM_COLOR=never`, the Recycle Bin gate, the command)
+   and the runner `run.ps1` from `tests/windows/`.
+3. **Session.** Types `& 'D:\Projects\.morph-test\run.ps1' -Id <id>` into the
+   `morph` session. The output appears in that pane and in
+   `D:\Projects\logs\<id>.log`, which ends with `=== END <id> exit <code>`,
+   also when someone presses Ctrl+C (`exit interrupted`).
+4. **Report.** Waits for that line, copies the log to `target/windows-test/`, and
+   prints a per-target summary with failing test names.
+
+Exit codes: 0 passed, 1 failed, 2 tool or usage error, 3 still running after
+`--minutes` (default 60). `--no-wait` starts a job and returns; `wait [ID]`
+collects it.
+
+### Rules
+
+1. **Stay inside `D:\Projects`.** `--cwd` is resolved against it and must stay in
+   it; commands naming an absolute path, UNC path, `..` escape or profile
+   variable (`%USERPROFILE%`, `%TEMP%`, …) outside it are refused. That is a
+   guardrail, not a sandbox: do not reach around it with raw `hc exec`, `hc send`
+   or `hc file` calls elsewhere on the machine.
+2. **One job at a time.** The session is shared with a person. The tool refuses
+   to start while the session's shell has a child process running, and `hc send`
+   waits for any half-typed line.
+3. **Push before testing.** Code reaches Windows through `origin`, never by
+   copying files.
+4. **Leave a dirty clone alone.** If `D:\Projects\morph` has uncommitted changes,
+   `sync` stops; tell the developer instead of discarding them.
+
+### The Recycle Bin group
+
+`crates/engine-platform-windows/tests/recycle_bin.rs` rewrites the user's
+per-volume Recycle Bin settings (restored in a drop guard) and recycles real
+items. With Explorer's "display delete confirmation dialog" setting on, the
+shell call blocks on a dialog until a person answers it at the desktop. The file
+is gated by `MORPH_WINDOWS_TRASH_TESTS=1`:
+
+- `test` clears the variable; the summary lists `recycle_bin` as `skip`.
+- `test --trash` (`make test-windows-trash`) sets it and, without other cargo
+  arguments, runs only `-p engine-platform-windows --test recycle_bin`.
+
+Run the group only when a change touches Windows trash behaviour:
+`engine-platform-windows/src/trash.rs`, `trash_error.rs`, `recycle_policy.rs`,
+the Trash path in `engine-fs-local/src/ops/`, or `recycle_bin.rs` itself. Tell
+the developer first: someone may need to be at the machine.
+
+## Fallback: the QEMU VM
+
+A Windows VM on the Linux development host, already built and provisioned. Use
+it when the `windows` machine is unreachable, or to reproduce a result on a
+clean machine. It is headless: there is no live view, only the log afterwards.
+Unlike the dev machine it sets `MORPH_WINDOWS_TRASH_TESTS=1` on every run,
+because nobody is asked and no dialog can appear.
+
+### Why it exists
 
 `make test` runs on Linux. `make check-windows` only *type-checks* the
 `x86_64-pc-windows-gnu` target — it never executes a test. The interesting
@@ -36,7 +132,7 @@ Windows behaviour is runtime behaviour:
 needs the MSVC toolchain present *inside* the guest, which is why the whole
 toolchain lives in the VM instead of being cross-built on the host.
 
-## Where things live
+### Where things live
 
 | Path | What |
 | --- | --- |
@@ -53,7 +149,7 @@ toolchain lives in the VM instead of being cross-built on the host.
 
 The 68 GB (32 GB of real data) image is deliberately outside the repository.
 
-## The guest
+### The guest
 
 | Property | Value |
 | --- | --- |
@@ -82,7 +178,7 @@ Passwords are plain text in `unattend/autounattend.xml` **on purpose**: this is 
 disposable local VM with no network exposure beyond the host's loopback. Never
 reuse them anywhere real.
 
-## How to run tests
+### How to run VM tests
 
 ```bash
 ./tests/vm/windows/vm.sh status                  # is it up? what ran last?
@@ -101,7 +197,7 @@ fetches it into the guest clone, runs `cargo test --no-fail-fast` through
 `cmd.exe`, and prints a per-target summary. Exit code is non-zero when anything
 failed. Full logs: `~/VMs/morph-windows/logs/test-*.log`.
 
-## Invariants — things that break the environment
+### Invariants — things that break the environment
 
 1. **Never boot `base.qcow2` directly.** It is the golden image; booting it
    mutates it. Every run goes through `run.qcow2`. To get a clean machine,
@@ -121,14 +217,14 @@ failed. Full logs: `~/VMs/morph-windows/logs/test-*.log`.
 7. The `dev` account cannot `shutdown /s` over SSH (Windows strips the privilege
    from network logons); use `vm.sh down`, which sends an ACPI power-button press.
 
-## Reading a failure
+### Reading a failure
 
-The suite must pass on both platforms before a push. A failure in the guest
-is a failure in the tree at HEAD — diagnose it as you would a Linux failure.
-The environment is pre-provisioned and known healthy: never re-provision,
-reset, or "fix the VM" to make a test pass.
+The suite must pass on both platforms before a change is handed off. A failure
+on either Windows machine is a failure in the tree at HEAD — diagnose it as you
+would a Linux failure. Both environments are known healthy: never re-provision,
+reset, or "fix the VM" (or the dev machine) to make a test pass.
 
-## Not set up yet
+### Not set up yet
 
 - No machine-readable report (JUnit/XML); logs are plain text.
 - Run provenance (guest Windows build, `rustc` version, commit) is not recorded

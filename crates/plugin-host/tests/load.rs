@@ -98,9 +98,7 @@ fn unsupported_requests_answer_protocol_and_keep_the_worker_alive() {
     let mut stash = Vec::new();
     let valid = id(&runtime, "valid");
 
-    let first = runtime
-        .send(&valid, Request::Matches)
-        .expect("send matches");
+    let first = runtime.send(&valid, Request::Init).expect("send init");
     let response = recv_for(&mut responses, &mut stash, "valid", first.get());
     assert!(matches!(
         response.result,

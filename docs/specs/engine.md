@@ -938,8 +938,10 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   trip is observed too:
   `tests/recycle_bin.rs` trashed a uniquely named file and found it in the
   Recycle Bin by name and original parent before purging exactly that item;
-  the file is gated behind `MORPH_WINDOWS_TRASH_TESTS` (set by the VM harness)
-  because it rewrites the machine's Recycle Bin configuration.
+  the file is gated behind `MORPH_WINDOWS_TRASH_TESTS` (set by the VM harness,
+  and by `tests/windows/windows-test.mjs test --trash` on the dev machine, where
+  the dialog may need a person) because it rewrites the machine's Recycle Bin
+  configuration.
 - Creating a symbolic link needs `SeCreateSymbolicLinkPrivilege` or Developer
   Mode. Without it, copying a link is `Skipped` with `PermissionDenied`.
   Junctions are `Skipped` with `Unsupported { operation: "copy.junction" }` in

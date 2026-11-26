@@ -9,7 +9,7 @@ rust-version.workspace = true
 engine-core.workspace = true
 mlua.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, default-features = false, features = ["sync"] }
+tokio = { workspace = true, default-features = false, features = ["sync", "rt"] }
 toml.workspace = true
 
 [features]
@@ -17,9 +17,12 @@ toml.workspace = true
 test-hooks = []
 
 [dev-dependencies]
+async-trait.workspace = true
+engine-fs-local = { workspace = true, features = ["testing"] }
 plugin-host = { path = ".", features = ["test-hooks"] }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 toml.workspace = true
 
 [lints]

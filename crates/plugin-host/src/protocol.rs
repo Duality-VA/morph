@@ -8,8 +8,12 @@
 
 use std::fmt;
 
+use crate::bridge::{DataUpdate, LocationSnapshot};
 use crate::error::RuntimeError;
 use crate::manifest::PluginId;
+use crate::projection::EntryRecord;
+use crate::session::LocationSessionId;
+use crate::view::ViewAddress;
 
 /// A strictly increasing per-plugin request number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,14 +49,25 @@ impl ScrapeBatch {
     }
 }
 
+/// The payload of [`Request::Matches`].
+///
+/// Fields are private: only the Runtime builds one, and `send` rejects a
+/// request whose session is not the open one.
+#[derive(Clone, Debug)]
+pub struct MatchesRequest {
+    pub(crate) session: LocationSessionId,
+    pub(crate) location: LocationSnapshot,
+    pub(crate) sample: Vec<EntryRecord>,
+}
+
 /// One request to a plugin worker.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Request {
     /// Load the entry script.
     Load,
-    /// Evaluate a view's `matches` predicate. Defined by MOR-20.
-    Matches,
+    /// Evaluate every view's `matches` predicate against `ctx`.
+    Matches(MatchesRequest),
     /// Initialise a view instance. Defined by MOR-20.
     Init,
     /// Render a view definition. Defined by MOR-21.
@@ -72,7 +87,7 @@ impl Request {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Load => "Load",
-            Self::Matches => "Matches",
+            Self::Matches(_) => "Matches",
             Self::Init => "Init",
             Self::Render => "Render",
             Self::Update => "Update",
@@ -83,9 +98,18 @@ impl Request {
     }
 }
 
+/// The scores one plugin's views returned for a Location_Session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreReport {
+    /// The Location_Session the scores belong to.
+    pub session: LocationSessionId,
+    /// One entry per registered view of the plugin.
+    pub scores: Vec<(ViewAddress, f64)>,
+}
+
 /// The successful result of a request.
 #[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     /// The entry script loaded and returned a table.
     Loaded,
@@ -93,6 +117,8 @@ pub enum Reply {
     Reloaded,
     /// The worker stopped.
     Stopped,
+    /// The answer to `Matches`.
+    Scored(ScoreReport),
 }
 
 /// One answer from a worker.
@@ -113,6 +139,18 @@ pub(crate) struct Envelope {
     pub(crate) request: Request,
 }
 
+/// Everything the worker channel carries.
+///
+/// Data updates have no reply and no sequence number (M1), so they are not a
+/// [`Request`].
+#[derive(Debug)]
+pub(crate) enum Message {
+    Request(Envelope),
+    Data(DataUpdate),
+    #[cfg(feature = "test-hooks")]
+    Test(crate::worker::TestCall),
+}
+
 /// How a worker treats a request when scheduling. MOR-19 schedules every class
 /// by arrival; slice P6 gives `Background` a lower priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +166,7 @@ pub(crate) enum RequestClass {
 impl RequestClass {
     pub(crate) fn of(request: &Request) -> Self {
         match request {
-            Request::Matches | Request::Init | Request::Render | Request::Update => {
+            Request::Matches(_) | Request::Init | Request::Render | Request::Update => {
                 Self::Interactive
             }
             Request::Scrape(_) => Self::Background,

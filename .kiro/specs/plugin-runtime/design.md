@@ -115,8 +115,8 @@ Hard constraints this design obeys (from `tech.md`, `structure.md`, Requirement 
 |---|---|---|
 | P1 | Manifest parser and serialiser, discovery, diagnostics buffers | MOR-19 |
 | P2 | Worker thread per plugin, request protocol, sandbox, `require`, budgets, `Load` / `Reload` / `Shutdown` | MOR-19 |
-| P3 | Data bridge: session ids, entry tables, `ctx` / `data`, `fs.*`, incremental entry updates | MOR-20 |
-| P4 | View registry over the kept plugin table, `matches`, view-choice policy, session memory | MOR-20 |
+| P3 | Data bridge: session ids, entry tables, `ctx` / `data`, `fs.*`, incremental entry updates — [`.kiro/specs/plugin-data-bridge/`](../plugin-data-bridge/design.md) | MOR-20 |
+| P4 | View registry over the kept plugin table, `matches`, view-choice policy, session memory — [`.kiro/specs/plugin-data-bridge/`](../plugin-data-bridge/design.md) | MOR-20 |
 | P5 | `render` / `update`, definition → `ViewNode`, action routing, `ui.*` / `action.*` / `fmt.*` | MOR-21 |
 | P6 | Scrapers, worker-side priority scheduling of queued requests | MOR-21 |
 

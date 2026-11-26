@@ -65,7 +65,7 @@ return { views = { cards } }
 
 - Entries are plain tables (§7.1) identified by a session `id`. Native paths never reach Lua; pass only ids the host gave you.
 - `ctx` for `matches` and `init`: `location`, `sample` (up to 200 entries, without fields), `platform` (§7.2).
-- `data` for `render` and `update`: `entries`, `children`, `selection`, `location`, `loading`, `scrape`, `now` (§7.3). Hidden entries and the name filter are already applied.
+- `data` for `render` and `update`: `entries`, `children`, `selection`, `location`, `loading`, `scrape`, `now` (§7.3). Hidden entries and the name filter are already applied. `data` is read-only by contract (pending B-14): a change a plugin makes may be overwritten by the next update.
 - `fs.list(dir_id, opts)`, `fs.stat(id)`, and `fs.read(id, opts)` are read-only and id-scoped. An id the host did not issue returns `OutOfScope`.
 
 ## Rendering (§10.1, D3, D10)

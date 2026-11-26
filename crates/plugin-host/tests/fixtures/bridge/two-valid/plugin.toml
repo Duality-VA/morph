@@ -1,0 +1,5 @@
+id = "two-valid"
+name = "Two valid"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
