@@ -630,6 +630,9 @@ fn reload(
     state.plugin_table = None;
     state.views.clear();
     state.lua = None;
+    // The bridge holds RegistryKeys of the Lua state being dropped; a Data
+    // patch that lands before the next Snapshot would fail against them.
+    state.bridge = Bridge::default();
     load_fresh(state, plugin, dir, entry, shared)?;
     Ok(Reply::Reloaded)
 }

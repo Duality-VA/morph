@@ -413,6 +413,16 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_show_hidden(self.location.filters.show_hidden);
         let _ = self.refresh_visible();
+        // R6.7: the hidden rule and name filter apply to child entries too.
+        let expanded: Vec<SessionId> = self
+            .location
+            .session
+            .as_ref()
+            .map(|session| session.model.expanded().cloned().collect())
+            .unwrap_or_default();
+        for dir in expanded {
+            self.refresh_children(&dir);
+        }
         Ok(())
     }
 
@@ -515,7 +525,7 @@ impl Runtime {
                     if board.is_pending(&response.plugin) {
                         board.fail(&response.plugin);
                         self.location.matches.remove(&response.plugin);
-                        true
+                        board.is_complete()
                     } else {
                         active && board.is_complete()
                     }
