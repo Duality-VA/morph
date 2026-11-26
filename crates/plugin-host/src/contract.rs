@@ -1,0 +1,408 @@
+//! Validation of the plugin module's `views` table (`plugin.md` §6).
+//!
+//! Why this file exists: a bad view table must cost one view and one clear diagnostic, never a Lua call or a crash.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mlua::{Lua, RegistryKey, Table, Value};
+
+use crate::budget::Phase;
+use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
+use crate::error::RuntimeError;
+use crate::manifest::PluginId;
+use crate::view::{ViewAddress, ViewId, ViewInfo};
+
+/// The required keys of one View_Table.
+const REQUIRED: [&str; 5] = ["id", "title", "matches", "init", "render"];
+/// The optional keys of one View_Table.
+const OPTIONAL: [&str; 3] = ["icon", "update", "scrape"];
+
+/// One validated view whose Lua functions the worker keeps alive.
+#[derive(Debug)]
+#[allow(dead_code)] // `matches` is used in task 11; the rest belong to MOR-21.
+pub(crate) struct ViewSlot {
+    pub(crate) info: ViewInfo,
+    pub(crate) matches: RegistryKey,
+    pub(crate) init: RegistryKey,
+    pub(crate) render: RegistryKey,
+    pub(crate) update: Option<RegistryKey>,
+    pub(crate) scrape: Option<RegistryKey>,
+}
+
+/// The views a successful load publishes.
+#[derive(Debug)]
+pub(crate) struct ValidatedViews {
+    pub(crate) slots: Vec<ViewSlot>,
+    pub(crate) infos: Vec<ViewInfo>,
+}
+
+/// Validates `plugin_table.views` and keeps each accepted view's functions.
+pub(crate) fn validate(
+    lua: &Lua,
+    plugin: &PluginId,
+    plugin_table: &Table,
+    diagnostics: &Arc<Mutex<DiagnosticStore>>,
+) -> Result<ValidatedViews, RuntimeError> {
+    let views = match plugin_table.raw_get::<Value>("views") {
+        Ok(Value::Table(views)) => views,
+        Ok(other) => {
+            return Err(load_error(
+                plugin,
+                format!("`views` must be a table, got {}", other.type_name()),
+            ));
+        }
+        Err(error) => return Err(load_error(plugin, format!("cannot read `views`: {error}"))),
+    };
+
+    let length = sequence_length(&views)
+        .map_err(|reason| load_error(plugin, format!("`views` {reason}")))?;
+
+    let mut slots = Vec::new();
+    let mut infos = Vec::new();
+    let mut seen = HashMap::new();
+
+    for index in 1..=length {
+        let value = match views.raw_get::<Value>(index) {
+            Ok(value) => value,
+            Err(error) => {
+                record(
+                    diagnostics,
+                    plugin,
+                    None,
+                    Severity::Error,
+                    format!("view {index}: cannot read the view table: {error}"),
+                );
+                continue;
+            }
+        };
+        let Value::Table(view) = value else {
+            record(
+                diagnostics,
+                plugin,
+                None,
+                Severity::Error,
+                format!("view {index}: must be a table, got {}", value.type_name()),
+            );
+            continue;
+        };
+
+        match validate_view(lua, plugin, index, &view, diagnostics) {
+            Ok(Some(slot)) => {
+                let id = slot.info.address.view().as_str().to_owned();
+                if let Some(first) = seen.get(&id) {
+                    record(
+                        diagnostics,
+                        plugin,
+                        Some(&id),
+                        Severity::Error,
+                        format!(
+                            "view {index}: duplicate view id {id:?}; view {first} with this id is kept"
+                        ),
+                    );
+                    continue;
+                }
+                seen.insert(id, index);
+                infos.push(slot.info.clone());
+                slots.push(slot);
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                record(diagnostics, plugin, None, Severity::Error, reason);
+            }
+        }
+    }
+
+    Ok(ValidatedViews { slots, infos })
+}
+
+fn sequence_length(views: &Table) -> Result<usize, String> {
+    let length = views.raw_len();
+    let mut keys = 0_usize;
+    let mut sequence = true;
+    for pair in views.pairs::<Value, Value>() {
+        let (key, _) = pair.map_err(|error| format!("cannot be read: {error}"))?;
+        match key {
+            Value::Integer(index) if index >= 1 && index <= length as i64 => {}
+            _ => sequence = false,
+        }
+        keys += 1;
+    }
+
+    if keys == 0 {
+        return Err("must not be empty".to_owned());
+    }
+    if !sequence || keys != length {
+        return Err("must be a sequence with keys 1 to n".to_owned());
+    }
+    Ok(length)
+}
+
+/// Validates one view table. `Ok(None)` means a diagnostic was already recorded
+/// and the view is skipped.
+fn validate_view(
+    lua: &Lua,
+    plugin: &PluginId,
+    index: usize,
+    view: &Table,
+    diagnostics: &Arc<Mutex<DiagnosticStore>>,
+) -> Result<Option<ViewSlot>, String> {
+    let id = match view.raw_get::<Value>("id") {
+        Ok(Value::String(text)) => match text.to_str() {
+            Ok(text) => match ViewId::parse(&text) {
+                Some(id) => id,
+                None => {
+                    return Err(format!(
+                        "view {index}: key `id` must be 1 to 64 characters from [a-z0-9-], got {text:?}"
+                    ));
+                }
+            },
+            Err(_) => {
+                return Err(format!("view {index}: key `id` must be a UTF-8 string"));
+            }
+        },
+        Ok(other) => {
+            return Err(format!(
+                "view {index}: key `id` must be a string, got {}",
+                other.type_name()
+            ));
+        }
+        Err(error) => return Err(format!("view {index}: cannot read `id`: {error}")),
+    };
+    let address = ViewAddress::new(plugin.clone(), id);
+    let view_name = address.view().as_str().to_owned();
+
+    let failure = |reason: String| -> Result<Option<ViewSlot>, String> {
+        record(
+            diagnostics,
+            plugin,
+            Some(&view_name),
+            Severity::Error,
+            reason,
+        );
+        Ok(None)
+    };
+
+    let title = match read_string(view, "title") {
+        Ok(Some(text)) => {
+            let count = text.chars().count();
+            if count == 0 || count > 128 {
+                return failure(format!(
+                    "view {index} ({address}): key `title` must be 1 to 128 characters"
+                ));
+            }
+            text
+        }
+        Ok(None) => {
+            return failure(format!(
+                "view {index} ({address}): key `title` must be a non-empty string"
+            ));
+        }
+        Err(reason) => return failure(format!("view {index} ({address}): {reason}")),
+    };
+
+    let icon = match view.raw_get::<Value>("icon") {
+        Ok(Value::Nil) => None,
+        Ok(Value::String(text)) => match text.to_str() {
+            Ok(text) => {
+                let count = text.chars().count();
+                if count == 0 || count > 64 {
+                    return failure(format!(
+                        "view {index} ({address}): key `icon` must be 1 to 64 characters"
+                    ));
+                }
+                Some(text.to_string())
+            }
+            Err(_) => {
+                return failure(format!(
+                    "view {index} ({address}): key `icon` must be a UTF-8 string"
+                ));
+            }
+        },
+        Ok(other) => {
+            return failure(format!(
+                "view {index} ({address}): key `icon` must be a string, got {}",
+                other.type_name()
+            ));
+        }
+        Err(error) => {
+            return failure(format!(
+                "view {index} ({address}): cannot read `icon`: {error}"
+            ));
+        }
+    };
+
+    let matches = match read_function(lua, view, "matches") {
+        Ok(Some(function)) => function,
+        Ok(None) => {
+            return failure(format!(
+                "view {index} ({address}): key `matches` must be a function"
+            ));
+        }
+        Err(reason) => return failure(format!("view {index} ({address}): {reason}")),
+    };
+    let init = match read_function(lua, view, "init") {
+        Ok(Some(function)) => function,
+        Ok(None) => {
+            return failure(format!(
+                "view {index} ({address}): key `init` must be a function"
+            ));
+        }
+        Err(reason) => return failure(format!("view {index} ({address}): {reason}")),
+    };
+    let render = match read_function(lua, view, "render") {
+        Ok(Some(function)) => function,
+        Ok(None) => {
+            return failure(format!(
+                "view {index} ({address}): key `render` must be a function"
+            ));
+        }
+        Err(reason) => return failure(format!("view {index} ({address}): {reason}")),
+    };
+    let update = match read_function(lua, view, "update") {
+        Ok(update) => update,
+        Err(reason) => return failure(format!("view {index} ({address}): {reason}")),
+    };
+    let scrape = match view.raw_get::<Value>("scrape") {
+        Ok(Value::Nil) => None,
+        Ok(Value::Table(table)) => match lua.create_registry_value(table) {
+            Ok(key) => Some(key),
+            Err(error) => {
+                return failure(format!(
+                    "view {index} ({address}): cannot keep `scrape`: {error}"
+                ));
+            }
+        },
+        Ok(other) => {
+            return failure(format!(
+                "view {index} ({address}): key `scrape` must be a table, got {}",
+                other.type_name()
+            ));
+        }
+        Err(error) => {
+            return failure(format!(
+                "view {index} ({address}): cannot read `scrape`: {error}"
+            ));
+        }
+    };
+
+    warn_unknown_keys(view, plugin, index, &address, diagnostics);
+
+    Ok(Some(ViewSlot {
+        info: ViewInfo {
+            address,
+            title,
+            icon,
+        },
+        matches,
+        init,
+        render,
+        update,
+        scrape,
+    }))
+}
+
+fn read_string(view: &Table, key: &str) -> Result<Option<String>, String> {
+    match view.raw_get::<Value>(key) {
+        Ok(Value::Nil) => Ok(None),
+        Ok(Value::String(text)) => text
+            .to_str()
+            .map(|text| Some(text.to_string()))
+            .map_err(|_| format!("key `{key}` must be a UTF-8 string")),
+        Ok(other) => Err(format!(
+            "key `{key}` must be a string, got {}",
+            other.type_name()
+        )),
+        Err(error) => Err(format!("cannot read `{key}`: {error}")),
+    }
+}
+
+fn read_function(lua: &Lua, view: &Table, key: &str) -> Result<Option<RegistryKey>, String> {
+    match view.raw_get::<Value>(key) {
+        Ok(Value::Nil) => Ok(None),
+        Ok(Value::Function(function)) => lua
+            .create_registry_value(function)
+            .map(Some)
+            .map_err(|error| format!("cannot keep `{key}`: {error}")),
+        Ok(other) => Err(format!(
+            "key `{key}` must be a function, got {}",
+            other.type_name()
+        )),
+        Err(error) => Err(format!("cannot read `{key}`: {error}")),
+    }
+}
+
+fn warn_unknown_keys(
+    view: &Table,
+    plugin: &PluginId,
+    index: usize,
+    address: &ViewAddress,
+    diagnostics: &Arc<Mutex<DiagnosticStore>>,
+) {
+    for pair in view.pairs::<Value, Value>() {
+        let Ok((key, _)) = pair else {
+            continue;
+        };
+        let name = match &key {
+            Value::String(text) => text.to_string_lossy(),
+            other => {
+                record(
+                    diagnostics,
+                    plugin,
+                    Some(address.view().as_str()),
+                    Severity::Warning,
+                    format!(
+                        "view {index} ({address}): unknown key of type {}",
+                        other.type_name()
+                    ),
+                );
+                continue;
+            }
+        };
+        if !REQUIRED.contains(&name.as_str()) && !OPTIONAL.contains(&name.as_str()) {
+            record(
+                diagnostics,
+                plugin,
+                Some(address.view().as_str()),
+                Severity::Warning,
+                format!("view {index} ({address}): unknown key {name:?}"),
+            );
+        }
+    }
+}
+
+fn record(
+    diagnostics: &Arc<Mutex<DiagnosticStore>>,
+    plugin: &PluginId,
+    view: Option<&str>,
+    severity: Severity,
+    message: String,
+) {
+    let diagnostic = Diagnostic::for_plugin(plugin, Some(Phase::Load), severity, message);
+    let diagnostic = match view {
+        Some(view) => diagnostic.with_view(view),
+        None => diagnostic,
+    };
+    diagnostics
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record(plugin, diagnostic);
+}
+
+fn load_error(plugin: &PluginId, message: impl Into<String>) -> RuntimeError {
+    RuntimeError::Load {
+        plugin: plugin.clone(),
+        message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_and_optional_keys_are_the_documented_sets() {
+        assert_eq!(REQUIRED, ["id", "title", "matches", "init", "render"]);
+        assert_eq!(OPTIONAL, ["icon", "update", "scrape"]);
+    }
+}

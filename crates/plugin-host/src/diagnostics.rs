@@ -87,6 +87,12 @@ impl Diagnostic {
         }
     }
 
+    /// Names the view the event belongs to.
+    pub(crate) fn with_view(mut self, view: impl Into<String>) -> Self {
+        self.view = Some(view.into());
+        self
+    }
+
     /// Attaches a Lua traceback, capped like the message.
     pub(crate) fn with_traceback(mut self, traceback: Option<String>) -> Self {
         if let Some(traceback) = traceback {

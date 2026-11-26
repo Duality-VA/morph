@@ -28,7 +28,7 @@ inclusion: always
 
 ## Environment facts
 
-- Development happens on Windows with PowerShell; CI runs on Linux only, and Windows is verified through the VM harness (`tests/vm/windows/vm.sh`).
+- Development happens on Windows with PowerShell; CI runs on Linux only. From a Linux host, Windows is verified on the developer's Windows machine through `hc` (`tests/windows/windows-test.mjs`), with the QEMU VM (`tests/vm/windows/vm.sh`) as the fallback.
 - Anything that runs inside Kiro (hooks, scripts) must be portable — Node or Rust, not bash-only.
 - Do not hard-code Windows-only path separators in shared crates; `std::path` everywhere.
 
@@ -37,7 +37,7 @@ inclusion: always
 - Contract tests run against every `FileSystemProvider`, including an in-memory fake.
 - Property-based tests cover path normalisation, pagination invariants, and error mapping.
 - Tests never rely on OS enumeration order: sort before asserting.
-- CI runs on Linux only; Windows is verified through the VM harness (`tests/vm/windows/vm.sh`).
+- CI runs on Linux only; Windows is verified with `tests/windows/windows-test.mjs` (fallback: `tests/vm/windows/vm.sh`). The Recycle Bin tests run only with `--trash`, when Windows trash code changes.
 
 ## Quality gates
 

@@ -130,6 +130,13 @@ fn require_does_not_follow_a_link_outside_the_plugin() {
     };
     let (runtime, _responses) = Runtime::start(config);
     let messages = messages(&runtime, "require-ok");
+    if messages.iter().any(|message| {
+        message.contains("untrusted mount point") || message.contains("os error 448")
+    }) {
+        // Windows 11 24H2+ cannot traverse an unprivileged symlink at all; see
+        // the VM README. The escape is refused, just one layer earlier.
+        return;
+    }
     assert!(
         messages
             .iter()

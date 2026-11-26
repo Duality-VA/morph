@@ -3,8 +3,10 @@
 //!
 //! Four things are only observable on a real Windows machine, so this file is
 //! gated behind `MORPH_WINDOWS_TRASH_TESTS` — the VM harness
-//! (`./tests/vm/windows/vm.sh test`) sets it, and on any other Windows machine
-//! each test skips with a printed reason rather than rewriting the registry:
+//! (`./tests/vm/windows/vm.sh test`) always sets it, the dev-machine tool sets it
+//! only for its Recycle Bin group (`tests/windows/windows-test.mjs test --trash`)
+//! because a confirmation dialog may need a person at the desktop, and anywhere
+//! else each test skips with a printed reason rather than rewriting the registry:
 //!
 //! - the **round trip**: an entry trashed through `LocalFs` appears in the
 //!   Recycle Bin under its own name and original parent, and can be purged from
@@ -60,9 +62,9 @@ const VOLUME_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume";
 
 /// The gate: these tests rewrite the user's Recycle Bin configuration and
-/// recycle real items, so they run only when asked for — the VM harness sets
-/// this variable — and `cargo test` on any other Windows machine skips them
-/// with a printed reason instead.
+/// recycle real items, so they run only when asked for — the VM harness and
+/// `windows-test.mjs test --trash` set this variable — and `cargo test` on any
+/// other Windows machine skips them with a printed reason instead.
 const GATE: &str = "MORPH_WINDOWS_TRASH_TESTS";
 
 /// Whether the gate is open; the reason is printed when it is not, so a log

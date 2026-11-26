@@ -1,0 +1,415 @@
+//! Fs_Api tests: scope, limits, phase rules, timeout, and paging.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, VfsPath};
+use engine_fs_local::testing::FakePlatform;
+use plugin_host::{
+    FsAccess, LocationEvent, Phase, PluginId, Responses, Runtime, RuntimeConfig, SessionId,
+    TestValue,
+};
+
+use support::Harness;
+
+fn fs_fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fs")
+}
+
+fn start(fs: Option<FsAccess>) -> (Runtime, Responses) {
+    Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fs_fixtures()],
+        fs,
+        ..RuntimeConfig::default()
+    })
+}
+
+fn id(runtime: &Runtime, plugin: &str) -> PluginId {
+    runtime
+        .plugins()
+        .into_iter()
+        .find(|info| info.id.as_str() == plugin)
+        .expect("known plugin")
+        .id
+}
+
+fn entry(path: VfsPath, name: &str, kind: EntryKind, hidden: bool) -> Entry {
+    Entry {
+        id: EntryId::new(name),
+        path,
+        display_name: name.to_owned(),
+        kind,
+        size: Some(5),
+        modified_at: None,
+        created_at: None,
+        accessed_at: None,
+        readonly: false,
+        hidden,
+        symlink_target: None,
+    }
+}
+
+fn page(path: VfsPath, entries: Vec<Entry>) -> DirectoryPage {
+    DirectoryPage {
+        path,
+        entries,
+        next_cursor: None,
+    }
+}
+
+fn choose(runtime: &mut Runtime, responses: &mut Responses) -> PluginId {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(response) = responses.try_recv() {
+            for event in runtime.observe(&response) {
+                if let LocationEvent::ViewChosen(_) = event {
+                    return id(runtime, "fs-probe");
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no view choice before the deadline"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn field<'a>(value: &'a TestValue, name: &str) -> Option<&'a TestValue> {
+    let TestValue::Table(pairs) = value else {
+        return None;
+    };
+    pairs.iter().find_map(|(key, value)| match key {
+        TestValue::String(key) if key == name.as_bytes() => Some(value),
+        _ => None,
+    })
+}
+
+fn text(value: &TestValue) -> String {
+    match value {
+        TestValue::String(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        other => panic!("not a string: {other:?}"),
+    }
+}
+
+fn string_arg(value: &str) -> TestValue {
+    TestValue::String(value.as_bytes().to_vec())
+}
+
+fn options(pairs: &[(&str, TestValue)]) -> TestValue {
+    TestValue::Table(
+        pairs
+            .iter()
+            .map(|(key, value)| (string_arg(key), value.clone()))
+            .collect(),
+    )
+}
+
+fn call(
+    runtime: &Runtime,
+    plugin: &PluginId,
+    phase: Phase,
+    function: &str,
+    args: &[TestValue],
+) -> TestValue {
+    runtime
+        .test_call_with(plugin, phase, function, args)
+        .expect("test call")
+}
+
+fn code(value: &TestValue) -> Option<String> {
+    field(value, "code").map(text)
+}
+
+fn value_of(value: &TestValue) -> Option<&TestValue> {
+    field(value, "value")
+}
+
+fn error_code(value: &TestValue) -> String {
+    code(value).unwrap_or_else(|| panic!("expected an error table, got {value:?}"))
+}
+
+fn data(runtime: &Runtime, plugin: &PluginId) -> TestValue {
+    runtime.test_data(plugin).expect("test data")
+}
+
+fn entries_of(value: &TestValue) -> &[(TestValue, TestValue)] {
+    let value = value_of(value).unwrap_or(value);
+    let entries = field(value, "entries").expect("entries");
+    let TestValue::Table(pairs) = entries else {
+        panic!("entries is not a table");
+    };
+    pairs
+}
+
+fn id_by_name(data: &TestValue, name: &str) -> SessionId {
+    let TestValue::Table(pairs) = field(data, "entries").expect("entries") else {
+        panic!("entries is not a table");
+    };
+    for (_, entry) in pairs {
+        if text(field(entry, "name").expect("name")) == name {
+            return SessionId::new(text(field(entry, "id").expect("id")));
+        }
+    }
+    panic!("no entry named {name:?}");
+}
+
+fn fake_platform() -> FakePlatform {
+    FakePlatform::builder()
+        .dir("root")
+        .file("root/a.txt", b"hello")
+        .dir("root/sub")
+        .file("root/sub/b.md", b"world")
+        .symlink("root/link.txt", "root/a.txt")
+        .hidden("root/hidden.txt")
+        .build()
+}
+
+fn open_root(runtime: &mut Runtime, responses: &mut Responses, harness: &Harness) -> PluginId {
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime
+        .add_page(page(
+            location.clone(),
+            vec![
+                entry(harness.path("root/a.txt"), "a.txt", EntryKind::File, false),
+                entry(harness.path("root/sub"), "sub", EntryKind::Directory, false),
+                entry(
+                    harness.path("root/link.txt"),
+                    "link.txt",
+                    EntryKind::Symlink,
+                    false,
+                ),
+                entry(
+                    harness.path("root/hidden.txt"),
+                    "hidden.txt",
+                    EntryKind::File,
+                    true,
+                ),
+            ],
+        ))
+        .expect("page");
+    choose(runtime, responses)
+}
+
+#[test]
+fn unissued_ended_and_link_ids_are_out_of_scope() {
+    let harness = Harness::fake(fake_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let plugin = open_root(&mut runtime, &mut responses, &harness);
+    let file = id_by_name(&data(&runtime, &plugin), "a.txt");
+    let link = id_by_name(&data(&runtime, &plugin), "link.txt");
+
+    let unissued = SessionId::new("e999999");
+    for function in ["list", "stat", "read"] {
+        let result = call(
+            &runtime,
+            &plugin,
+            Phase::Update,
+            function,
+            &[string_arg(unissued.as_str())],
+        );
+        assert_eq!(error_code(&result), "OutOfScope", "{function}");
+    }
+
+    let list = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "list",
+        &[string_arg(link.as_str())],
+    );
+    assert_eq!(error_code(&list), "OutOfScope");
+    let read = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "read",
+        &[string_arg(link.as_str())],
+    );
+    assert_eq!(error_code(&read), "OutOfScope");
+    let stat = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg(link.as_str())],
+    );
+    assert!(
+        code(&stat).is_none(),
+        "stat on a link should work: {stat:?}"
+    );
+
+    runtime.close_location();
+    for function in ["list", "stat", "read"] {
+        let result = call(
+            &runtime,
+            &plugin,
+            Phase::Update,
+            function,
+            &[string_arg(file.as_str())],
+        );
+        assert_eq!(error_code(&result), "OutOfScope", "{function} after close");
+    }
+}
+
+#[test]
+fn a_read_over_one_mib_is_too_large_without_a_vfs_call() {
+    let harness = Harness::fake(fake_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let plugin = open_root(&mut runtime, &mut responses, &harness);
+    let file = id_by_name(&data(&runtime, &plugin), "a.txt");
+    let before = harness.calls();
+
+    let result = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "read",
+        &[
+            string_arg(file.as_str()),
+            options(&[("max_bytes", TestValue::Integer(1024 * 1024 + 1))]),
+        ],
+    );
+    assert_eq!(error_code(&result), "TooLarge");
+    assert_eq!(harness.calls(), before, "the Vfs must not be called");
+    let message = text(field(&result, "message").expect("message"));
+    assert!(!message.contains('/'), "{message}");
+}
+
+#[test]
+fn fs_calls_outside_update_and_scrape_run_are_not_available() {
+    let harness = Harness::fake(fake_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let plugin = open_root(&mut runtime, &mut responses, &harness);
+    let file = id_by_name(&data(&runtime, &plugin), "a.txt");
+    let before = harness.calls();
+
+    for phase in [Phase::Load, Phase::Matches, Phase::Init, Phase::Render] {
+        for function in ["list", "stat", "read"] {
+            let result = call(
+                &runtime,
+                &plugin,
+                phase,
+                function,
+                &[string_arg(file.as_str())],
+            );
+            assert_eq!(error_code(&result), "NotAvailable", "{phase}/{function}");
+        }
+    }
+    assert_eq!(harness.calls(), before, "no Vfs call may happen");
+}
+
+#[test]
+fn a_stalled_vfs_times_out_and_the_worker_recovers() {
+    let harness = Harness::stalling_once(fake_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let plugin = open_root(&mut runtime, &mut responses, &harness);
+    let file = id_by_name(&data(&runtime, &plugin), "a.txt");
+
+    let started = Instant::now();
+    let result = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg(file.as_str())],
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(error_code(&result), "Timeout");
+    assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+
+    let result = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg(file.as_str())],
+    );
+    assert!(
+        code(&result).is_none(),
+        "the worker should recover: {result:?}"
+    );
+}
+
+#[test]
+fn fs_without_a_vfs_returns_unsupported() {
+    let (mut runtime, mut responses) = start(None);
+    let harness = Harness::fake(fake_platform());
+    runtime.open_location(harness.path("root"));
+    runtime
+        .add_page(page(harness.path("root"), Vec::new()))
+        .expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let result = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg("e1")],
+    );
+    assert_eq!(error_code(&result), "Unsupported");
+}
+
+#[test]
+fn paging_covers_ten_thousand_entries_exactly_once() {
+    let mut builder = FakePlatform::builder().dir("big");
+    for index in 0..10_000 {
+        builder = builder.file(format!("big/{index:05}.txt"), b"");
+    }
+    let harness = Harness::fake(builder.build());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("big");
+    runtime.open_location(location.clone());
+    runtime.add_page(page(location, Vec::new())).expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let data = data(&runtime, &plugin);
+    let location_data = field(&data, "location").expect("location");
+    let location_id = text(field(location_data, "id").expect("location id"));
+
+    let mut names = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec![string_arg(&location_id)];
+        if let Some(token) = &cursor {
+            args.push(options(&[
+                ("limit", TestValue::Integer(1_000)),
+                ("cursor", string_arg(token)),
+            ]));
+        } else {
+            args.push(options(&[("limit", TestValue::Integer(1_000))]));
+        }
+        let result = call(&runtime, &plugin, Phase::Update, "list", &args);
+        assert!(code(&result).is_none(), "{result:?}");
+        for (_, entry) in entries_of(&result) {
+            names.push(text(field(entry, "name").expect("name")));
+        }
+        let value = value_of(&result).expect("value");
+        match field(value, "cursor") {
+            Some(TestValue::String(bytes)) => {
+                cursor = Some(String::from_utf8_lossy(bytes).into_owned());
+            }
+            _ => break,
+        }
+    }
+
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 10_000);
+    let expected: Vec<String> = (0..10_000).map(|index| format!("{index:05}.txt")).collect();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn a_missing_fs_function_raises() {
+    let harness = Harness::fake(fake_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let plugin = open_root(&mut runtime, &mut responses, &harness);
+    let error = runtime
+        .test_call(&plugin, Phase::Update, "missing")
+        .expect_err("missing function must raise");
+    assert!(error.to_string().contains("fs.not_a_function"), "{error}");
+}
