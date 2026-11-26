@@ -183,8 +183,10 @@ impl EntryModel {
     /// (the same upsert rule as `upsert`), so a page sent twice never lists a
     /// child twice.
     ///
-    /// A removed or renamed expanded folder keeps its children until it is
-    /// collapsed; watch events do not prune expanded folders (R9.9, R9.11).
+    /// Children die with their folder: when an id dies — a Removed entry, or
+    /// the old id of a Renamed one — everything filed under it is dropped
+    /// (`Runtime::apply_event`). A renamed expanded folder stays expanded by
+    /// re-listing it from its new path — MOR-25, once on-demand listing exists.
     pub(crate) fn add_children(&mut self, dir: &SessionId, entries: Vec<(SessionId, Entry)>) {
         for (id, entry) in entries {
             if let Some((owner, position)) = self.child_index.get(&id) {

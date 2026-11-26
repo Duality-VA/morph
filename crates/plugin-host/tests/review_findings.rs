@@ -268,6 +268,97 @@ fn a_readded_child_page_does_not_duplicate_children() {
     );
 }
 
+/// Delete-on-death: when a removed id was an expanded folder, everything
+/// filed under it goes with it — `data.children` and the expanded marker.
+#[test]
+fn children_die_with_a_removed_folder() {
+    let tag = "removed";
+    let (mut runtime, mut responses) = start();
+    runtime.open_location(location(tag));
+    runtime
+        .add_page(page(
+            tag,
+            vec![entry(tag, "folder", EntryKind::Directory, false)],
+            false,
+        ))
+        .expect("page");
+    let plugin = choose_notes(&mut runtime, &mut responses);
+    let folder = first_id(entries_of(&snapshot_of(&runtime, &plugin)));
+    runtime
+        .add_child_page(
+            &folder,
+            DirectoryPage {
+                path: path(tag, "folder"),
+                entries: vec![child_entry(tag, "a.txt", false)],
+                next_cursor: None,
+            },
+        )
+        .expect("child page");
+    let data = snapshot_of(&runtime, &plugin);
+    assert_eq!(child_names(&data, &folder), ["a.txt"]);
+
+    runtime
+        .apply_event(ChangeEvent::Removed {
+            id: EntryId::new("folder"),
+            path: path(tag, "folder"),
+        })
+        .expect("removed");
+
+    let data = snapshot_of(&runtime, &plugin);
+    let children = field(&data, "children").expect("data.children");
+    assert!(
+        field(children, folder.as_str()).is_none(),
+        "the dead folder's children go with it"
+    );
+    assert!(!names(entries_of(&data)).contains(&"folder".to_owned()));
+}
+
+/// Delete-on-death for a rename: the old id dies, so its children go with it;
+/// the renamed folder is listed fresh under its new entry.
+#[test]
+fn children_die_with_a_renamed_folder() {
+    let tag = "renamed";
+    let (mut runtime, mut responses) = start();
+    runtime.open_location(location(tag));
+    runtime
+        .add_page(page(
+            tag,
+            vec![entry(tag, "folder", EntryKind::Directory, false)],
+            false,
+        ))
+        .expect("page");
+    let plugin = choose_notes(&mut runtime, &mut responses);
+    let folder = first_id(entries_of(&snapshot_of(&runtime, &plugin)));
+    runtime
+        .add_child_page(
+            &folder,
+            DirectoryPage {
+                path: path(tag, "folder"),
+                entries: vec![child_entry(tag, "a.txt", false)],
+                next_cursor: None,
+            },
+        )
+        .expect("child page");
+    let data = snapshot_of(&runtime, &plugin);
+    assert_eq!(child_names(&data, &folder), ["a.txt"]);
+
+    runtime
+        .apply_event(ChangeEvent::Renamed {
+            old_id: EntryId::new("folder"),
+            old_path: path(tag, "folder"),
+            new_entry: entry(tag, "moved", EntryKind::Directory, false),
+        })
+        .expect("renamed");
+
+    let data = snapshot_of(&runtime, &plugin);
+    let children = field(&data, "children").expect("data.children");
+    assert!(
+        field(children, folder.as_str()).is_none(),
+        "the old id's children go with it"
+    );
+    assert_eq!(names(entries_of(&data)), ["moved"]);
+}
+
 /// The Data cap: past the cap the Runtime withholds Data and reports it; a
 /// session that shrinks below the cap gets its Data back.
 #[test]

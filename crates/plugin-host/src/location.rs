@@ -300,26 +300,30 @@ impl Runtime {
 
     /// Applies one watch event to the open Location.
     pub fn apply_event(&mut self, event: ChangeEvent) -> Result<Vec<LocationEvent>, RuntimeError> {
-        let session = self
-            .location
-            .session
-            .as_mut()
-            .ok_or_else(|| location_error("no Location_Session is open"))?;
-        if let ChangeEvent::RescanRequired { path } = &event
-            && path != &session.path
-        {
-            return Err(location_error("the rescan is for another folder"));
-        }
+        let dead = {
+            let session = self
+                .location
+                .session
+                .as_mut()
+                .ok_or_else(|| location_error("no Location_Session is open"))?;
+            if let ChangeEvent::RescanRequired { path } = &event
+                && path != &session.path
+            {
+                return Err(location_error("the rescan is for another folder"));
+            }
 
-        let mut ids = self
-            .shared
-            .ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        session.model.apply(&event, &mut ids);
-        drop(ids);
+            let mut ids = self
+                .shared
+                .ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            session.model.apply(&event, &mut ids)
+        };
 
         if matches!(event, ChangeEvent::RescanRequired { .. }) {
+            let Some(session) = self.location.session.as_mut() else {
+                return Ok(Vec::new());
+            };
             session.loading = true;
             let dropped: Vec<SessionId> = session.displayed_records.keys().cloned().collect();
             session.displayed.clear();
@@ -330,6 +334,20 @@ impl Runtime {
             self.send_data(DataUpdate::Selection(Vec::new()));
             self.send_data(DataUpdate::Loading(true));
             return Ok(Vec::new());
+        }
+
+        // Delete-on-death: everything filed under an id that died — a Removed
+        // entry, or the old id of a Renamed one — goes with it, so no child id
+        // outlives the folder that issued it.
+        for dir in &dead {
+            let expanded = self
+                .location
+                .session
+                .as_ref()
+                .is_some_and(|session| session.model.children(dir).is_some());
+            if expanded {
+                self.drop_expanded(dir);
+            }
         }
 
         self.prune_selection();
@@ -390,51 +408,62 @@ impl Runtime {
 
     /// Removes `dir` and every folder expanded under it from Data.
     pub fn collapse(&mut self, dir: &SessionId) -> Result<(), RuntimeError> {
-        let session = self
-            .location
-            .session
-            .as_mut()
-            .ok_or_else(|| location_error("no Location_Session is open"))?;
-        let known = self
-            .shared
-            .ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lookup(dir)
-            .is_some();
-        if !known || session.model.children(dir).is_none() {
-            return Err(location_error("the id does not name an expanded folder"));
+        {
+            let session = self
+                .location
+                .session
+                .as_mut()
+                .ok_or_else(|| location_error("no Location_Session is open"))?;
+            let known = self
+                .shared
+                .ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lookup(dir)
+                .is_some();
+            if !known || session.model.children(dir).is_none() {
+                return Err(location_error("the id does not name an expanded folder"));
+            }
         }
+        self.drop_expanded(dir);
+        self.prune_selection();
+        Ok(())
+    }
 
-        let subtree = session.model.subtree(dir);
-        session.model.collapse(dir);
+    /// Drops `dir`'s subtree from the model and from Data. The caller has
+    /// verified that `dir` names an expanded folder.
+    fn drop_expanded(&mut self, dir: &SessionId) {
         let filters = self.location.filters.clone();
         let mut updates = Vec::new();
         let mut old_children = Vec::new();
-        for gone in &subtree {
-            if let Some(records) = session.displayed_children.remove(gone) {
-                old_children.extend(records.into_iter().map(|record| record.id));
+        {
+            let Some(session) = self.location.session.as_mut() else {
+                return;
+            };
+            let subtree = session.model.subtree(dir);
+            session.model.collapse(dir);
+            for gone in &subtree {
+                if let Some(records) = session.displayed_children.remove(gone) {
+                    old_children.extend(records.into_iter().map(|record| record.id));
+                }
+                updates.push(DataUpdate::Children {
+                    dir: gone.clone(),
+                    ids: None,
+                });
             }
-            updates.push(DataUpdate::Children {
-                dir: gone.clone(),
-                ids: None,
-            });
-        }
 
-        let referenced = session.referenced_ids(&filters);
-        let drops: Vec<SessionId> = old_children
-            .into_iter()
-            .filter(|id| !referenced.contains(id))
-            .collect();
-        if !drops.is_empty() {
-            updates.push(DataUpdate::Drop(drops));
+            let referenced = session.referenced_ids(&filters);
+            let drops: Vec<SessionId> = old_children
+                .into_iter()
+                .filter(|id| !referenced.contains(id))
+                .collect();
+            if !drops.is_empty() {
+                updates.push(DataUpdate::Drop(drops));
+            }
         }
         for update in updates {
             self.send_data(update);
         }
-
-        self.prune_selection();
-        Ok(())
     }
 
     /// Keeps only selected ids that still name an entry in the model or children.

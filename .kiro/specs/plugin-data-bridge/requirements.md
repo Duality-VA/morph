@@ -72,7 +72,7 @@ Terms specific to this spec:
 #### Acceptance Criteria
 
 1. THE `.kiro/specs/plugin-data-bridge/` documents SHALL treat `plugin.md` decisions D1–D12 as settled and SHALL mark every decision that `plugin.md` leaves open as an Addition.
-2. THE `docs/jira_stories/MOR-20-plugin-data-bridge-and-view-selection.md` story SHALL reference this spec and SHALL record that calling `init` belongs to MOR-21.
+2. THE Jira issue `MOR-20` SHALL reference this spec and SHALL record that calling `init` belongs to MOR-21.
 3. THE `.kiro/specs/plugin-runtime/design.md` slice map SHALL reference this spec as the owner of P3 and P4.
 4. THE `.kiro/` directory and every file under it SHALL remain tracked in git.
 
@@ -196,6 +196,7 @@ Terms specific to this spec:
 10. IF the Caller adds a child page for a Session_Id that is not a folder of the open Location_Session, or more than 16 levels below the Location, THEN THE Runtime SHALL reject it with `RuntimeError::Protocol`.
 11. WHEN the Caller collapses an expanded folder THEN THE Runtime SHALL remove that folder and every folder expanded under it from `data.children`.
 12. WHEN the Caller sets the selection THEN THE Runtime SHALL keep only the Session_Ids that name entries in the Entry_Model or in expanded children, and drop the rest.
+13. WHEN an id dies — a `Removed` entry, or the old id of a `Renamed` one — THEN THE Runtime SHALL drop everything filed under it from `data.children`, together with its expanded marker, so no stale id stays reachable. (A renamed expanded folder stays expanded by re-listing it from its new path — owned by MOR-25, which requires on-demand listing.)
 
 ### Requirement 10: Fs_Api rules common to all calls (P-004, §11, §14)
 

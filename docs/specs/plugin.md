@@ -281,6 +281,12 @@ replaces it in place, and a removal keeps the order of the rest. Child pages
 upsert the same way: a re-sent page replaces matching entries in place instead
 of duplicating them.
 
+Children die with their folder: when an id dies — a Removed entry, or the old
+id of a Renamed one — everything filed under it is dropped from
+`data.children` together with its expanded marker, so no stale id stays
+reachable. A renamed expanded folder stays expanded by re-listing it from its
+new path — owned by MOR-25, which requires on-demand listing.
+
 `data.entries` holds at most 100,000 entries (§14). Past the cap the host
 withholds `data` and logs a diagnostic; a session that shrinks below the cap
 gets its `data` back with a fresh snapshot.
