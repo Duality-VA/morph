@@ -11,9 +11,9 @@ state struct, the keyboard map, the display settings, and an example that opens 
 frame on fake data.
 
 These requirements are derived from the design (`design.md` in this directory). They
-adopt the design's recommended defaults in "Decisions to confirm" (D1–D26), including
-every contract-gap resolution G1–G24. If a decision is vetoed, the requirements that
-cite it change with it.
+adopt the design's recommended defaults in "Decisions to confirm" (D1–D27), including
+every contract-gap resolution (G1–G15, G17 and G22–G24; the other G numbers are not
+used). If a decision is vetoed, the requirements that cite it change with it.
 
 Out of scope: templates (MOR-23); primitive rendering, view-area states, dialogs,
 notifications and the diagnostics panel (MOR-24); real data, navigation, launching
@@ -68,6 +68,7 @@ items); tabs and split panes.
 - **Example**: `crates/view-host/examples/frame.rs`, run with `cargo run -p view-host --example frame`.
 - **Quality_Gates**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 - **Windows_VM**: the provisioned Windows test VM driven by `tests/vm/windows/vm.sh`.
+- **Windows_Runner**: `tests/windows/windows-test.mjs`, which runs the suite on the developer's Windows machine from a Linux host; the Windows_VM is its fallback.
 
 ## Requirements
 
@@ -178,7 +179,7 @@ items); tabs and split panes.
 5. THE Field_Ref_Printer SHALL format a `FieldRef` as the string the Field_Ref_Parser accepts for it.
 6. FOR ALL valid `FieldRef` values `r`, THE Field_Ref_Parser SHALL return `r` for the output of the Field_Ref_Printer given `r`, and FOR ALL strings `s` the Field_Ref_Parser accepts, the printed result SHALL equal `s` (round-trip property).
 7. THE View_Model SHALL construct an `ElementId` only from a non-empty string of at most 64 bytes.
-8. WHEN `Fraction::from_f64` receives a finite value, THE View_Model SHALL clamp the value to 0.0 through 1.0 and store it in per-mille; IF the value is NaN, THEN THE View_Model SHALL return `None`.
+8. WHEN `Fraction::from_f64` receives any value other than NaN, including positive and negative infinity, THE View_Model SHALL clamp the value to 0.0 through 1.0 and store it in per-mille; IF the value is NaN, THEN THE View_Model SHALL return `None`.
 9. THE View_Model SHALL give every enum used by the View_Schema an `as_str` returning its Lua_Spelling and a `from_name` parser that round-trips with it.
 
 ### Requirement 8: Actions and selection types
@@ -219,8 +220,8 @@ items); tabs and split panes.
 #### Acceptance Criteria
 
 1. THE Count_Formatter SHALL format a number with an ASCII comma between every group of three digits counted from the right, for example `1,234,567`, and without a separator below 1000.
-2. WHEN `count(n, noun)` is called with `n` equal to 1, THE Count_Formatter SHALL return the grouped number, a space and the noun unchanged, for example `1 item`.
-3. WHEN `count(n, noun)` is called with `n` other than 1, THE Count_Formatter SHALL return the grouped number, a space and the plural of the noun.
+2. WHEN `count(n, noun)` is called with `n` equal to 1, THE Count_Formatter SHALL return the grouped number, a space and the noun with surrounding whitespace trimmed, for example `1 item`.
+3. WHEN `count(n, noun)` is called with `n` other than 1, THE Count_Formatter SHALL return the grouped number, a space and the plural of the noun with surrounding whitespace trimmed.
 4. THE Count_Formatter SHALL form the plural by replacing a final `y` preceded by an ASCII consonant with `ies`, by appending `es` to a noun ending in `s`, `x`, `z`, `ch` or `sh`, and by appending `s` otherwise.
 5. WHEN the noun is empty after trimming whitespace, THE Count_Formatter SHALL return the grouped number alone.
 
@@ -460,8 +461,8 @@ items); tabs and split panes.
 #### Acceptance Criteria
 
 1. THE `.kiro/steering/structure.md` file SHALL list `view-model` in the crate layout with its responsibility, and SHALL update the "Where things belong" table so that a new UI primitive is a `view-model` type, a `view-host` renderer and a plugin API spec entry.
-2. THE `.kiro/steering/tech.md` file SHALL state the dependency rule `app` → `view-host` / `plugin-host` → `view-model`, that `view-model` depends on no workspace crate, Iced, Lua or tokio, that `view-host` and `plugin-host` do not depend on each other, and that the Dependency_Test enforces the rule, and SHALL record the Iced feature set.
-3. THE `docs/specs/view.md` file SHALL contain the resolutions listed in the design's "view.md write-back" table.
+2. THE `.kiro/steering/tech.md` file SHALL state that `view-host` depends on `view-model` and that `plugin-host` may depend on it (MOR-21 adds that edge), that `view-model` depends on no workspace crate, Iced, Lua or tokio, that `view-host` and `plugin-host` do not depend on each other, and that the Dependency_Test enforces these rules for the platform it runs on, and SHALL record the Iced feature set.
+3. THE `docs/specs/view.md` and `docs/specs/plugin.md` files SHALL contain the resolutions listed in the design's "view.md write-back" table, each in the section its row names.
 4. THE comments in the Workspace_Manifest and in `crates/engine-core/tests/unsafe_policy.rs` that count the crates forbidding unsafe code SHALL name every crate that forbids it after this story.
 
 ### Requirement 28: Quality gates and platform verification
@@ -471,6 +472,6 @@ items); tabs and split panes.
 #### Acceptance Criteria
 
 1. THE Quality_Gates SHALL pass on Linux, and the implementation tasks SHALL record the observed command output summary.
-2. THE Quality_Gates SHALL pass on Windows, run in the Windows_VM from a Linux host or with `cargo` directly on a Windows host, and the implementation tasks SHALL record the observed result.
+2. THE Quality_Gates SHALL pass on Windows, run with `cargo` directly on a Windows host, or from a Linux host through the Windows_Runner with the Windows_VM as its fallback, and the implementation tasks SHALL record the observed result and which route ran.
 3. WHEN the Example is run on a Linux desktop session, THE Example SHALL open its window, and the developer SHALL record the observation, or that no Linux desktop session was available, in the "Manual verification (developer)" section of `tasks.md`.
 4. THE developer SHALL record in the "Manual verification (developer)" section of `tasks.md` whether `System` theme followed the Windows app theme when the Example ran on Windows, including whether the first frame was drawn light in dark mode, or state that it was not observed.

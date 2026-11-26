@@ -1,0 +1,111 @@
+//! Embedded fonts, icons and theme files.
+
+use view_model::icon::IconName;
+use view_model::palette::{Palette, ThemeError};
+
+/// The regular Inter face.
+pub const INTER_REGULAR: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/fonts/Inter/Inter-Regular.ttf"
+));
+
+/// The bold Inter face.
+pub const INTER_BOLD: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/fonts/Inter/Inter-Bold.ttf"
+));
+
+const LIGHT_THEME: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/themes/light.toml"
+));
+const DARK_THEME: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/themes/dark.toml"
+));
+
+macro_rules! icon_bytes {
+    ($name:literal) => {
+        &include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/icons/",
+            $name,
+            ".svg"
+        ))[..]
+    };
+}
+
+/// Every icon's embedded SVG bytes.
+pub fn icon_bytes(icon: IconName) -> &'static [u8] {
+    match icon {
+        IconName::Folder => icon_bytes!("folder"),
+        IconName::FolderOpen => icon_bytes!("folder-open"),
+        IconName::File => icon_bytes!("file"),
+        IconName::Link => icon_bytes!("link"),
+        IconName::Image => icon_bytes!("image"),
+        IconName::Video => icon_bytes!("video"),
+        IconName::Audio => icon_bytes!("audio"),
+        IconName::Archive => icon_bytes!("archive"),
+        IconName::Code => icon_bytes!("code"),
+        IconName::Document => icon_bytes!("document"),
+        IconName::Spreadsheet => icon_bytes!("spreadsheet"),
+        IconName::Presentation => icon_bytes!("presentation"),
+        IconName::Pdf => icon_bytes!("pdf"),
+        IconName::Note => icon_bytes!("note"),
+        IconName::Text => icon_bytes!("text"),
+        IconName::Drive => icon_bytes!("drive"),
+        IconName::Removable => icon_bytes!("removable"),
+        IconName::Network => icon_bytes!("network"),
+        IconName::Home => icon_bytes!("home"),
+        IconName::Back => icon_bytes!("back"),
+        IconName::Forward => icon_bytes!("forward"),
+        IconName::Up => icon_bytes!("up"),
+        IconName::Refresh => icon_bytes!("refresh"),
+        IconName::NewFolder => icon_bytes!("new-folder"),
+        IconName::Cut => icon_bytes!("cut"),
+        IconName::Copy => icon_bytes!("copy"),
+        IconName::Paste => icon_bytes!("paste"),
+        IconName::Rename => icon_bytes!("rename"),
+        IconName::Trash => icon_bytes!("trash"),
+        IconName::Eye => icon_bytes!("eye"),
+        IconName::EyeOff => icon_bytes!("eye-off"),
+        IconName::Settings => icon_bytes!("settings"),
+        IconName::Views => icon_bytes!("views"),
+        IconName::Search => icon_bytes!("search"),
+        IconName::Star => icon_bytes!("star"),
+        IconName::Tag => icon_bytes!("tag"),
+        IconName::Calendar => icon_bytes!("calendar"),
+        IconName::ChevronDown => icon_bytes!("chevron-down"),
+        IconName::ChevronRight => icon_bytes!("chevron-right"),
+        IconName::ChevronLeft => icon_bytes!("chevron-left"),
+        IconName::ChevronUp => icon_bytes!("chevron-up"),
+        IconName::Close => icon_bytes!("close"),
+        IconName::More => icon_bytes!("more"),
+        IconName::Warning => icon_bytes!("warning"),
+        IconName::Check => icon_bytes!("check"),
+    }
+}
+
+/// The assets embedded in the binary.
+#[derive(Debug, Clone)]
+pub struct Assets {
+    /// The light palette.
+    pub light: Palette,
+    /// The dark palette.
+    pub dark: Palette,
+}
+
+impl Assets {
+    /// Parses both bundled theme files.
+    pub fn load() -> Result<Self, ThemeError> {
+        Ok(Self {
+            light: Palette::from_toml(LIGHT_THEME)?,
+            dark: Palette::from_toml(DARK_THEME)?,
+        })
+    }
+
+    /// The embedded SVG bytes for `icon`.
+    pub fn icon(&self, icon: IconName) -> &'static [u8] {
+        icon_bytes(icon)
+    }
+}

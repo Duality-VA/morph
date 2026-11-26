@@ -258,12 +258,14 @@ section.
   - [ ] 15.1 `.kiro/steering/structure.md`: add `view-model` to the layout and the
     "Where things belong" rows
     - _Requirements: 27.1_
-  - [ ] 15.2 `.kiro/steering/tech.md`: the dependency rule, the standalone-`view-model`
-    rule, the no-mutual-dependency rule, the test that enforces them, and the Iced
-    feature set
+  - [ ] 15.2 `.kiro/steering/tech.md`: the dependency rule (`view-host` → `view-model`
+    now; `plugin-host` → `view-model` allowed, added by MOR-21), the
+    standalone-`view-model` rule, the no-mutual-dependency rule, the test that enforces
+    them per platform, and the Iced feature set
     - _Requirements: 27.2_
-  - [ ] 15.3 `docs/specs/view.md`: apply every row of the design's "view.md write-back"
-    table
+  - [ ] 15.3 `docs/specs/view.md` and `docs/specs/plugin.md`: apply every row of the
+    design's "view.md write-back" table except §10, which task 16.2 writes once the
+    simulator outcome is known
     - _Requirements: 27.3_
   - [ ] 15.4 Update the crate-count comments in the root `Cargo.toml` and
     `crates/engine-core/tests/unsafe_policy.rs` to name every crate that forbids unsafe
@@ -282,13 +284,15 @@ section.
     `TextFocusResolved`. The sidebar and the view area sit inside a `mouse_area` that
     sends `RegionPressed` for presses no child widget captured
     - _Requirements: 5.5, 5.6, 5.7, 5.8, 14.1, 14.3, 14.4, 14.7, 14.8, 17.3, 17.5, 18.1, 19.7, 20.3, 21.8, 21.9, 21.11, 22.7, 22.10, 23.9, 24.1, 24.2, 24.3, 24.4, 24.5_
-  - [ ]* 16.2 Headless `iced_test` smoke tests: the frame builds at 900 × 560 in both
+  - [ ] 16.2 Headless `iced_test` smoke tests: the frame builds at 900 × 560 in both
     themes and every font scale; `Home` and the status item-count text are found; an
     enabled toolbar click yields its message and a disabled one yields none. If the
     simulator needs a GPU in CI, set `ICED_TEST_BACKEND=tiny-skia` in
-    `.github/workflows/ci.yml`, as Iced's own CI does; if it still cannot run, record the
-    cause here and keep the pure tests as evidence
-    - _Requirements: 25.1, 25.2, 25.3_
+    `.github/workflows/ci.yml` and `bitbucket-pipelines.yml`, as Iced's own CI does; if
+    it still cannot run, record the cause here and keep the pure tests as evidence.
+    Either way, write the outcome into `docs/specs/view.md` §10 (the design's
+    write-back row for §10)
+    - _Requirements: 25.1, 25.2, 25.3, 27.3_
 
 - [ ] 17. Frame example (`crates/view-host/examples/frame.rs`)
   - A fake folder tree and fake places for the host platform; `iced::application` wired to
@@ -303,14 +307,23 @@ section.
   - _Requirements: 5.3, 14.2, 14.4, 26.1, 26.2, 26.3, 26.4, 26.5_
 
 - [ ] 18. Final checkpoint — quality gates
-  - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
-    warnings` and `cargo test --workspace --locked` (as CI does) on this host and record
-    the observed result. On a Windows host this is the Windows run; on a Linux host also
-    run `tests/vm/windows/vm.sh test` for Windows
+  - Run `cargo fmt --all -- --check`,
+    `cargo clippy --workspace --all-targets -- -D warnings` and
+    `cargo test --workspace --locked` (as CI does) on this host and record the observed
+    result. On a Windows host this is the Windows run: record that it was plain `cargo`
+    on the Windows dev machine (AGENTS.md), because MOR-22's acceptance criterion names
+    the Windows VM. On a Linux host, run Windows through
+    `node tests/windows/windows-test.mjs test`, which tests the pushed commit (push
+    first, only with the user's go-ahead), with `tests/vm/windows/vm.sh test` as the
+    fallback
   - Linux: record the result of the `Test and lint (Linux)` job in
     `.github/workflows/ci.yml` for this branch, or of the same commands on a Linux
     machine. The job runs only after a push to GitHub: ask the user, and never push
-    without their go-ahead. If no Linux result exists yet, record that
+    without their go-ahead.
+    If no Linux result exists yet, record that. Both Linux jobs install
+    `libxkbcommon-dev`, which Iced needs. If another system library is missing, add it
+    to `.github/workflows/ci.yml` and `bitbucket-pipelines.yml` and report it
+    (`libgtk-3-dev` is only for Iced's `rfd` dialogs, which Morph does not use)
   - Do not run `cargo run -p view-host --example frame`; it opens a window and would
     block. `cargo test` and clippy `--all-targets` already build it
   - Ensure all tests pass, ask the user if questions arise
@@ -322,10 +335,34 @@ These checks need a person at a desktop. Record each result here.
 
 - Linux: run `cargo run -p view-host --example frame` in a Linux desktop session and
   confirm the window opens (MOR-22 acceptance criterion; Requirement 28.3). Result:
-  not yet run.
+  not yet run. The development host for this pass is Windows (AGENTS.md), so no Linux
+  desktop session was available.
 - Windows: run the example with the Windows app theme set to dark, then to light, and
   confirm the `System` theme follows it, including whether the first frame is drawn
-  light in dark mode (Requirement 28.4). Result: not yet run.
+  light in dark mode (Requirement 28.4). Result: not yet run. The GUI was not opened
+  during this pass, so neither the follow behaviour nor the first-frame colour was
+  observed.
+
+## Final checkpoint record (task 18)
+
+Host: Windows (`win32`), plain `cargo` from the repository root, as AGENTS.md directs
+for a Windows host. This is the Windows quality-gate run required by Requirement 28.2
+(the Windows VM route is for Linux hosts only).
+
+| Command | Observed result |
+|---|---|
+| `cargo fmt --all -- --check` | Passed, no output (exit 0) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Passed (exit 0). Cargo prints pre-existing `unused_dependencies` notes for `crates/app` and `engine-platform-linux`; they come from Cargo's own lint, not rustc, and do not fail the gate |
+| `cargo test --workspace --locked` | Passed (exit 0). Every suite reports 0 failed; `view-host` has 49 unit, 3 asset and 4 headless tests; `view-model` has 77 unit and 2 dependency-direction tests. Two tests are ignored by design: `cross_volume_move_manual` (needs a second volume via `MORPH_XVOL_DIR`) and `measure_the_lua_cost_of_data` (a manual Lua measurement) |
+| `cargo build -p view-host --example frame` | Passed (exit 0). Built, not run: the example opens a window (task 17) |
+
+Linux (Requirement 28.1): no result yet. The `Test and lint (Linux)` job runs only
+after a push to GitHub, and this branch has not been pushed in this pass. There is no
+Linux machine available here either, so no local Linux result exists. Both Linux jobs
+install `libxkbcommon-dev`; the GitHub test steps (Linux and Windows) and the Bitbucket
+Linux job now also set `ICED_TEST_BACKEND=tiny-skia` so the headless `iced_test`
+simulator uses the software renderer on a GPU-less runner. The first CI run on a pushed
+commit will supply the recorded Linux result.
 
 ## Notes
 
@@ -333,7 +370,8 @@ These checks need a person at a desktop. Record each result here.
   tasks skips them. These test sub-tasks are required because each proves a MOR-22
   acceptance criterion or a requirement that names a test: 3.4 (contrast), 9.3
   (breadcrumbs), 10.3 (status bar and keymap), 11.2 (toolbar), 12.2 (settings and
-  reducer) and 14.4 (icon manifest and licence files).
+  reducer), 14.4 (icon manifest and licence files) and 16.2 (headless smoke tests,
+  whose outcome answers one of the story's open questions and goes into view.md §10).
 - Code tasks run one at a time. Every code task compiles the same crates, so a
   half-finished module from a parallel task would break the others' builds. Only the
   asset downloads (14.1, 14.2) and the documentation edits (15.1–15.4) share a wave,
@@ -345,6 +383,9 @@ These checks need a person at a desktop. Record each result here.
   files but write no code.
 - The quality-gate task records real output; never report a gate as passing unless it was
   observed (hackathon.md claims policy).
+- `iced::system::theme()` is a `Task` while `iced::system::theme_changes()` is a
+  `Subscription`, so `frame::ui::subscription` carries the changes and the frame exposes
+  `frame::ui::system_theme()` for the application's boot task; the example uses it.
 
 ## Task Dependency Graph
 
@@ -409,3 +450,20 @@ These checks need a person at a desktop. Record each result here.
   ]
 }
 ```
+
+## Review findings
+
+Checked after task 10. This section records gaps that are not already covered by a
+numbered task, so a later review does not have to rediscover them.
+
+| Item | Status | Action |
+|---|---|---|
+| `FrameCommand`, crate-root re-exports, `Place` module placement, `TOOLBAR_SEPARATOR_WIDTH`, stronger properties 9/10/11/13, and out-of-range year tests | Closed | Fixed before task 10 |
+| `count` trims the noun's surrounding whitespace | Closed | Requirement 10.2/10.3 and the design's count rule now say the trimmed noun; the implementation already matches |
+| `crates/view-model/proptest-regressions/format.txt` | Closed | Kept as a regression seed; the case now passes |
+| Iced Linux system package | Closed | `libxkbcommon-dev` is installed in both Linux jobs; task 18 is no longer conditional |
+| Headless tests on a GPU-less Linux runner | Closed | The CI test steps set `ICED_TEST_BACKEND=tiny-skia`, which `iced_test` 0.14 reads; the first CI result needs a pushed commit |
+| Manual Linux window and Windows theme checks | Pending developer | Not observed in this pass: the host is Windows with no Linux desktop session, and the GUI was not opened. Recorded in "Manual verification (developer)" |
+| Layout decisions that need the real window width | Closed | `frame::ui` wraps the toolbar and the path bar in `iced::widget::Responsive`, so `label_mode` and the breadcrumb `collapse` receive the actual available width at layout. The pure functions and their 900/1200 tests are unchanged |
+| Ctrl+L left the focused region unchanged | Closed (final review) | `enter_path_edit` now sets `FocusRegion::PathBar` (Requirement 22.8); `edit_path_command_focuses_the_path_bar` regression test added |
+| Pressing a popover card's own background closes it | Open (follow-up) | Iced 0.14 has no event-opaque wrapper and `mouse_area` captures only when it emits a message, and the design's `FrameMessage` has no no-op variant, so the full-window dismiss layer also sees presses on the card's padding or title. Buttons inside the card are unaffected. MOR-24's overlay work can close this |

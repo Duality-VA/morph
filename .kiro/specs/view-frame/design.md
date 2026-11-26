@@ -562,7 +562,7 @@ pub struct FixedOffset(i32);
 | Function | Rule |
 |---|---|
 | `size` | `bytes < 1000` → `"{bytes} B"`. Otherwise pick the largest unit `k` (kB, MB, GB, TB, PB, EB; 1000-based) with `bytes ≥ 1000^k`, compute tenths = round-half-up(bytes × 10 / 1000^k) in `u128`. Tenths < 1000 → one decimal (`"12.4 MB"`); tenths ≥ 1000 → whole number = round-half-up(bytes / 1000^k), computed from the byte count, never from the rounded tenths (`"123 MB"`; `999_499` B → `"999 kB"`). If rounding reaches 1000 whole units, promote to the next unit (`999_950` B → `"1.0 MB"`). Decimal point is `.` |
-| `count` | `group_digits(n)` + `" "` + noun, singular when `n == 1`. Plural: noun ending in consonant + `y` → `ies`; ending in `s`, `x`, `z`, `ch`, `sh` → `es`; otherwise `s`. ASCII rules only; irregular nouns are not supported. Empty noun after trimming → just the number |
+| `count` | `group_digits(n)` + `" "` + the trimmed noun, singular when `n == 1`. Plural: noun ending in consonant + `y` → `ies`; ending in `s`, `x`, `z`, `ch`, `sh` → `es`; otherwise `s`. ASCII rules only; irregular nouns are not supported. Empty noun after trimming → just the number |
 | `date` | local = ms + offset (saturating); proleptic Gregorian civil date from `local.div_euclid(86_400_000)`; `YYYY-MM-DD HH:MM`, 24-hour, no seconds. Years outside 0..=9999 print with at least four digits and a leading `-` when negative. Total for every `i64` |
 | `relative` | `d = now − ms` (saturating). `|d| < 45 s` → `"just now"`. Otherwise with `a = |d|`: `< 90 s` → 1 minute; `< 45 min` → round(a / 1 min) minutes; `< 90 min` → 1 hour; `< 22 h` → round(a / 1 h) hours; `< 36 h` → 1 day; `< 26 d` → round(a / 1 d) days; `< 46 d` → 1 month; `< 320 d` → round(a / 30.4375 d) months; else max(1, round(a / 365.25 d)) years. Past: `"{count} ago"`; future: `"in {count}"`, with `count` from the `count` rules. Integer millisecond arithmetic, round-half-up |
 
@@ -585,8 +585,13 @@ read of the OS zone database, so it belongs to the app shell (MOR-25) and is pas
 pub fn name_matches(name: &str, query: &str) -> bool;
 ```
 
-The frame owns the filter text; MOR-25 applies `name_matches` before entries reach a
-plugin (plugin.md §4 step 2). The example applies it to its fake folder.
+The frame owns the filter text. `plugin-host` already filters entries (MOR-20,
+plugin.md §7.3), but its matcher follows a different rule: it does not trim the query,
+and it lowercases whole strings with `str::to_lowercase`, so the query `Σ` misses the
+name `ΑΣ`, whose final sigma lowercases to `ς`. There must be one rule, and this
+function is it (decision D27): MOR-21, which adds the `plugin-host` → `view-model`
+edge, switches that matcher to `name_matches`. The example applies `name_matches` to
+its fake folder.
 
 ### Component: `view-host::frame::state`
 
@@ -1679,9 +1684,12 @@ Each failure names the crate and the path of packages that pulled the forbidden 
 
 The example is run by hand on Linux and on Windows ("Manual verification (developer)" in
 tasks.md); agents never launch it, because it opens a window. The quality gates run on
-the developer's host (plain `cargo` on Windows, `tests/vm/windows/vm.sh test` from a
-Linux host) and on Linux through the `Test and lint (Linux)` job in
-`.github/workflows/ci.yml`. Results are recorded in the tasks file.
+the developer's host (plain `cargo` on a Windows host; from a Linux host,
+`node tests/windows/windows-test.mjs test`, with `tests/vm/windows/vm.sh test` as the
+fallback) and on Linux through the `Test and lint (Linux)` job in
+`.github/workflows/ci.yml`. Both Linux CI definitions install `libxkbcommon-dev`,
+which Iced needs; `libgtk-3-dev` is only for Iced's `rfd` examples and is not
+installed. Results are recorded in the tasks file.
 
 ## Performance Considerations
 
@@ -1727,9 +1735,9 @@ Linux host) and on Linux through the `Test and lint (Linux)` job in
 | Breadcrumb tests: Home-relative, collapse keeps first and last two, Windows drive root | `breadcrumbs`, `collapse`, `LocationPath` | Unit tests (task 9.3); Property 15 |
 | Status bar text: no selection, mixed selection, operation running, Live / Not live | `frame::status` | Unit tests (task 10.3) |
 | Keyboard map tests cover every §4.7 row, including Backspace in a text field | `KEYMAP`, `resolve` | 19 row tests (task 10.3); Property 17 |
-| Theme or font-scale switch re-renders without rebuilding app state | `reduce` settings branch; `view()` reads settings | Settings unit tests (task 12.2); Property 16; optional simulator smoke test in both themes (task 16.2) |
+| Theme or font-scale switch re-renders without rebuilding app state | `reduce` settings branch; `view()` reads settings | Settings unit tests (task 12.2); Property 16; simulator smoke test in both themes (task 16.2) |
 | The example opens on Linux | `examples/frame.rs` | Checked by hand: "Manual verification (developer)" in tasks.md |
-| Workspace builds and tests in the Windows VM | — | Task 18: plain `cargo` on a Windows host, or `tests/vm/windows/vm.sh test` from a Linux host; record |
+| Workspace builds and tests in the Windows VM | — | Task 18: plain `cargo` on a Windows host (AGENTS.md), or from a Linux host `node tests/windows/windows-test.mjs test` with `tests/vm/windows/vm.sh test` as the fallback; record which route ran |
 | Font and icon licences committed under `assets/` | Assets table | `assets/fonts/Inter/OFL.txt`, `assets/icons/LICENSE`; the asset test (task 14.4) asserts both exist |
 | fmt, clippy, test pass on Linux and in the VM | — | Task 18: Windows on the developer's host, Linux from the `Test and lint (Linux)` CI job; record real output |
 
@@ -1765,11 +1773,13 @@ Recommended defaults. Veto or change any before implementation starts.
 | D24 | Toolbar Delete button | Trash (the Delete key); permanent delete only by Shift+Delete | Matches §4.5: the destructive path always asks (dialog in MOR-24) |
 | D25 | History ownership (G23) | The host keeps the navigable history; the frame's `History` drives Back and Forward enablement only and follows `Navigated.how` | `LocationPath` is display-only, so only the host can turn a history entry back into a `VfsPath` |
 | D26 | Focus region (G24) | Path-bar interactions move the ring to the path bar; `RegionPressed` covers uncaptured presses in the sidebar and view area and presses handled by templates (MOR-23); clicking into the filter without typing does not move it | Keeps the ring truthful for mouse users without a custom widget; Iced 0.14's `text_input` has no focus callback |
+| D27 | One name-filter rule (G12) | `view_model::filter::name_matches` is the rule for both hosts; MOR-21 switches `plugin-host`'s matcher, merged in MOR-20 with no trim and `str::to_lowercase`, to it | Two implementations give different results; the per-character rule also finds `Σ` in `ΑΣ` |
 
 ## view.md write-back
 
-These resolutions belong in the long-term contract. Writing them is task 15; until
-then this design is the record.
+These resolutions belong in the long-term contract. Task 15.3 writes them, except the
+§10 row, which task 16.2 writes once the simulator outcome is known; until then this
+design is the record.
 
 | view.md section | Write back |
 |---|---|
@@ -1784,15 +1794,20 @@ then this design is the record.
 | §5.3 | The icon name list as `IconName` |
 | §6.1 | Field-name grammar (G13) |
 | §7 | A container's `tone` (`surface`, `raised`, `none`) selects its fill, a different list from the text and icon tones of §3.1 (`SurfaceTone` and `Tone` in `view-model`) |
-| §8 | `view-model` dependency rule (G5); Iced features (D3); theme loading (G6); add the shared formatters (`size`, `count`, `date`, `relative`) and the name filter to `view-model`'s contents list |
-| §10 | Headless-test outcome (D4) |
+| §8 | `view-model` dependency rule (G5); Iced features `tokio` and `svg`, with `image` deferred to V-019 (D3); theme loading (G6); add the shared formatters (`size`, `count`, `date`, `relative`) and the name filter to `view-model`'s contents list |
+| §10 | Headless-test outcome (D4), written by task 16.2 once it is known |
 | §13 | Close "font family and icon set" and "Windows theme detection" with the evidence above |
+| plugin.md §7.3 | The name-filter sentence points to `view-model`'s `name_matches` (G12, D27), and notes that `plugin-host` adopts it in MOR-21 |
 | plugin.md §11 | Formatter definitions (G1) — a pointer from `fmt` to `view-model::format` |
 
 ## Follow-ups (not in this story)
 
 - MOR-21: bind `fmt.*` to `view-model::format`; define the 4 KiB action-size measure;
   enforce `FieldName` in `scrape.fields`.
+- MOR-21: switch `plugin-host`'s name-filter matcher to `name_matches` (D27), with
+  tests for the query `Σ` against `ΑΣ` and for a query with surrounding spaces. Give a
+  view whose `icon` is not an `IconName` the `views` icon and a diagnostic, because
+  `ViewChoice.icon` is an `IconName`.
 - MOR-25: system time zone (`ZoneOffsets` implementation), roots refresh on focus,
   measured breadcrumb widths if estimates prove poor, storing `DisplaySettings`.
 - Keyboard operation inside the sidebar and path bar regions (arrow keys, Enter), and a

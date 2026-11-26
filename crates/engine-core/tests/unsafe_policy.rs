@@ -2,9 +2,9 @@
 //! and the list of files allowed to relax `unsafe_code`.
 //!
 //! `unsafe` is denied for the whole workspace by the root `Cargo.toml`, and
-//! `engine-core`, `engine-fs-local` and `engine-platform-linux` additionally
-//! `forbid` it in their crate roots. Three files relax the lint, because `std`
-//! cannot make the calls they need:
+//! `engine-core`, `engine-fs-local`, `engine-platform-linux`, `plugin-host`,
+//! `view-model` and `view-host` additionally `forbid` it in their crate roots.
+//! Three files relax the lint, because `std` cannot make the calls they need:
 //!
 //! ```text
 //! crates/engine-platform-windows/src/volumes.rs
@@ -45,7 +45,7 @@
 //! 2. Put a `// SAFETY:` comment directly above every `unsafe` block in that
 //!    file, explaining the invariant that makes the block sound. Clippy's
 //!    `undocumented_unsafe_blocks` (denied at workspace level) requires it.
-//! 3. If the crate root is one of the three that `forbid(unsafe_code)`, lower
+//! 3. If the crate root is one of the six that `forbid(unsafe_code)`, lower
 //!    it to `deny(unsafe_code)` and relax the lint in that one module, exactly
 //!    as `engine-platform-windows/src/volumes.rs` does.
 //! 4. Update this comment and the test's doc so the next reader knows why the

@@ -1,0 +1,18 @@
+# Morph dark palette. Every key is required; values are #RRGGBB.
+schema = 1
+mode = "dark"
+
+[colors]
+background = "#17191C"
+surface = "#1F2226"
+surface_alt = "#2B2F35"
+border = "#3A3F46"
+text = "#E6E8EB"
+text_muted = "#A3AAB5"
+accent = "#6EA8FE"
+on_accent = "#0B1220"
+selection = "#1E3A5F"
+on_selection = "#E6EEF9"
+danger = "#F97066"
+warning = "#F5B83D"
+success = "#47CD89"

@@ -55,20 +55,42 @@ name them (`tone = "muted"`) and never see the values.
 |---|---|---|
 | Colour (semantic) | `background`, `surface`, `surface_alt`, `border`, `text`, `text_muted`, `accent`, `on_accent`, `selection`, `on_selection`, `danger`, `warning`, `success` | Light and dark palettes in `assets/themes/light.toml` and `dark.toml` |
 | Tone (for plugins) | `default`, `muted`, `accent`, `danger`, `warning`, `success` | Map to the colours above |
-| Text size | `xs` 11, `sm` 12, `md` 13 (base), `lg` 15, `xl` 18 | Points, multiplied by the font-scale setting |
+| Text size | `xs` 11, `sm` 12, `md` 13 (base), `lg` 15, `xl` 18 | Logical pixels at 100 %, rounded half up; each is multiplied by the font-scale setting; line height is 1.3× |
 | Weight | `regular`, `bold` | |
 | Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 | Pixels, on a 4 px grid |
 | Radius | `sm` 4, `md` 6 | Pixels |
 | Row height | compact 24, comfortable 32 | Pixels, from the density setting |
 
-**Font.** One bundled sans-serif family, so Linux and Windows look the same
-whatever is installed. It must carry an open font licence such as the SIL Open
-Font License; the exact family is chosen in slice V1 and its licence file is
-committed under `assets/fonts/`.
+The light and dark palette values are:
 
-**Icons.** One bundled SVG icon set under `assets/icons/`, with a licence
-compatible with MIT (for example ISC), chosen in V1. The frame and plugins use
-the same icons by name (§5.3).
+| Token | Light | Dark |
+|---|---|---|
+| `background` | `#FFFFFF` | `#17191C` |
+| `surface` | `#F5F6F8` | `#1F2226` |
+| `surface_alt` | `#E8EBEF` | `#2B2F35` |
+| `border` | `#D0D4DB` | `#3A3F46` |
+| `text` | `#1B1F24` | `#E6E8EB` |
+| `text_muted` | `#596170` | `#A3AAB5` |
+| `accent` | `#1F5FBF` | `#6EA8FE` |
+| `on_accent` | `#FFFFFF` | `#0B1220` |
+| `selection` | `#D3E3FA` | `#1E3A5F` |
+| `on_selection` | `#0B1F3F` | `#E6EEF9` |
+| `danger` | `#B42318` | `#F97066` |
+| `warning` | `#8A5300` | `#F5B83D` |
+| `success` | `#1A7431` | `#47CD89` |
+
+Text sizes scale as `(base × percent + 50) / 100`; spacing, radius, row heights
+and frame metrics do not scale.
+
+Contrast target: WCAG 2.x AA, 4.5:1 for text tokens on every fill they use and
+3:1 for the focus ring and text-field border. Dividers and disabled controls are
+exempt.
+
+**Font.** Inter 4.1, static Regular and Bold TTFs, SIL Open Font License 1.1,
+bundled under `assets/fonts/Inter/` with the licence as `OFL.txt`.
+
+**Icons.** Tabler Icons 3.53.0, outline style, MIT, bundled under
+`assets/icons/`; the frame and plugins use the same icons by name (§5.3).
 
 ### 3.2 User display settings
 
@@ -82,6 +104,12 @@ the same icons by name (§5.3).
 
 Settings apply immediately to the frame and the view area without reloading any
 plugin. They are stored by the shell (Integration).
+
+The theme, font scale and density are edited in a popover opened from the
+toolbar's Settings control; sidebar width is set by dragging the divider. A
+`system` theme with no platform preference resolves to light. The frame holds and
+toggles show-hidden and sends `ShowHiddenChanged`; the host applies it to listings
+and stores it (Integration).
 
 **Theme packages (Should).** A plugin directory may contain a data-only
 `theme.toml` that overrides colour tokens, the default font scale, and density.
@@ -108,6 +136,10 @@ ranges above; layout and positions do not change. No Lua runs for a theme.
   sidebar 220 px                                    minimum window 900 × 560
 ```
 
+The toolbar is 44 logical pixels high, the path bar 36 and the status bar 28.
+The default window is 1200 × 760; the minimum is 900 × 560. These frame metrics
+do not scale; the density setting changes row heights only.
+
 ### 4.1 Toolbar
 
 | Group | Controls | Enabled when |
@@ -122,6 +154,11 @@ ranges above; layout and positions do not change. No Lua runs for a theme.
   first (`plugin.md` §8), each with its icon and title. The active view is checked.
 - Every button has a tooltip naming its keyboard shortcut (§4.7).
 - Disabled buttons stay visible, so the toolbar never shifts.
+- With no location yet, Up, Refresh and New folder are disabled.
+- When the labelled controls do not fit, every label drops together to icon-only;
+  icons and tooltips remain.
+- Delete is Trash. Permanent delete is Shift+Delete only.
+- The host owns the navigable history; Back and Forward follow it.
 
 ### 4.2 Path bar
 
@@ -137,6 +174,14 @@ ranges above; layout and positions do not change. No Lua runs for a theme.
   case-insensitive substring match on the name. It is host-owned and applies to
   every view: the host filters entries before they reach the plugin, without
   listing the folder again. Navigating clears it.
+- Collapse hides the smallest leftmost middle range that makes the rest fit; the
+  first crumb and the last two always stay. A crumb's width is estimated as
+  characters × 0.58 × text size + 16 px padding, plus 20 px for the Home or root
+  icon.
+- The first crumb is `/`, `C:` or `\\server\share`. A leading `\\?\` is dropped
+  and `\\?\UNC\` becomes `\\`.
+- The filter trims the query and compares per-character lowercase substrings; an
+  empty trimmed query matches everything.
 
 ### 4.3 Places sidebar
 
@@ -157,6 +202,13 @@ ranges above; layout and positions do not change. No Lua runs for a theme.
 |---|---|
 | Left | `42 items` (after the hidden and filter rules); with a selection, `3 selected · 12.4 MB`. Size sums the selected **files**; selected folders are counted by name (`· 2 folders`), not sized, because sizing a folder means reading everything inside it |
 | Right | Operation progress with Cancel (§4.5) · scrape progress (`Reading notes 120 / 400`) · plugin issues badge (`2 issues`, opens the diagnostics panel) · watch state (`● Live`, or `Not live` with a tooltip when watching is unsupported for the location) |
+
+The left text starts with `count(item_count, "item")`. With a selection it appends
+` · N selected`, then the selected files' size when files are selected, then
+` · count(folders, "folder")` when folders are selected. Operation progress uses
+floor(bytes_done × 100 / bytes_total), or floor(items_done × 100 / items_total)
+when bytes total is zero, clamped to 0–100 and omitted when both totals are zero;
+` · +N queued` follows it. The Retry control also cites `plugin.md` §15.
 
 **Diagnostics panel.** A drawer that slides up over the bottom of the view area.
 It lists plugin, view, phase, message, and time, newest first, with a Retry
@@ -194,21 +246,39 @@ report the click; plugins cannot add entries in v1.
 **Frame shortcuts.** These work whatever has focus, except inside a text field,
 where text editing keys win.
 
-| Keys | Action |
-|---|---|
-| Alt+← / Alt+→ | Back / forward |
-| Alt+↑, Backspace | Up |
-| F5 | Refresh (list the location again) |
-| Ctrl+L | Edit the path |
-| Ctrl+F | Focus the filter |
-| Ctrl+H | Show / hide hidden files |
-| Ctrl+A | Select all entries in the location |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
-| F2 | Rename |
-| Delete / Shift+Delete | Trash / delete permanently |
-| Ctrl+Shift+N | New folder |
-| Esc | Close the dialog, else clear the filter, else clear the selection |
-| Tab / Shift+Tab | Move focus between sidebar, path bar, and view area |
+| # | Keys | Action | Inside a text field | Repeats |
+|---|---|---|---|---|
+| 1 | Alt+Left | Back | Fires | yes |
+| 2 | Alt+Right | Forward | Fires | yes |
+| 3 | Alt+Up | Up | Fires | yes |
+| 4 | Backspace | Up | Text wins | yes |
+| 5 | F5 | Refresh | Fires | no |
+| 6 | Ctrl+L | Edit path | Fires | no |
+| 7 | Ctrl+F | Focus filter | Fires | no |
+| 8 | Ctrl+H | Show / hide hidden | Fires | no |
+| 9 | Ctrl+A | Select all entries | Text wins | no |
+| 10 | Ctrl+C | Copy | Text wins | no |
+| 11 | Ctrl+X | Cut | Text wins | no |
+| 12 | Ctrl+V | Paste | Text wins | no |
+| 13 | F2 | Rename | Text wins | no |
+| 14 | Delete | Trash | Text wins | no |
+| 15 | Shift+Delete | Delete permanently | Text wins | no |
+| 16 | Ctrl+Shift+N | New folder | Fires | no |
+| 17 | Esc | Esc cascade | Fires | no |
+| 18 | Tab | Focus next region | Fires (leaves the field) | yes |
+| 19 | Shift+Tab | Focus previous region | Fires | yes |
+
+Matching is exact on the key and all four modifiers (Ctrl, Alt, Shift and the
+logo/Windows key). Character keys use Iced's logical key, lowercased. Selection
+and clipboard commands never fire while a text field has focus; navigation and
+frame-wide commands do. Auto-repeat applies only to the navigation and Tab rows.
+
+Esc closes the open popover, else cancels path editing, else clears the filter,
+else clears the selection. Tab cycles Sidebar → Path bar → View area → Sidebar
+and leaves a focused text field; the focused region also follows path-bar presses
+and uncaptured presses in the sidebar or view area. When a text-wins key is not
+captured, the shell asks whether the filter (and the path editor, when active)
+has focus; no answer means a text field is considered focused.
 
 **Template keys** (§6.1) work inside the view area.
 
@@ -251,8 +321,8 @@ agrees on what a PDF looks like:
 | `drive`, `removable`, `network`, `home` | Places |
 
 Plugins can name any of these icons plus the frame's UI icons (`search`,
-`star`, `tag`, `calendar`, `chevron-*`, …). The full list is the icon set's
-manifest in `assets/icons/`.
+`star`, `tag`, `calendar`, `chevron-*`, …). `view-model::IconName` is the closed
+set of 45 names; `assets/icons/manifest.toml` maps each to its Tabler source.
 
 ## 6. Templates
 
@@ -267,7 +337,8 @@ expanded children) straight from host state. The plugin passes configuration,
 never rows, so a 10,000-entry folder costs the plugin nothing per entry.
 
 **Field references.** Strings naming what to show: `name`, `size`, `modified`,
-`created`, `kind`, `ext`, or `fields.<name>` for a scraped field. Values are
+`created`, `kind`, `ext`, or `fields.<name>` for a scraped field, where `<name>`
+matches `[a-z][a-z0-9_]*` and is at most 64 bytes. Values are
 formatted by type: sizes like `fmt.size`, times like `fmt.date`, lists as tags,
 booleans as a check mark. A missing scraped value shows nothing, not an error.
 
@@ -382,7 +453,7 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 | Category | Primitive | Key properties |
 |---|---|---|
 | Layout | `column`, `row` | `gap`, `align`, `padding`, children |
-| | `container` | `padding`, `tone` (`surface`, `raised`, `none`), `border` (bool), one child |
+| | `container` | `padding`, `tone` (`surface`, `raised`, `none`, a `SurfaceTone`), `border` (bool), one child |
 | | `scrollable` | `id`, `direction` (`vertical`, `horizontal`), one child |
 | | `spacer` | `grow` (bool) |
 | | `divider` | — |
@@ -397,6 +468,10 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 | | `select` | `id`, `options`, `value`, `on_select` |
 | | `tooltip` (Should) | `text`, one child |
 | Templates | `table`, `tree`, `grid` | §6 |
+
+A container's `tone` is `SurfaceTone` (`surface`, `raised`, `none`), a different
+set from the text and icon `Tone` values (`default`, `muted`, `accent`, `danger`,
+`warning`, `success`).
 
 - `on_*` properties take an **action table** (`plugin.md` §10.2). For `input`,
   `toggle`, and `select`, the host adds the new `value` to a copy of the action
@@ -417,22 +492,27 @@ plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──
 ```
 
 - **`view-model` crate (new).** Pure data, with no Iced and no Lua: `ViewNode`,
-  template specs, field references, tokens, `Action`, and selection types.
-  `plugin-host` builds these types from Lua; `view-host` renders them. Neither
-  host depends on the other, so `plugin-host` builds without Iced and
-  `view-host` builds without Lua. The dependency direction from `tech.md` holds:
-  `app` → `view-host` / `plugin-host` → `view-model` (and the engine crates).
-  This spec is the "spec that names it" required by `structure.md`.
+  template specs, field references, tokens, `Action`, selection types, the shared
+  formatters and the host-owned name filter. `plugin-host` builds these types from
+  Lua; `view-host` renders them. `view-model` depends on no workspace crate, Iced,
+  Lua or `tokio`; `view-host` depends on it, and `plugin-host` may depend on it
+  once MOR-21 adds that edge. Neither host depends on the other, so
+  `plugin-host` builds without Iced and `view-host` builds without Lua. The
+  dependency direction from `tech.md` holds: `app` → `view-host` / `plugin-host`
+  → `engine-core`, with `view-host` → `view-model`. The dependency-direction test
+  enforces this. This spec is the "spec that names it" required by
+  `structure.md`.
 - **`view-host`** exposes the frame and the view area as functions from app
-  state to `iced::Element`. It does no I/O. Long work (listing, scraping,
+  state to `iced::Element`. It does no I/O. Themes are embedded with
+  `include_str!` and parsed once at startup; long work (listing, scraping,
   thumbnails, operations) happens elsewhere and arrives as messages.
 - **Last good definition.** The view area always shows the newest definition
   that passed validation. A rejected definition switches to the View failed
   state (§5.2). It is not silently ignored, so plugin authors see their errors.
 - **Theme changes** re-render from the same `ViewNode` tree. Plugins are not
   called again.
-- **Iced** is `iced` 0.14.0 (on crates.io; not yet in `Cargo.toml`). The feature
-  set (`tokio`, `svg`, and `image` for thumbnails) is fixed in slice V1.
+- **Iced** is `iced` 0.14.0, with its default features plus `tokio` and `svg`.
+  The `image` feature is deferred to V-019 (thumbnails).
 
 ### 8.1 Performance targets
 
@@ -476,7 +556,7 @@ plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──
 | `view-model` unit tests | Field references, token parsing, group resolution, the `Other` catch-all |
 | Property tests (`proptest`) | Natural-order sorting is a total order and ties break deterministically. For any groups input, every entry appears exactly once. Virtualisation ranges never skip or duplicate a row for any scroll offset, viewport, and row count. Selection range math matches a simple model for any click sequence |
 | `view-host` state tests | Toolbar enablement, breadcrumb collapse, status bar text, and the keyboard map, as pure functions of app state |
-| Widget tests | Headless interaction tests using Iced's test tooling where 0.14 supports it. **Unverified:** the extent of 0.14's headless support; confirmed in V1, with pure state tests as the fallback |
+| Widget tests | Headless interaction tests using `iced_test` 0.14's `Simulator`. The frame builds at 900 × 560 in both themes and every font scale, finds Home and the status item count, and distinguishes an enabled toolbar click from a disabled one. These pass on Windows. The CI test steps set `ICED_TEST_BACKEND=tiny-skia` so the headless renderer runs without a GPU; the first CI result is recorded in the story's `tasks.md`. Pure state tests remain the primary evidence |
 | Performance check | A 10,000-entry fixture: first content and scroll frame times recorded against §8.1 |
 
 ## 11. Implementation slices
@@ -512,9 +592,11 @@ Wiring the frame to real engine data and real plugins is the Integration epic.
 
 ## 13. Open questions
 
-- Which font family and icon set? Chosen in V1, constrained by licence.
-- Can the platform theme be detected on Windows through Iced 0.14, or does
-  `system` mean "light" there? (`linux-theme-detection` is a default 0.14 feature.)
+- Font and icons: Inter 4.1 and Tabler Icons 3.53.0, both bundled with their
+  licences.
+- Windows theme detection: `iced_winit` 0.14 reads the winit system theme on
+  Windows; Linux uses the default `linux-theme-detection` feature. A `system`
+  theme with no preference resolves to light.
 - Should Paste with exactly one folder selected paste *into* that folder?
   Explorer pastes into the current folder; v1 does the same.
 - Should the status bar show the total size of the files in the folder when

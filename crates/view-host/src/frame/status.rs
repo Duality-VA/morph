@@ -1,0 +1,242 @@
+//! Status-bar text as pure functions.
+
+use view_model::format::{count, group_digits, size};
+
+use crate::frame::state::{
+    ListingSummary, OperationLabel, OperationStatus, ScrapeStatus, SelectionSummary, WatchState,
+};
+
+/// The left-hand status text: item count and selection details.
+pub fn left_text(listing: &ListingSummary, selection: &SelectionSummary) -> String {
+    let mut text = count(listing.item_count, "item");
+
+    if selection.count > 0 {
+        text.push_str(" · ");
+        text.push_str(&group_digits(selection.count));
+        text.push_str(" selected");
+
+        if selection.files > 0 {
+            text.push_str(" · ");
+            text.push_str(&size(selection.file_bytes));
+        }
+        if selection.folders > 0 {
+            text.push_str(" · ");
+            text.push_str(&count(selection.folders, "folder"));
+        }
+    }
+
+    text
+}
+
+/// The running-operation text.
+pub fn operation_text(operation: &OperationStatus, queued: u32) -> String {
+    let verb = match operation.kind {
+        OperationLabel::Copy => "Copying",
+        OperationLabel::Move => "Moving",
+        OperationLabel::Trash => "Moving to Trash",
+        OperationLabel::DeletePermanently => "Deleting",
+    };
+
+    let mut text = format!("{verb} {}", count(operation.items_total, "item"));
+    if let Some(percentage) = operation_percentage(operation) {
+        text.push_str(&format!(" {percentage} %"));
+    }
+    if queued > 0 {
+        text.push_str(&format!(" · +{queued} queued"));
+    }
+
+    text
+}
+
+fn operation_percentage(operation: &OperationStatus) -> Option<u32> {
+    let percentage = if operation.bytes_total > 0 {
+        u128::from(operation.bytes_done) * 100 / u128::from(operation.bytes_total)
+    } else if operation.items_total > 0 {
+        u128::from(operation.items_done) * 100 / u128::from(operation.items_total)
+    } else {
+        return None;
+    };
+
+    Some(percentage.min(100) as u32)
+}
+
+/// The scrape text, absent once the scrape is done.
+pub fn scrape_text(scrape: &ScrapeStatus) -> Option<String> {
+    (scrape.done < scrape.total).then(|| {
+        format!(
+            "Reading {} {} / {}",
+            scrape.view_title, scrape.done, scrape.total
+        )
+    })
+}
+
+/// The plugin-issue count, absent at zero.
+pub fn issues_text(issues: u32) -> Option<String> {
+    (issues > 0).then(|| count(u64::from(issues), "issue"))
+}
+
+/// The watch indicator and optional tooltip.
+pub fn watch_indicator(watch: &WatchState) -> Option<(String, Option<String>)> {
+    match watch {
+        WatchState::Inactive => None,
+        WatchState::Live => Some(("Live".to_owned(), None)),
+        WatchState::NotLive { reason } => Some((
+            "Not live".to_owned(),
+            Some(format!(
+                "Changes to this folder are not shown until you refresh (F5): {reason}"
+            )),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn left_text_without_a_selection() {
+        let listing = ListingSummary { item_count: 42 };
+        let selection = SelectionSummary::default();
+
+        assert_eq!(left_text(&listing, &selection), "42 items");
+    }
+
+    #[test]
+    fn left_text_with_files_and_folders() {
+        let listing = ListingSummary { item_count: 42 };
+        let selection = SelectionSummary {
+            count: 3,
+            files: 2,
+            folders: 1,
+            file_bytes: 12_400_000,
+        };
+
+        assert_eq!(
+            left_text(&listing, &selection),
+            "42 items · 3 selected · 12.4 MB · 1 folder"
+        );
+    }
+
+    #[test]
+    fn left_text_with_files_only_or_folders_only() {
+        let listing = ListingSummary { item_count: 1 };
+        let files = SelectionSummary {
+            count: 1,
+            files: 1,
+            folders: 0,
+            file_bytes: 0,
+        };
+        let folders = SelectionSummary {
+            count: 2,
+            files: 0,
+            folders: 2,
+            file_bytes: 0,
+        };
+
+        assert_eq!(left_text(&listing, &files), "1 item · 1 selected · 0 B");
+        assert_eq!(
+            left_text(&listing, &folders),
+            "1 item · 2 selected · 2 folders"
+        );
+    }
+
+    #[test]
+    fn operation_text_uses_bytes_before_items() {
+        let operation = OperationStatus {
+            kind: OperationLabel::Copy,
+            items_total: 3,
+            items_done: 1,
+            bytes_total: 100,
+            bytes_done: 45,
+        };
+
+        assert_eq!(operation_text(&operation, 0), "Copying 3 items 45 %");
+    }
+
+    #[test]
+    fn operation_text_falls_back_to_items_and_queues() {
+        let operation = OperationStatus {
+            kind: OperationLabel::Move,
+            items_total: 2,
+            items_done: 2,
+            bytes_total: 0,
+            bytes_done: 0,
+        };
+
+        assert_eq!(
+            operation_text(&operation, 1),
+            "Moving 2 items 100 % · +1 queued"
+        );
+    }
+
+    #[test]
+    fn operation_text_has_every_verb_and_omits_missing_totals() {
+        let empty = |kind| OperationStatus {
+            kind,
+            items_total: 0,
+            items_done: 0,
+            bytes_total: 0,
+            bytes_done: 0,
+        };
+
+        assert_eq!(
+            operation_text(&empty(OperationLabel::Trash), 0),
+            "Moving to Trash 0 items"
+        );
+        assert_eq!(
+            operation_text(&empty(OperationLabel::DeletePermanently), 0),
+            "Deleting 0 items"
+        );
+
+        let started = OperationStatus {
+            kind: OperationLabel::Trash,
+            items_total: 3,
+            items_done: 0,
+            bytes_total: 0,
+            bytes_done: 0,
+        };
+        assert_eq!(operation_text(&started, 0), "Moving to Trash 3 items 0 %");
+    }
+
+    #[test]
+    fn scrape_issues_and_watch_text() {
+        let scrape = ScrapeStatus {
+            view_title: "Notes".to_owned(),
+            done: 120,
+            total: 400,
+        };
+        assert_eq!(
+            scrape_text(&scrape).as_deref(),
+            Some("Reading Notes 120 / 400")
+        );
+        assert_eq!(
+            scrape_text(&ScrapeStatus {
+                done: 400,
+                ..scrape
+            }),
+            None
+        );
+
+        assert_eq!(issues_text(0), None);
+        assert_eq!(issues_text(1).as_deref(), Some("1 issue"));
+        assert_eq!(issues_text(2).as_deref(), Some("2 issues"));
+
+        assert_eq!(watch_indicator(&WatchState::Inactive), None);
+        assert_eq!(
+            watch_indicator(&WatchState::Live),
+            Some(("Live".to_owned(), None))
+        );
+        assert_eq!(
+            watch_indicator(&WatchState::NotLive {
+                reason: "permission denied".to_owned()
+            }),
+            Some((
+                "Not live".to_owned(),
+                Some(
+                    "Changes to this folder are not shown until you refresh (F5): permission denied"
+                        .to_owned()
+                )
+            ))
+        );
+    }
+}
