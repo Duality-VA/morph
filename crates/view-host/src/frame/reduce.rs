@@ -50,7 +50,13 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         }
         FrameMessage::PathBarBlankPressed => {
             state.focus = FocusRegion::PathBar;
-            enter_path_edit(state)
+            // Pressing beside the editor while it is open must not discard the
+            // text being typed by re-entering edit mode.
+            if state.pane.path_edit.is_some() {
+                Vec::new()
+            } else {
+                enter_path_edit(state)
+            }
         }
         FrameMessage::PathEditChanged(text) => {
             state.focus = FocusRegion::PathBar;
@@ -132,6 +138,7 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.popover = None;
             Vec::new()
         }
+        FrameMessage::ConsumePress => Vec::new(),
         FrameMessage::CancelOperation => {
             vec![Effect::Request(HostRequest::CancelOperation)]
         }
@@ -571,6 +578,23 @@ mod tests {
     }
 
     #[test]
+    fn blank_press_while_editing_keeps_the_typed_text() {
+        let mut state = state();
+        state.pane.path_edit = Some(PathEdit {
+            text: "half typed".to_owned(),
+            error: Some("not a folder".to_owned()),
+        });
+
+        let effects = reduce(&mut state, FrameMessage::PathBarBlankPressed);
+
+        assert!(effects.is_empty());
+        assert_eq!(state.focus, FocusRegion::PathBar);
+        let edit = state.pane.path_edit.as_ref().expect("still editing");
+        assert_eq!(edit.text, "half typed");
+        assert_eq!(edit.error.as_deref(), Some("not a folder"));
+    }
+
+    #[test]
     fn edit_path_command_focuses_the_path_bar() {
         let mut state = state();
         state.focus = FocusRegion::ViewArea;
@@ -946,6 +970,7 @@ mod tests {
                 focused: false,
             },
             FrameMessage::ClosePopover,
+            FrameMessage::ConsumePress,
             FrameMessage::CancelOperation,
             FrameMessage::OpenDiagnostics,
             FrameMessage::Host(HostUpdate::Navigated {

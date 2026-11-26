@@ -8,7 +8,7 @@ use view_host::Assets;
 use view_host::frame::message::FrameMessage;
 use view_host::frame::state::{
     DisplaySettings, FrameState, ListingSummary, Location, LocationPath, PathStyle, Place,
-    PlaceKind, Writability,
+    PlaceKind, Popover, Writability,
 };
 use view_host::frame::toolbar::ToolbarControl;
 use view_host::frame::view;
@@ -92,6 +92,47 @@ fn an_enabled_toolbar_control_yields_its_message() {
     assert!(
         messages.contains(&FrameMessage::Toolbar(ToolbarControl::NewFolder)),
         "expected New folder, got {messages:?}"
+    );
+}
+
+#[test]
+fn toolbar_labels_fit_at_the_minimum_size_and_drop_at_130_percent() {
+    let assets = Assets::load().expect("assets load");
+    let base = state();
+    let mut ui = simulator(&base, &assets, (900.0, 560.0));
+    assert!(
+        ui.find("New folder").is_ok(),
+        "the labelled toolbar should fit at 900 x 560 and 100 %"
+    );
+
+    let mut scaled = state();
+    scaled.settings.font_scale = FontScale::new(130).expect("130 is a step");
+    let mut ui = simulator(&scaled, &assets, (900.0, 560.0));
+    assert!(
+        ui.find("New folder").is_err(),
+        "the labels should drop together at 900 x 560 and 130 %"
+    );
+}
+
+#[test]
+fn pressing_inside_the_settings_card_does_not_dismiss_it() {
+    let assets = Assets::load().expect("assets load");
+    let mut state = state();
+    state.popover = Some(Popover::Settings);
+    let mut ui = simulator(&state, &assets, (1200.0, 760.0));
+
+    assert!(
+        ui.click("Theme").is_ok(),
+        "the card's title should be clickable"
+    );
+    let messages = ui.into_messages().collect::<Vec<_>>();
+    assert!(
+        messages.contains(&FrameMessage::ConsumePress),
+        "the card should consume the press, got {messages:?}"
+    );
+    assert!(
+        !messages.contains(&FrameMessage::ClosePopover),
+        "the dismiss layer should not see the press, got {messages:?}"
     );
 }
 

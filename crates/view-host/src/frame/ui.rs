@@ -1,5 +1,7 @@
 //! The Iced rendering layer for the fixed frame.
 
+use std::fmt;
+
 use iced::event::{self, Event};
 use iced::font::{Family, Weight};
 use iced::keyboard::{self, Modifiers, key::Named};
@@ -394,7 +396,10 @@ fn crumb_row<'a>(
         .iter()
         .enumerate()
         .filter(|(index, _)| collapsed.hidden.contains(index))
-        .map(|(_, crumb)| (crumb.label.clone(), crumb.depth))
+        .map(|(_, crumb)| HiddenCrumb {
+            label: crumb.label.clone(),
+            depth: crumb.depth,
+        })
         .collect::<Vec<_>>();
 
     let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
@@ -476,20 +481,32 @@ fn crumb_separator<'a>(assets: &'a Assets, palette: Palette) -> Element<'a, Fram
     )
 }
 
-fn ellipsis_menu<'a>(hidden: &[(String, usize)], text_size: f32) -> Element<'a, FrameMessage> {
-    let options = hidden
-        .iter()
-        .map(|(label, _)| label.clone())
-        .collect::<Vec<_>>();
-    let depths = hidden.to_vec();
+/// A hidden breadcrumb in the `…` menu.
+///
+/// The depth travels with the label so two folders that share a name stay
+/// distinguishable: resolving the choice by label alone would send the first
+/// match and navigate to the wrong folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HiddenCrumb {
+    label: String,
+    depth: usize,
+}
 
-    pick_list(options, None::<String>, move |label| {
-        let depth = depths
-            .iter()
-            .find(|(option, _)| option == &label)
-            .map(|(_, depth)| *depth)
-            .unwrap_or(0);
-        FrameMessage::CrumbPressed { depth }
+impl fmt::Display for HiddenCrumb {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.label)
+    }
+}
+
+impl HiddenCrumb {
+    fn message(&self) -> FrameMessage {
+        FrameMessage::CrumbPressed { depth: self.depth }
+    }
+}
+
+fn ellipsis_menu<'a>(hidden: &[HiddenCrumb], text_size: f32) -> Element<'a, FrameMessage> {
+    pick_list(hidden.to_vec(), None::<HiddenCrumb>, |crumb| {
+        crumb.message()
     })
     .placeholder("…")
     .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
@@ -839,6 +856,11 @@ fn popover_view<'a>(
 
     let dismiss = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
         .on_press(FrameMessage::ClosePopover);
+
+    // Presses on the card's own background must be consumed here; otherwise
+    // they fall through to the dismiss layer underneath and close the card.
+    let card: Element<'a, FrameMessage> =
+        mouse_area(card).on_press(FrameMessage::ConsumePress).into();
 
     let anchored = container(card)
         .width(Length::Fill)
@@ -1233,4 +1255,27 @@ fn field_id(slot: FieldSlot) -> widget::Id {
         FieldSlot::PathEditor => PATH_EDITOR_ID,
         FieldSlot::Filter => FILTER_ID,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_crumbs_with_equal_labels_keep_their_own_depth() {
+        let shallow = HiddenCrumb {
+            label: "x".to_owned(),
+            depth: 2,
+        };
+        let deep = HiddenCrumb {
+            label: "x".to_owned(),
+            depth: 3,
+        };
+
+        assert_eq!(shallow.to_string(), "x");
+        assert_eq!(deep.to_string(), "x");
+        assert_ne!(shallow, deep);
+        assert_eq!(shallow.message(), FrameMessage::CrumbPressed { depth: 2 });
+        assert_eq!(deep.message(), FrameMessage::CrumbPressed { depth: 3 });
+    }
 }

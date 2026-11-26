@@ -72,6 +72,9 @@ pub enum FrameMessage {
     },
     /// The outside-card layer was pressed.
     ClosePopover,
+    /// A press on an open card's own background was consumed, so it must not
+    /// reach the dismiss layer underneath.
+    ConsumePress,
     /// Cancel the running operation.
     CancelOperation,
     /// Open the diagnostics panel.

@@ -234,7 +234,9 @@ pub fn label_mode(available_width: f32, scale: FontScale) -> LabelMode {
 
     let separator = f32::from(metrics::TOOLBAR_SEPARATOR_WIDTH)
         + 2.0 * f32::from(metrics::TOOLBAR_SEPARATOR_MARGIN);
-    width += 4.0 * separator;
+    // Navigation, Create, Clipboard and Organise are separated by three rules;
+    // the View group is pushed right by flexible space instead.
+    width += 3.0 * separator;
 
     if width > available_width {
         LabelMode::IconOnly
@@ -363,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             label_mode(900.0, FontScale::new(100).expect("step")),
-            LabelMode::IconOnly
+            LabelMode::IconAndLabel
         );
     }
 }
