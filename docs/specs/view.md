@@ -3,7 +3,7 @@
 **Status:** Draft v0.1  
 **Scope:** `view-host`, the new `view-model` crate, design tokens, and the fixed window frame  
 **Platforms:** Linux and Windows  
-**Last updated:** 2026-11-23
+**Last updated:** 2026-11-27
 
 ---
 
@@ -210,9 +210,14 @@ floor(bytes_done × 100 / bytes_total), or floor(items_done × 100 / items_total
 when bytes total is zero, clamped to 0–100 and omitted when both totals are zero;
 ` · +N queued` follows it. The Retry control also cites `plugin.md` §15.
 
-**Diagnostics panel.** A drawer that slides up over the bottom of the view area.
-It lists plugin, view, phase, message, and time, newest first, with a Retry
-button per plugin that reloads it (`plugin.md` §13).
+**Diagnostics panel.** A drawer that slides up over the bottom 40 % of the view
+area. It draws at most the 500 newest rows and says `<k> older diagnostics not
+shown` when more exist; messages longer than 1,000 characters are cut for
+layout, with the full text kept in the row. Rows show plugin, view, phase,
+message, and time, newest first, with ties broken by later arrival first. Above
+the rows sits one `Retry <plugin>` button per distinct plugin, in the order of
+each plugin's newest row; the buttons reload the plugin (`plugin.md` §13). With
+no rows the drawer says `No diagnostics`.
 
 ### 4.5 File operations in the frame
 
@@ -229,10 +234,30 @@ button per plugin that reloads it (`plugin.md` §13).
 - **One operation at a time.** Further requests queue; the status bar shows
   `+1 queued`. Progress shows the kind, the item count, a percentage from bytes,
   and Cancel.
-- **Result notification.** `Copied 12 items`, or `Copied 10 items, 2 failed`
-  with a Details button listing each failed or skipped path and its reason.
-- Notifications stack at the bottom right above the status bar, and close after
-  5 s unless they hold a Details button.
+- **Result notification.** The text is `<verb> <count(completed, "item")>`,
+  with ` to Trash` for the Trash kind, then `, <f> failed`, `, <s> skipped` and
+  `, cancelled` in that order when they apply. The tone is `success` when
+  nothing failed, was skipped or was cancelled, `danger` when nothing completed
+  and at least one failed, and `warning` otherwise. A Details button lists each
+  failed and then each skipped path with its short reason.
+- **Wording.** Name errors use the dialog's own table: `Enter a name`,
+  `"." and ".." can't be used as names`, `Names can't contain "/"` (or
+  `Names can't contain "/" or "\"` on Windows), `Names can't contain a NUL
+  character`, `Names can't contain "c" on Windows` (a control character shown
+  as `U+00XX`), `This name is reserved by Windows`, `Names can't end with a dot
+  or a space on Windows`, `This name is too long`, and `This name can't be
+  used` for later rules. `AlreadyExists` shows `An item with this name already
+  exists`; other errors use the short-reason table (`It no longer exists`,
+  `Permission denied`, `The disk is full`, …). No message contains a path or the
+  engine's raw error text.
+- **Keyboard.** Enter confirms every dialog, including the permanent delete; Esc
+  cancels. A rename submitted with trimmed text equal to the current name
+  closes without a request.
+- Notifications stack at the bottom right above the status bar: at most 5 at
+  once, oldest first, each with a close button, and they close after 5 s unless
+  they hold a Details button. Adding a sixth removes the oldest notification
+  without details, or the oldest when every one has details. Details expand
+  inline in a scrollable area at most 240 px high.
 - While a dialog is open, the frame and the view ignore input except the dialog.
 
 ### 4.6 Context menu (Should)
@@ -290,7 +315,9 @@ has focus; no answer means a text field is considered focused.
   frame, open dialogs, or show notifications.
 - If the definition is taller or wider than the area, the outer element must be
   a scrollable or a template, which scroll themselves. Otherwise the content is
-  clipped and a diagnostic suggests a scrollable.
+  clipped and a diagnostic suggests a scrollable. The diagnostic is produced at
+  most once per Definition; it appears again only after a Definition whose
+  content fits.
 
 ### 5.2 Host-owned states
 
@@ -304,8 +331,16 @@ These replace the plugin's content, so they look the same in every view:
 | View failed | `init`, `render`, or `update` raised or broke a budget | A card: plugin and view name, a one-line reason, **Retry** (reloads the plugin), **Use default explorer**, **Details** (opens the diagnostics panel) |
 | No views | No view scores above 0, or no plugins loaded | `No views available for this folder`, with a link to the plugin directory's location |
 
+States resolve as a pure function of the listing phase, the active view, the
+visible count, the filter and the current instant, checking these rules in
+order: Cannot open; Blank while a pending listing is under 150 ms; Loading from
+150 ms; View failed; No views; No matches; Empty; Content. `Empty` and
+`No matches` wait for a **complete** listing, so an empty first page cannot
+flash before later pages arrive. The loading indicator may be static in v1;
+animation is integration polish.
+
 While pages are still arriving (`data.loading`), the plugin's content is shown
-with a thin progress line at the top of the view area.
+with a thin, two-pixel accent progress line at the top of the view area.
 
 ### 5.3 Icons for entries
 
@@ -477,10 +512,38 @@ set from the text and icon `Tone` values (`default`, `muted`, `accent`, `danger`
   `toggle`, and `select`, the host adds the new `value` to a copy of the action
   before delivering it.
 - An element with an `id` keeps its focus, cursor, and scroll position across
-  re-renders while the id stays the same. Ids are unique within a definition.
-- Budgets: 5,000 nodes, depth 32, 4 KiB per text value (`plugin.md` §14).
+  re-renders while the id stays at the same position in the tree. Widget ids are
+  `morph.view.<id>`, so frame and view ids never collide. Ids are unique within
+  a definition; the first occurrence in depth-first order owns an id, later
+  duplicates draw without it and produce one diagnostic per duplicated id.
+- When an id moves to a different position, the host restores it: a focused
+  input is focused again with its cursor at the end, and a scrollable returns to
+  its last recorded offset. A scrollable that reappears after being absent also
+  returns to its recorded offset. Starting a new location or view forgets every
+  offset and the focused input.
+- **Drafts.** For `input`, `toggle`, and `select`, the host shows the value the
+  user produced until the plugin catches up. A Definition value equal to the
+  draft drops the draft; a stale echo of a value the host emitted since the
+  draft began keeps it; a value equal to the previous Definition keeps it too
+  (the plugin ignored the input); any other value wins and drops the draft. For
+  `select`, an absent value never equals a chosen option, so a plugin that
+  clears its select wins. At most 32 emitted values are remembered per draft.
+- A non-growing `spacer` takes the `md` spacing along its parent's main axis and
+  zero across it (both axes when the parent is neither a row nor a column).
+  `progress` with tone `default` draws in `accent`.
+- Budgets: 5,000 nodes, depth 32, 4 KiB per text value (`plugin.md` §14). A
+  Definition over either limit is not rendered: it resolves **View failed** with
+  `The view is too large to draw` and produces one diagnostic naming the limit.
 - An element the renderer cannot honour exactly (a property combination with no
-  Iced equivalent) renders as the nearest supported form and logs the substitution.
+  Iced equivalent) renders as the nearest supported form and produces a
+  diagnostic naming the substitution:
+
+  | Requested | Drawn | Why |
+  |---|---|---|
+  | `button` with neither `label` nor `icon` | A button with an empty label at the standard height | Iced has no content-less button with a hit area |
+  | `select` whose `value` matches no option | The select with nothing chosen | `pick_list` can only show an option it has |
+  | `spacer { grow = true }` on an enclosing `scrollable`'s scroll axis | Zero size on that axis | A scroll axis is unbounded, so there is nothing to fill |
+  | `text { wrap = true }` inside a horizontal `scrollable` | One line | Width is unbounded, so there is no wrap point |
 
 ## 8. Rendering architecture
 

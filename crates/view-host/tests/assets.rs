@@ -12,6 +12,15 @@ const MANIFEST: &str = include_str!(concat!(
 ));
 
 #[test]
+fn every_icon_name_has_a_cached_handle() {
+    let assets = Assets::load().expect("assets load");
+    for icon in IconName::ALL {
+        let handle = assets.icon_handle(icon);
+        assert_eq!(handle, assets.icon_handle(icon), "{}", icon.as_str());
+    }
+}
+
+#[test]
 fn bundled_palettes_parse() {
     let assets = Assets::load().expect("both bundled palettes parse");
     assert_eq!(

@@ -7,7 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 engine-core.workspace = true
-iced.workspace = true
+# `advanced` exposes `Widget` for the OverflowGuard; it adds no crate.
+iced = { workspace = true, features = ["advanced"] }
 view-model.workspace = true
 
 [dev-dependencies]

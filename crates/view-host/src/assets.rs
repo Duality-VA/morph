@@ -1,5 +1,8 @@
 //! Embedded fonts, icons and theme files.
 
+use std::collections::HashMap;
+
+use iced::widget::svg;
 use view_model::icon::IconName;
 use view_model::palette::{Palette, ThemeError};
 
@@ -93,19 +96,39 @@ pub struct Assets {
     pub light: Palette,
     /// The dark palette.
     pub dark: Palette,
+    handles: HashMap<IconName, svg::Handle>,
 }
 
 impl Assets {
-    /// Parses both bundled theme files.
+    /// Parses both bundled theme files and caches one SVG handle per icon.
     pub fn load() -> Result<Self, ThemeError> {
+        let handles = IconName::ALL
+            .into_iter()
+            .map(|icon| (icon, svg::Handle::from_memory(icon_bytes(icon))))
+            .collect();
+
         Ok(Self {
             light: Palette::from_toml(LIGHT_THEME)?,
             dark: Palette::from_toml(DARK_THEME)?,
+            handles,
         })
     }
 
     /// The embedded SVG bytes for `icon`.
     pub fn icon(&self, icon: IconName) -> &'static [u8] {
         icon_bytes(icon)
+    }
+
+    /// The cached SVG handle for `icon`.
+    ///
+    /// The handle is built once in [`Assets::load`], so rendering a plugin view
+    /// with many icons clones an `Arc` instead of hashing and allocating.
+    pub fn icon_handle(&self, icon: IconName) -> svg::Handle {
+        match self.handles.get(&icon) {
+            Some(handle) => handle.clone(),
+            // `load` fills every `IconName`; this keeps the accessor total if a
+            // caller builds `Assets` some other way.
+            None => svg::Handle::from_memory(icon_bytes(icon)),
+        }
     }
 }

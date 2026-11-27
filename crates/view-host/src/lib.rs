@@ -13,6 +13,8 @@
 pub mod assets;
 pub mod frame;
 pub mod theme;
+pub mod view_area;
+pub mod wording;
 
 pub use assets::{Assets, INTER_BOLD, INTER_REGULAR};
 pub use frame::message::*;

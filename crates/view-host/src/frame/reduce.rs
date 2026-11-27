@@ -1,8 +1,10 @@
 //! The pure frame reducer and Esc cascade.
 
+use crate::frame::dialog::{self, Dialog, DialogMessage};
 use crate::frame::keymap::{self, FrameCommand, InTextField};
 use crate::frame::message::{
     Effect, FieldSlot, FrameMessage, HostRequest, HostUpdate, NavKind, NavTarget,
+    NotificationMessage,
 };
 use crate::frame::settings::sidebar_width_for_cursor;
 use crate::frame::state::{FocusRegion, FrameState, PathEdit, Popover, SelectionSummary};
@@ -11,8 +13,12 @@ use crate::frame::toolbar::{self, ToolbarControl};
 /// The first matching action of the Esc cascade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EscapeAction {
+    /// Close the open dialog.
+    CloseDialog,
     /// Close an open popover.
     ClosePopover,
+    /// Close the diagnostics drawer.
+    CloseDiagnostics,
     /// Leave the path editor and restore the breadcrumbs.
     CancelPathEdit,
     /// Clear the filter.
@@ -25,8 +31,12 @@ pub enum EscapeAction {
 
 /// The Esc cascade, first match wins.
 pub fn resolve_escape(state: &FrameState) -> EscapeAction {
-    if state.popover.is_some() {
+    if state.dialog.is_some() {
+        EscapeAction::CloseDialog
+    } else if state.popover.is_some() {
         EscapeAction::ClosePopover
+    } else if state.diagnostics.open {
+        EscapeAction::CloseDiagnostics
     } else if state.pane.path_edit.is_some() {
         EscapeAction::CancelPathEdit
     } else if !state.pane.filter.is_empty() {
@@ -131,6 +141,9 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             captured,
         } => reduce_key(state, chord, repeat, captured),
         FrameMessage::TextFocusResolved { chord, focused } => {
+            if state.dialog.is_some() {
+                return Vec::new();
+            }
             keymap::resolve(chord, false, focused)
                 .map_or_else(Vec::new, |command| apply_command(state, command))
         }
@@ -143,13 +156,123 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             vec![Effect::Request(HostRequest::CancelOperation)]
         }
         FrameMessage::OpenDiagnostics => {
+            state.diagnostics.open = true;
             vec![Effect::Request(HostRequest::OpenDiagnostics)]
         }
-        FrameMessage::Host(update) => {
-            apply_host_update(state, update);
+        FrameMessage::CloseDiagnostics => {
+            state.diagnostics.open = false;
             Vec::new()
         }
+        FrameMessage::RetryPlugin(plugin) => {
+            vec![Effect::Request(HostRequest::RetryPlugin(plugin))]
+        }
+        FrameMessage::ClearFilter => {
+            state.pane.filter.clear();
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        }
+        FrameMessage::Dialog(message) => reduce_dialog(state, message),
+        FrameMessage::Notification(message) => {
+            match message {
+                NotificationMessage::Dismiss(id) => state.notifications.dismiss(id),
+                NotificationMessage::ToggleDetails(id) => state.notifications.toggle(id),
+            }
+            Vec::new()
+        }
+        FrameMessage::Tick(now) => {
+            state.notifications.expire(now);
+            Vec::new()
+        }
+        FrameMessage::Host(update) => apply_host_update(state, update),
     }
+}
+
+fn reduce_dialog(state: &mut FrameState, message: DialogMessage) -> Vec<Effect> {
+    let Some(dialog) = state.dialog.as_mut() else {
+        return Vec::new();
+    };
+
+    match message {
+        DialogMessage::NameChanged(text) => {
+            if let Some(name) = dialog.name_mut() {
+                name.text = text;
+                name.error = None;
+            }
+            Vec::new()
+        }
+        DialogMessage::Cancel => {
+            state.dialog = None;
+            Vec::new()
+        }
+        DialogMessage::Submit => {
+            if !dialog::confirm_enabled(dialog) {
+                return Vec::new();
+            }
+
+            let same_name = match &*dialog {
+                Dialog::Rename(name) => name.original.as_deref() == Some(name.text.trim()),
+                _ => false,
+            };
+            if same_name {
+                state.dialog = None;
+                return Vec::new();
+            }
+
+            let request = match dialog {
+                Dialog::NewFolder(name) => {
+                    name.pending = true;
+                    HostRequest::CreateFolder {
+                        name: name.text.trim().to_owned(),
+                    }
+                }
+                Dialog::Rename(name) => {
+                    name.pending = true;
+                    HostRequest::SubmitRename {
+                        name: name.text.trim().to_owned(),
+                    }
+                }
+                Dialog::DeletePermanently(confirm) => {
+                    confirm.pending = true;
+                    HostRequest::ConfirmDeletePermanently
+                }
+                Dialog::NoTrash(confirm) => {
+                    confirm.pending = true;
+                    HostRequest::ConfirmDeleteWithoutTrash
+                }
+            };
+
+            vec![Effect::Request(request)]
+        }
+    }
+}
+
+fn open_dialog(state: &mut FrameState, request: dialog::DialogRequest) -> Vec<Effect> {
+    let selection = match &request {
+        dialog::DialogRequest::NewFolder { name } => {
+            Some(dialog::grapheme_range(name, 0..name.len()))
+        }
+        dialog::DialogRequest::Rename { name, is_folder } => {
+            let range = dialog::stem_range(name, *is_folder);
+            Some(dialog::grapheme_range(name, range))
+        }
+        dialog::DialogRequest::DeletePermanently { .. } | dialog::DialogRequest::NoTrash { .. } => {
+            None
+        }
+    };
+
+    state.popover = None;
+    state.dialog = Some(Dialog::from_request(request));
+
+    let mut effects = vec![Effect::BlurFields];
+    if let Some((start, end)) = selection {
+        effects.push(Effect::FocusField(FieldSlot::DialogName));
+        effects.push(Effect::SelectRangeInField {
+            slot: FieldSlot::DialogName,
+            start,
+            end,
+        });
+    }
+
+    effects
 }
 
 fn reduce_toolbar(state: &mut FrameState, control: ToolbarControl) -> Vec<Effect> {
@@ -184,6 +307,17 @@ fn reduce_key(
     repeat: bool,
     captured: bool,
 ) -> Vec<Effect> {
+    if state.dialog.is_some() {
+        return match chord.key {
+            keymap::KeyName::Escape => {
+                state.dialog = None;
+                Vec::new()
+            }
+            keymap::KeyName::Enter if !captured => reduce_dialog(state, DialogMessage::Submit),
+            _ => Vec::new(),
+        };
+    }
+
     let Some(binding) = keymap::lookup(chord) else {
         return Vec::new();
     };
@@ -243,8 +377,16 @@ fn apply_command(state: &mut FrameState, command: FrameCommand) -> Vec<Effect> {
 
 fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
     match resolve_escape(state) {
+        EscapeAction::CloseDialog => {
+            state.dialog = None;
+            Vec::new()
+        }
         EscapeAction::ClosePopover => {
             state.popover = None;
+            Vec::new()
+        }
+        EscapeAction::CloseDiagnostics => {
+            state.diagnostics.open = false;
             Vec::new()
         }
         EscapeAction::CancelPathEdit => {
@@ -317,7 +459,8 @@ fn previous_region(region: FocusRegion) -> FocusRegion {
     }
 }
 
-fn apply_host_update(state: &mut FrameState, update: HostUpdate) {
+fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> {
+    let mut effects = Vec::new();
     match update {
         HostUpdate::Navigated { location, how } => {
             if let Some(previous) = state.pane.location.as_ref().map(|old| old.path.clone()) {
@@ -357,6 +500,39 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) {
         }
         HostUpdate::Issues(issues) => state.plugin_issues = issues,
         HostUpdate::Scrape(scrape) => state.scrape = scrape,
+        HostUpdate::OpenDialog(request) => {
+            effects = open_dialog(state, request);
+        }
+        HostUpdate::DialogRejected(error) => {
+            let style = crate::frame::state::LocationPath::host_style();
+            let message = rejection_message(&error, style);
+            if let Some(dialog) = state.dialog.as_mut() {
+                dialog.set_pending(false);
+                dialog.set_error(Some(message));
+            }
+        }
+        HostUpdate::DialogClosed => state.dialog = None,
+        HostUpdate::Notify(spec) => {
+            state.notifications.push(spec);
+        }
+        HostUpdate::Diagnostics(rows) => state.diagnostics.set_rows(rows),
+    }
+
+    effects
+}
+
+fn rejection_message(
+    error: &engine_core::error::EngineError,
+    style: crate::frame::state::PathStyle,
+) -> String {
+    match error {
+        engine_core::error::EngineError::InvalidName { reason, .. } => {
+            crate::wording::name_rule(*reason, style)
+        }
+        engine_core::error::EngineError::AlreadyExists { .. } => {
+            "An item with this name already exists".to_owned()
+        }
+        other => crate::wording::short_reason(other, style),
     }
 }
 
@@ -418,6 +594,56 @@ mod tests {
 
         state.pane.selection = SelectionSummary::default();
         assert_eq!(resolve_escape(&state), EscapeAction::Nothing);
+    }
+
+    // Feature: view-primitives, Property 14: Esc closes the newest overlay first
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn esc_closes_the_newest_overlay_first(
+            dialog in any::<bool>(),
+            popover in any::<bool>(),
+            diagnostics in any::<bool>(),
+            path_edit in any::<bool>(),
+            filter in any::<bool>(),
+            selection in any::<bool>(),
+        ) {
+            let mut state = state();
+            if dialog {
+                open_rename(&mut state);
+            }
+            if popover {
+                state.popover = Some(Popover::Settings);
+            }
+            state.diagnostics.open = diagnostics;
+            if path_edit {
+                state.pane.path_edit = Some(PathEdit { text: "x".to_owned(), error: None });
+            }
+            if filter {
+                state.pane.filter = "x".to_owned();
+            }
+            if selection {
+                state.pane.selection.count = 1;
+            }
+
+            let expected = if dialog {
+                EscapeAction::CloseDialog
+            } else if popover {
+                EscapeAction::ClosePopover
+            } else if diagnostics {
+                EscapeAction::CloseDiagnostics
+            } else if path_edit {
+                EscapeAction::CancelPathEdit
+            } else if filter {
+                EscapeAction::ClearFilter
+            } else if selection {
+                EscapeAction::ClearSelection
+            } else {
+                EscapeAction::Nothing
+            };
+            prop_assert_eq!(resolve_escape(&state), expected);
+        }
     }
 
     #[test]
@@ -820,6 +1046,228 @@ mod tests {
         assert_eq!(state.focus, FocusRegion::Sidebar);
     }
 
+    fn open_rename(state: &mut FrameState) -> Vec<Effect> {
+        reduce(
+            state,
+            FrameMessage::Host(HostUpdate::OpenDialog(
+                crate::frame::dialog::DialogRequest::Rename {
+                    name: "report.pdf".to_owned(),
+                    is_folder: false,
+                },
+            )),
+        )
+    }
+
+    fn key(state: &mut FrameState, key: keymap::KeyName, captured: bool) -> Vec<Effect> {
+        reduce(
+            state,
+            FrameMessage::Key {
+                chord: keymap::KeyChord {
+                    key,
+                    mods: keymap::Mods::default(),
+                },
+                repeat: false,
+                captured,
+            },
+        )
+    }
+
+    #[test]
+    fn opening_a_dialog_blurs_and_selects_the_stem() {
+        let mut state = state();
+        let effects = open_rename(&mut state);
+
+        assert!(state.dialog.is_some());
+        assert!(state.captures_input());
+        assert!(effects.contains(&Effect::BlurFields));
+        assert!(effects.contains(&Effect::FocusField(FieldSlot::DialogName)));
+        assert!(effects.contains(&Effect::SelectRangeInField {
+            slot: FieldSlot::DialogName,
+            start: 0,
+            end: 6
+        }));
+    }
+
+    #[test]
+    fn dialog_captures_every_key_except_esc_and_uncaptured_enter() {
+        let mut state = state();
+        open_rename(&mut state);
+
+        let effects = key(&mut state, keymap::KeyName::Char('c'), false);
+        assert!(effects.is_empty());
+        assert!(state.dialog.is_some());
+
+        reduce(
+            &mut state,
+            FrameMessage::Dialog(DialogMessage::NameChanged("archive.pdf".to_owned())),
+        );
+
+        // A captured Enter belongs to the name field's `on_submit`.
+        assert!(key(&mut state, keymap::KeyName::Enter, true).is_empty());
+        assert!(state.dialog.is_some());
+
+        let effects = key(&mut state, keymap::KeyName::Enter, false);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Request(HostRequest::SubmitRename { .. })]
+        ));
+        assert!(state.dialog.as_ref().is_some_and(|dialog| dialog.pending()));
+
+        // A second submit while pending emits no request.
+        assert!(key(&mut state, keymap::KeyName::Enter, false).is_empty());
+
+        key(&mut state, keymap::KeyName::Escape, false);
+        assert!(state.dialog.is_none());
+    }
+
+    #[test]
+    fn same_name_rename_closes_without_a_request() {
+        let mut state = state();
+        open_rename(&mut state);
+        let effects = reduce(
+            &mut state,
+            FrameMessage::Dialog(DialogMessage::NameChanged("report.pdf".to_owned())),
+        );
+        assert!(effects.is_empty());
+        let effects = reduce(&mut state, FrameMessage::Dialog(DialogMessage::Submit));
+        assert!(effects.is_empty());
+        assert!(state.dialog.is_none());
+    }
+
+    #[test]
+    fn cancelled_and_rejected_dialogs() {
+        let mut state = state();
+        open_rename(&mut state);
+        let effects = reduce(&mut state, FrameMessage::Dialog(DialogMessage::Cancel));
+        assert!(effects.is_empty());
+        assert!(state.dialog.is_none());
+
+        open_rename(&mut state);
+        reduce(
+            &mut state,
+            FrameMessage::Dialog(DialogMessage::NameChanged("archive.pdf".to_owned())),
+        );
+        reduce(&mut state, FrameMessage::Dialog(DialogMessage::Submit));
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::DialogRejected(
+                engine_core::error::EngineError::InvalidName {
+                    name: "/".to_owned(),
+                    reason: engine_core::error::NameRule::Separator,
+                },
+            )),
+        );
+        let dialog = state.dialog.as_ref().expect("dialog stays open");
+        assert!(!dialog.pending());
+        assert_eq!(
+            dialog.name().and_then(|name| name.error.as_deref()),
+            Some("Names can't contain \"/\"")
+        );
+
+        reduce(&mut state, FrameMessage::Host(HostUpdate::DialogClosed));
+        assert!(state.dialog.is_none());
+    }
+
+    #[test]
+    fn diagnostics_messages_open_close_and_retry() {
+        let mut state = state();
+        let effects = reduce(&mut state, FrameMessage::OpenDiagnostics);
+        assert!(state.diagnostics.open);
+        assert_eq!(effects, vec![Effect::Request(HostRequest::OpenDiagnostics)]);
+
+        reduce(&mut state, FrameMessage::CloseDiagnostics);
+        assert!(!state.diagnostics.open);
+
+        let plugin = crate::frame::state::PluginRef::new("notes");
+        assert_eq!(
+            reduce(&mut state, FrameMessage::RetryPlugin(plugin.clone())),
+            vec![Effect::Request(HostRequest::RetryPlugin(plugin))]
+        );
+    }
+
+    #[test]
+    fn clear_filter_keeps_focus_and_emits_an_empty_filter() {
+        let mut state = state();
+        state.focus = FocusRegion::ViewArea;
+        state.pane.filter = "txt".to_owned();
+        let effects = reduce(&mut state, FrameMessage::ClearFilter);
+        assert!(state.pane.filter.is_empty());
+        assert_eq!(state.focus, FocusRegion::ViewArea);
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        );
+    }
+
+    #[test]
+    fn notifications_push_expire_dismiss_and_toggle() {
+        let mut state = state();
+        let now = std::time::Instant::now();
+        let spec = crate::frame::notify::NotificationSpec {
+            text: "Copied".to_owned(),
+            tone: view_model::tokens::Tone::Success,
+            details: Vec::new(),
+            raised_at: now,
+        };
+        reduce(&mut state, FrameMessage::Host(HostUpdate::Notify(spec)));
+        let id = state.notifications.iter().next().expect("one").id;
+
+        reduce(
+            &mut state,
+            FrameMessage::Notification(NotificationMessage::ToggleDetails(id)),
+        );
+        assert!(state.notifications.iter().next().expect("one").expanded);
+
+        reduce(
+            &mut state,
+            FrameMessage::Notification(NotificationMessage::Dismiss(id)),
+        );
+        assert!(state.notifications.is_empty());
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Notify(crate::frame::notify::NotificationSpec {
+                text: "Timed".to_owned(),
+                tone: view_model::tokens::Tone::Success,
+                details: Vec::new(),
+                raised_at: now,
+            })),
+        );
+        reduce(
+            &mut state,
+            FrameMessage::Tick(now + std::time::Duration::from_secs(5)),
+        );
+        assert!(state.notifications.is_empty());
+    }
+
+    #[test]
+    fn escape_order_with_every_overlay() {
+        let mut state = state();
+        open_rename(&mut state);
+        state.popover = Some(Popover::Settings);
+        state.diagnostics.open = true;
+        state.pane.path_edit = Some(PathEdit {
+            text: "x".to_owned(),
+            error: None,
+        });
+        state.pane.filter = "abc".to_owned();
+        state.pane.selection.count = 1;
+
+        assert_eq!(resolve_escape(&state), EscapeAction::CloseDialog);
+        state.dialog = None;
+        assert_eq!(resolve_escape(&state), EscapeAction::ClosePopover);
+        state.popover = None;
+        assert_eq!(resolve_escape(&state), EscapeAction::CloseDiagnostics);
+        state.diagnostics.open = false;
+        assert_eq!(resolve_escape(&state), EscapeAction::CancelPathEdit);
+        state.pane.path_edit = None;
+        assert_eq!(resolve_escape(&state), EscapeAction::ClearFilter);
+        state.pane.filter.clear();
+        assert_eq!(resolve_escape(&state), EscapeAction::ClearSelection);
+        state.pane.selection = SelectionSummary::default();
+        assert_eq!(resolve_escape(&state), EscapeAction::Nothing);
+    }
+
     #[test]
     fn divider_drag_clamps_and_ignores_non_finite_positions() {
         let mut state = state();
@@ -973,6 +1421,29 @@ mod tests {
             FrameMessage::ConsumePress,
             FrameMessage::CancelOperation,
             FrameMessage::OpenDiagnostics,
+            FrameMessage::CloseDiagnostics,
+            FrameMessage::RetryPlugin(crate::frame::state::PluginRef::new("notes")),
+            FrameMessage::ClearFilter,
+            FrameMessage::Dialog(DialogMessage::NameChanged("x".to_owned())),
+            FrameMessage::Dialog(DialogMessage::Submit),
+            FrameMessage::Dialog(DialogMessage::Cancel),
+            FrameMessage::Tick(std::time::Instant::now()),
+            FrameMessage::Host(HostUpdate::OpenDialog(
+                crate::frame::dialog::DialogRequest::NewFolder {
+                    name: "New folder".to_owned(),
+                },
+            )),
+            FrameMessage::Host(HostUpdate::DialogRejected(
+                engine_core::error::EngineError::Cancelled,
+            )),
+            FrameMessage::Host(HostUpdate::DialogClosed),
+            FrameMessage::Host(HostUpdate::Notify(crate::frame::notify::NotificationSpec {
+                text: "n".to_owned(),
+                tone: view_model::tokens::Tone::Success,
+                details: Vec::new(),
+                raised_at: std::time::Instant::now(),
+            })),
+            FrameMessage::Host(HostUpdate::Diagnostics(Vec::new())),
             FrameMessage::Host(HostUpdate::Navigated {
                 location: location(&["home"]),
                 how: NavKind::New,

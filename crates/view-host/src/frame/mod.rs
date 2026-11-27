@@ -1,9 +1,13 @@
 //! The fixed window frame: state, messages, metrics, pure component rules and the Iced view.
 
 pub mod breadcrumbs;
+pub mod diagnostics;
+pub mod dialog;
 pub mod keymap;
 pub mod message;
 pub mod metrics;
+pub mod notify;
+pub mod overlay_ui;
 pub mod places;
 pub mod reduce;
 pub mod settings;
