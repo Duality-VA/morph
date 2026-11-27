@@ -225,7 +225,9 @@ pub fn new_folder_name<'a>(
         if n == 1 {
             "New folder".to_owned()
         } else {
-            format!("New folder ({})", group_digits(n))
+            // Ungrouped digits, as Requirement 13.1 specifies: the name is a
+            // filesystem label, not a count the formatter groups.
+            format!("New folder ({n})")
         }
     };
 
@@ -380,9 +382,41 @@ mod tests {
         let mut existing = Vec::new();
         existing.push("New folder".to_owned());
         for n in 2..=9_999u64 {
-            existing.push(format!("New folder ({})", group_digits(n)));
+            existing.push(format!("New folder ({n})"));
         }
         let borrowed: Vec<&str> = existing.iter().map(String::as_str).collect();
+        assert_eq!(new_folder_name(borrowed, PathStyle::Unix), "New folder");
+    }
+
+    #[test]
+    fn candidates_use_ungrouped_digits() {
+        // Requirement 13.1 says `New folder (n)`; the count formatter's
+        // grouping never applies to a filesystem label.
+        let taken: Vec<String> = (1..=999u64)
+            .map(|n| {
+                if n == 1 {
+                    "New folder".to_owned()
+                } else {
+                    format!("New folder ({n})")
+                }
+            })
+            .collect();
+        let borrowed: Vec<&str> = taken.iter().map(String::as_str).collect();
+        assert_eq!(
+            new_folder_name(borrowed, PathStyle::Unix),
+            "New folder (1000)"
+        );
+
+        let four_digits: Vec<String> = (1..=9_999u64)
+            .map(|n| {
+                if n == 1 {
+                    "New folder".to_owned()
+                } else {
+                    format!("New folder ({n})")
+                }
+            })
+            .collect();
+        let borrowed: Vec<&str> = four_digits.iter().map(String::as_str).collect();
         assert_eq!(new_folder_name(borrowed, PathStyle::Unix), "New folder");
     }
 
@@ -484,7 +518,7 @@ mod tests {
                     if *n == 0 {
                         "New folder".to_owned()
                     } else {
-                        format!("New folder ({})", group_digits(*n + 1))
+                        format!("New folder ({})", n + 1)
                     }
                 })
                 .collect();
@@ -498,7 +532,7 @@ mod tests {
                 let candidate = if n == 1 {
                     "New folder".to_owned()
                 } else {
-                    format!("New folder ({})", group_digits(n))
+                    format!("New folder ({n})")
                 };
                 if compare_key(&candidate, style) == compare_key(&chosen, style) {
                     break;

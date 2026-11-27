@@ -267,7 +267,16 @@ pub fn primitive_button(
             (ButtonStyle::Primary, button::Status::Active) => {
                 (Some(ColorToken::Accent), ColorToken::OnAccent)
             }
-            (ButtonStyle::Primary, _) => (Some(ColorToken::Accent), ColorToken::OnAccent),
+            (ButtonStyle::Primary, button::Status::Hovered)
+            | (ButtonStyle::Primary, button::Status::Pressed) => {
+                (Some(ColorToken::Accent), ColorToken::OnAccent)
+            }
+            // A disabled primary must not look enabled, and its label must
+            // stay readable: muted text on the alternative surface, like the
+            // other disabled styles.
+            (ButtonStyle::Primary, button::Status::Disabled) => {
+                (Some(ColorToken::SurfaceAlt), ColorToken::TextMuted)
+            }
             (ButtonStyle::Secondary, button::Status::Active) => {
                 (Some(ColorToken::SurfaceAlt), ColorToken::Text)
             }
@@ -459,5 +468,70 @@ pub fn divider(palette: Palette, dragging: bool) -> impl Fn(&Theme) -> rule::Sty
         radius: 0.0.into(),
         fill_mode: FillMode::Full,
         snap: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette() -> Palette {
+        crate::Assets::load().expect("assets").light
+    }
+
+    fn fill(style: &button::Style) -> Option<Color> {
+        match style.background {
+            Some(Background::Color(color)) => Some(color),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_disabled_primary_button_is_muted_not_accent() {
+        let palette = palette();
+        let style = primitive_button(palette, ButtonStyle::Primary);
+
+        let active = style(&Theme::Light, button::Status::Active);
+        assert_eq!(fill(&active), Some(color(palette.get(ColorToken::Accent))));
+        assert_eq!(active.text_color, color(palette.get(ColorToken::OnAccent)));
+
+        // Disabled must differ from active in fill and text, so a button
+        // without `on_press` is visibly disabled (Requirement 4.2).
+        let disabled = style(&Theme::Light, button::Status::Disabled);
+        assert_eq!(
+            fill(&disabled),
+            Some(color(palette.get(ColorToken::SurfaceAlt)))
+        );
+        assert_eq!(
+            disabled.text_color,
+            color(palette.get(ColorToken::TextMuted))
+        );
+        assert_ne!(fill(&active), fill(&disabled));
+    }
+
+    #[test]
+    fn a_disabled_danger_button_is_readable_on_the_alternative_surface() {
+        let palette = palette();
+        let style = danger_button(palette);
+
+        let active = style(&Theme::Light, button::Status::Active);
+        assert_eq!(fill(&active), Some(color(palette.get(ColorToken::Danger))));
+        assert_eq!(active.text_color, color(palette.get(ColorToken::OnAccent)));
+
+        // A pending delete shows muted text on the alternative surface, never
+        // accent text on a light fill.
+        let disabled = style(&Theme::Light, button::Status::Disabled);
+        assert_eq!(
+            fill(&disabled),
+            Some(color(palette.get(ColorToken::SurfaceAlt)))
+        );
+        assert_eq!(
+            disabled.text_color,
+            color(palette.get(ColorToken::TextMuted))
+        );
+        assert_ne!(
+            disabled.text_color,
+            color(palette.get(ColorToken::OnAccent))
+        );
     }
 }

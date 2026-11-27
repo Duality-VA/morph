@@ -199,10 +199,13 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             widget.into()
         }
         ViewNode::Spacer { grow } => {
-            let zero_size = substitution == Some(Substitution::SpacerOnScrollAxis);
-            let (width, height) = if zero_size {
-                (Length::Fixed(0.0), Length::Fixed(0.0))
-            } else if *grow {
+            // A growing spacer on a scroll axis is zeroed on that axis only;
+            // the other axis keeps its normal behaviour (Requirement 2.4).
+            let zeroed = substitution.and_then(|substitution| match substitution {
+                Substitution::SpacerOnScrollAxis(zeroed) => Some(zeroed),
+                _ => None,
+            });
+            let (mut width, mut height) = if *grow {
                 match axis {
                     Axis::Row => (Length::Fill, Length::Fixed(0.0)),
                     Axis::Column => (Length::Fixed(0.0), Length::Fill),
@@ -216,6 +219,13 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                     Axis::Free => (Length::Fixed(md), Length::Fixed(md)),
                 }
             };
+
+            if let Some(zeroed) = zeroed {
+                match zeroed {
+                    Axis::Row => width = Length::Fixed(0.0),
+                    _ => height = Length::Fixed(0.0),
+                }
+            }
 
             Space::new().width(width).height(height).into()
         }
@@ -289,8 +299,15 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 .size(px(cx, TextSize::Md))
                 .into();
 
+            // The empty slot keeps the row's structure stable across property
+            // changes (Requirement 2.7); only the spacing depends on the icon,
+            // so a missing icon no longer shifts the label.
             let content = row(vec![icon_slot, label_slot])
-                .spacing(gap(SpaceToken::Xs))
+                .spacing(if icon_name.is_some() {
+                    gap(SpaceToken::Xs)
+                } else {
+                    0.0
+                })
                 .align_y(Alignment::Center);
 
             let mut widget = button(content)
@@ -334,7 +351,10 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 widget = widget.id(widget_id);
             }
 
-            if on_change.is_some() {
+            // A submit-only input is still editable: `on_input` is attached
+            // whenever either action exists, so Iced draws the field disabled
+            // only when neither does (Requirement 4.5).
+            if on_change.is_some() || on_submit.is_some() {
                 let map = cx.map;
                 let generation = cx.generation();
                 let node = node_index;
@@ -416,7 +436,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             id,
             options,
             value,
-            on_select,
+            on_select: _,
         } => {
             let chosen = if draft {
                 match cx.drafts.shown(id) {
@@ -432,7 +452,6 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 chosen.and_then(|chosen| options.iter().position(|option| option.value == chosen));
             let selected = selected_index.and_then(|index| choices.get(index).cloned());
 
-            let _ = on_select;
             let map = cx.map;
             let generation = cx.generation();
             let pick = pick_list(choices, selected, move |choice: Choice<'a>| {

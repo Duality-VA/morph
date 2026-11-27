@@ -40,44 +40,38 @@ pub(crate) fn dialog_card<'a>(
         }
     }
 
-    let cancel = button(
-        text("Cancel")
-            .size(px(state, TextSize::Md))
-            .color(col(palette, ColorToken::Text)),
-    )
-    .padding(Padding::from([
-        space(SpaceToken::Xs),
-        space(SpaceToken::Sm),
-    ]))
-    .style(theme::primitive_button(
-        palette,
-        view_model::node::ButtonStyle::Secondary,
-    ))
-    .on_press(FrameMessage::Dialog(dialog::DialogMessage::Cancel));
+    let cancel = button(text("Cancel").size(px(state, TextSize::Md)))
+        .padding(Padding::from([
+            space(SpaceToken::Xs),
+            space(SpaceToken::Sm),
+        ]))
+        .style(theme::primitive_button(
+            palette,
+            view_model::node::ButtonStyle::Secondary,
+        ))
+        .on_press(FrameMessage::Dialog(dialog::DialogMessage::Cancel));
 
     let enabled = dialog::confirm_enabled(dialog);
-    let confirm = button(
-        text(dialog.confirm_label())
-            .size(px(state, TextSize::Md))
-            .color(col(palette, ColorToken::OnAccent)),
-    )
-    .padding(Padding::from([
-        space(SpaceToken::Xs),
-        space(SpaceToken::Sm),
-    ]))
-    .style({
-        type StyleFn = dyn Fn(&iced::Theme, button::Status) -> button::Style;
-        let style: Box<StyleFn> = if dialog.is_delete() {
-            Box::new(theme::danger_button(palette))
-        } else {
-            Box::new(theme::primitive_button(
-                palette,
-                view_model::node::ButtonStyle::Primary,
-            ))
-        };
-        style
-    })
-    .on_press_maybe(enabled.then_some(FrameMessage::Dialog(dialog::DialogMessage::Submit)));
+    // The label takes its colour from the button style, so a disabled confirm
+    // is drawn muted instead of forcing the enabled accent colour.
+    let confirm = button(text(dialog.confirm_label()).size(px(state, TextSize::Md)))
+        .padding(Padding::from([
+            space(SpaceToken::Xs),
+            space(SpaceToken::Sm),
+        ]))
+        .style({
+            type StyleFn = dyn Fn(&iced::Theme, button::Status) -> button::Style;
+            let style: Box<StyleFn> = if dialog.is_delete() {
+                Box::new(theme::danger_button(palette))
+            } else {
+                Box::new(theme::primitive_button(
+                    palette,
+                    view_model::node::ButtonStyle::Primary,
+                ))
+            };
+            style
+        })
+        .on_press_maybe(enabled.then_some(FrameMessage::Dialog(dialog::DialogMessage::Submit)));
 
     let buttons = row![Space::new().width(Length::Fill), cancel, confirm]
         .spacing(space(SpaceToken::Sm))

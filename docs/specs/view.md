@@ -313,11 +313,14 @@ has focus; no answer means a text field is considered focused.
 
 - Plugin content is clipped to the view area. A plugin cannot draw over the
   frame, open dialogs, or show notifications.
-- If the definition is taller or wider than the area, the outer element must be
-  a scrollable or a template, which scroll themselves. Otherwise the content is
-  clipped and a diagnostic suggests a scrollable. The diagnostic is produced at
-  most once per Definition; it appears again only after a Definition whose
-  content fits.
+- If the definition is taller than the area on its main axis, the outer element
+  must be a scrollable or a template, which scroll themselves. Otherwise the
+  content is clipped and a diagnostic suggests a scrollable. The diagnostic is
+  produced at most once per Definition; it appears again only after a Definition
+  whose content fits. Content that is only wider than the area is compressed or
+  clipped without a diagnostic: wrapped text already fits by wrapping, and a
+  bounded width would unwrap it, so the host cannot tell squeezing a fixed-width
+  row from a wrapping one.
 
 ### 5.2 Host-owned states
 

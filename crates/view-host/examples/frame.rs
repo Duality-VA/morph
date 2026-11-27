@@ -46,7 +46,7 @@ use view_host::frame::state::{
     DisplaySettings, FrameState, ListingSummary, Location, LocationPath, OperationLabel,
     OperationStatus, PathStyle, Place, PlaceKind, PluginRef, Writability,
 };
-use view_host::view_area::model::{ActiveView, ListingPhase, ViewFailure};
+use view_host::view_area::model::{ActiveView, ListingPhase, ViewFailure, ViewSource};
 use view_host::view_area::{ViewArea, ViewAreaMessage, ViewAreaOutput, restore_task};
 use view_host::{Assets, INTER_BOLD, INTER_REGULAR};
 
@@ -270,7 +270,7 @@ impl Example {
         let now = Instant::now();
         let mut view_area = ViewArea::new(now);
         view_area.set_listing(ListingPhase::Complete);
-        view_area.set_definition(fake_definition("Ready"));
+        view_area.set_definition(fake_definition("Ready"), demo_source());
 
         let mut example = Self {
             frame,
@@ -573,7 +573,9 @@ impl Example {
                 self.frame.pane.filter.clear();
                 self.view_area.set_listing(ListingPhase::Complete);
                 self.view_area.set_view(ActiveView::Ready);
-                let applied = self.view_area.set_definition(fake_definition("Content"));
+                let applied = self
+                    .view_area
+                    .set_definition(fake_definition("Content"), demo_source());
                 return restore_task(applied.restore);
             }
             DemoKey::Blank => {
@@ -665,7 +667,9 @@ impl Example {
                     ViewAreaOutput::Action(action) => {
                         println!("view action: {action:?}");
                         self.status = format!("Action: {}", action.action_type());
-                        let applied = self.view_area.set_definition(fake_definition(&self.status));
+                        let applied = self
+                            .view_area
+                            .set_definition(fake_definition(&self.status), demo_source());
                         restore_task(applied.restore)
                     }
                     ViewAreaOutput::Frame(message) => self.frame_update(message),
@@ -695,8 +699,13 @@ impl Example {
         let mut updates = Vec::new();
 
         for effect in &effects {
-            if let Effect::Request(request) = effect {
-                self.handle_request(request, &mut updates);
+            match effect {
+                Effect::Request(request) => self.handle_request(request, &mut updates),
+                // The frame dropped every field's focus; the view area must
+                // forget the focused input too, or a re-render would steal
+                // the focus back (design, Id memory).
+                Effect::BlurFields => self.view_area.blurred(),
+                _ => {}
             }
         }
         for update in updates {
@@ -750,6 +759,15 @@ impl Example {
 
 fn view_message(message: ViewAreaMessage) -> Message {
     Message::View(message)
+}
+
+/// The plugin identity the Example's fake Definition claims to come from.
+fn demo_source() -> ViewSource {
+    ViewSource {
+        plugin: PluginRef::new("demo"),
+        plugin_name: "Demo plugin".to_owned(),
+        view_title: "Demo view".to_owned(),
+    }
 }
 
 fn main() -> iced::Result {

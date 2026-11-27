@@ -22,7 +22,7 @@ use crate::view_area::analysis::{Analysis, RenderNote, RenderNoteKind};
 use crate::view_area::drafts::{DraftValue, Drafts};
 use crate::view_area::memory::{IdMemory, RestoreOp};
 use crate::view_area::model::{
-    ActiveView, LOADING_DELAY, ListingPhase, ViewAreaState, ViewFailure, resolve,
+    ActiveView, LOADING_DELAY, ListingPhase, ViewAreaState, ViewFailure, ViewSource, resolve,
 };
 use crate::wording;
 
@@ -170,8 +170,21 @@ impl ViewArea {
         self.generation
     }
 
+    /// Drops the remembered focused input.
+    ///
+    /// The application calls this when the frame blurs every field — a dialog
+    /// opening or the focus region changing — so a re-render cannot steal the
+    /// focus back for a plugin input (design, Id memory).
+    pub fn blurred(&mut self) {
+        self.memory.blurred();
+    }
+
     /// Accepts a new Definition and analyses it exactly once.
-    pub fn set_definition(&mut self, definition: ViewNode) -> Applied {
+    ///
+    /// `source` names the plugin and view the Definition came from; it is used
+    /// only when the Definition breaches a limit, so the too-large failure
+    /// card can name the plugin and Retry can reload it.
+    pub fn set_definition(&mut self, definition: ViewNode, source: ViewSource) -> Applied {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
 
@@ -181,9 +194,9 @@ impl ViewArea {
                 self.analysis = None;
                 self.overflow_reported = false;
                 self.too_large = Some(ViewFailure {
-                    plugin: PluginRef::new(""),
-                    plugin_name: String::new(),
-                    view_title: String::new(),
+                    plugin: source.plugin,
+                    plugin_name: source.plugin_name,
+                    view_title: source.view_title,
                     reason: "The view is too large to draw".to_owned(),
                 });
                 Applied {
@@ -446,15 +459,17 @@ impl ViewArea {
                 }),
                 DraftValue::Choice(choice),
             ) => {
-                if draft_owner {
-                    self.drafts.edit(
-                        id,
-                        DraftValue::Choice(choice.clone()),
-                        value.clone().map(DraftValue::Choice),
-                    );
-                }
+                // Without `on_select` the choice would be shown as committed
+                // while the plugin is never told, so nothing is recorded.
                 match on_select {
                     Some(action) => {
+                        if draft_owner {
+                            self.drafts.edit(
+                                id,
+                                DraftValue::Choice(choice.clone()),
+                                value.clone().map(DraftValue::Choice),
+                            );
+                        }
                         ViewAreaOutput::Action(action.with_value(ActionValue::String(choice)))
                     }
                     None => ViewAreaOutput::Nothing,
@@ -582,6 +597,14 @@ mod tests {
         ElementId::new(name).expect("valid id")
     }
 
+    fn source() -> ViewSource {
+        ViewSource {
+            plugin: PluginRef::new("demo"),
+            plugin_name: "Demo plugin".to_owned(),
+            view_title: "Demo view".to_owned(),
+        }
+    }
+
     fn text(value: &str) -> ViewNode {
         ViewNode::Text {
             value: value.to_owned(),
@@ -650,7 +673,7 @@ mod tests {
         let now = Instant::now();
         let mut area = ViewArea::new(now);
         area.set_listing(ListingPhase::Complete);
-        area.set_definition(primitives());
+        area.set_definition(primitives(), source());
         area
     }
 
@@ -779,15 +802,150 @@ mod tests {
         let mut area = ViewArea::new(now);
         area.set_listing(ListingPhase::Complete);
         let definition = column(vec![text("x"); analysis::MAX_NODES]);
-        let applied = area.set_definition(definition);
+        let applied = area.set_definition(definition, source());
 
         assert_eq!(applied.notes.len(), 1);
         assert_eq!(applied.notes[0].kind, RenderNoteKind::Limit);
         let frame = content_frame();
         let state = area.state(&frame);
-        assert!(
-            matches!(state, ViewAreaState::ViewFailed(failure) if failure.reason == "The view is too large to draw")
+        assert!(matches!(state, ViewAreaState::ViewFailed(failure)
+                if failure.reason == "The view is too large to draw"
+                    && failure.plugin == source().plugin
+                    && failure.plugin_name == "Demo plugin"));
+
+        // The card's Retry reloads the plugin the Definition came from.
+        assert_eq!(
+            area.update(ViewAreaMessage::Retry, false),
+            ViewAreaOutput::Request(HostRequest::RetryPlugin(source().plugin))
         );
+    }
+
+    #[test]
+    fn a_select_without_on_select_records_no_draft() {
+        let definition = column(vec![ViewNode::Select {
+            id: id("choice"),
+            options: vec![SelectOption {
+                value: "a".to_owned(),
+                label: "A".to_owned(),
+            }],
+            value: Some("a".to_owned()),
+            on_select: None,
+        }]);
+        let mut area = ViewArea::new(Instant::now());
+        area.set_listing(ListingPhase::Complete);
+        area.set_definition(definition, source());
+
+        let generation = area.generation();
+        assert_eq!(
+            area.update(
+                ViewAreaMessage::Edited {
+                    generation,
+                    node: 1,
+                    value: DraftValue::Choice("a".to_owned()),
+                },
+                false
+            ),
+            ViewAreaOutput::Nothing
+        );
+        assert!(area.drafts.shown(&id("choice")).is_none());
+    }
+
+    #[test]
+    fn a_moved_scrollable_receives_a_scroll_to_restore() {
+        let scroller = |position: usize| {
+            let scrollable = ViewNode::Scrollable {
+                id: Some(id("list")),
+                direction: ScrollDirection::Vertical,
+                child: Box::new(text("row")),
+            };
+            let filler = text("filler");
+            let children = if position == 0 {
+                vec![scrollable, filler]
+            } else {
+                vec![filler, scrollable]
+            };
+            column(children)
+        };
+
+        let mut area = ViewArea::new(Instant::now());
+        area.set_listing(ListingPhase::Complete);
+        area.set_definition(scroller(0), source());
+        let generation = area.generation();
+
+        // The user scrolls the list down.
+        assert_eq!(
+            area.update(
+                ViewAreaMessage::Scrolled {
+                    generation,
+                    node: 1,
+                    x: 0.0,
+                    y: 42.0,
+                },
+                false
+            ),
+            ViewAreaOutput::Nothing
+        );
+
+        // The list reappears elsewhere in the next Definition.
+        let applied = area.set_definition(scroller(1), source());
+        assert_eq!(
+            applied.restore,
+            vec![RestoreOp::ScrollTo {
+                id: id("list"),
+                x: 0.0,
+                y: 42.0
+            }]
+        );
+    }
+
+    #[test]
+    fn blur_stops_a_moved_input_from_stealing_focus_back() {
+        let input = |position: usize| {
+            let filler = text("filler");
+            let field = ViewNode::Input {
+                id: id("search"),
+                value: String::new(),
+                placeholder: None,
+                on_change: Some(action("changed")),
+                on_submit: None,
+            };
+            column(if position == 0 {
+                vec![field, filler]
+            } else {
+                vec![filler, field]
+            })
+        };
+
+        let mut area = ViewArea::new(Instant::now());
+        area.set_listing(ListingPhase::Complete);
+        area.set_definition(input(0), source());
+        let generation = area.generation();
+
+        area.update(
+            ViewAreaMessage::Edited {
+                generation,
+                node: 1,
+                value: DraftValue::Text("typed".to_owned()),
+            },
+            false,
+        );
+
+        // The frame blurs every field; the memory must drop the focus.
+        area.blurred();
+        let applied = area.set_definition(input(1), source());
+        assert!(applied.restore.is_empty());
+
+        // Without the blur, the moved input would be focused again.
+        area.update(
+            ViewAreaMessage::Edited {
+                generation: area.generation(),
+                node: 2,
+                value: DraftValue::Text("more".to_owned()),
+            },
+            false,
+        );
+        let applied = area.set_definition(input(0), source());
+        assert_eq!(applied.restore, vec![RestoreOp::Focus { id: id("search") }]);
     }
 
     #[test]
@@ -836,7 +994,7 @@ mod tests {
             ViewAreaOutput::Nothing
         );
 
-        area.set_definition(primitives());
+        area.set_definition(primitives(), source());
         let generation = area.generation();
         assert!(matches!(
             area.update(
@@ -855,11 +1013,14 @@ mod tests {
         let now = Instant::now();
         let mut area = ViewArea::new(now);
         area.set_listing(ListingPhase::Complete);
-        area.set_definition(ViewNode::Scrollable {
-            id: None,
-            direction: ScrollDirection::Vertical,
-            child: Box::new(text("x")),
-        });
+        area.set_definition(
+            ViewNode::Scrollable {
+                id: None,
+                direction: ScrollDirection::Vertical,
+                child: Box::new(text("x")),
+            },
+            source(),
+        );
         let generation = area.generation();
         assert_eq!(
             area.update(

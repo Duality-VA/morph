@@ -135,6 +135,7 @@ visual polish (integration story).
 8. WHEN the user chooses an option of a `Select` that has `on_select`, THE View_Host SHALL emit a copy of `on_select` whose `value` field is the chosen option's `value` as a string.
 9. WHEN the Primitive_Renderer draws a `Select`, THE Primitive_Renderer SHALL list the options' `label`s in Definition order and show the option whose `value` equals the Select's `value` as chosen.
 10. THE View_Host SHALL deliver every emitted action to the Application without routing it; routing between host actions and plugin actions stays with the Application and `Action::route` (plugin.md §10.2).
+11. WHEN a `Select` has no `on_select`, THE View_Host SHALL emit no action and record no Draft for it, so the control never shows a choice the plugin was never told about, matching the disabled `Button` and the inert `Toggle`.
 
 ### Requirement 5: Drafts for edited values
 
@@ -160,7 +161,7 @@ visual polish (integration story).
 
 1. WHEN two consecutive Definitions place a node with the same Element_Id at the same Id_Path with the same variant, THE View_Host SHALL keep that widget's Iced state, including focus, cursor position, selection and scroll offset.
 2. THE Primitive_Renderer SHALL give every `input` and `scrollable` with an Element_Id an Iced widget id of `morph.view.` followed by the Element_Id, so that frame widget ids and view widget ids never collide.
-3. WHILE the View_Host shows a Definition, THE View_Host SHALL record the latest scroll offset reported by each `scrollable` with an Element_Id, and the id of the last `input` the user edited or submitted as the focused input.
+3. WHILE the View_Host shows a Definition, THE View_Host SHALL record the latest scroll offset reported by each `scrollable` with an Element_Id, and the id of the last `input` the user edited or submitted as the focused input; WHEN the frame removes focus from every field, THE View_Host SHALL drop the focused input, so a later Definition cannot steal the focus back.
 4. WHEN a new Definition places an Element_Id at a different Id_Path than the previous Definition, THE View_Host SHALL return restore operations that focus that input and move its cursor to the end of its text WHEN it was the focused input, and scroll that scrollable to its recorded offset.
 5. WHEN an Element_Id of a `scrollable` reappears in a Definition after being absent, within the same location and view, THE View_Host SHALL return a restore operation that scrolls it to its last recorded offset.
 6. WHEN the Application starts a new location or view, THE View_Host SHALL discard every recorded offset and the focused input.
@@ -175,7 +176,7 @@ visual polish (integration story).
 1. WHEN the Application hands the View_Host a new Definition, THE View_Host SHALL run the Definition_Analysis exactly once for it, and the Primitive_Renderer SHALL use the stored analysis on every later render of that Definition.
 2. THE Definition_Analysis SHALL produce one Render_Note per substitution, naming the node's Id_Path, the requested form and the drawn form, for each case in the design's substitution table, which includes at least: a `Button` with neither `label` nor `icon` (drawn with an empty label), a `Select` whose `value` matches no option (drawn with nothing chosen), and a growing `Spacer` whose growth axis is the scroll axis of an enclosing `scrollable` (drawn at zero size along that axis).
 3. THE Definition_Analysis SHALL produce the same Render_Notes for the same Definition every time (deterministic property).
-4. IF a Definition has more than 5,000 nodes or is deeper than 32 levels, THEN THE View_Host SHALL not render it, SHALL resolve the View_Area_State `ViewFailed` with the reason `The view is too large to draw`, and SHALL produce one Render_Note naming the limit, so that the renderer's recursion is bounded even when an upstream check is missing.
+4. IF a Definition has more than 5,000 nodes or is deeper than 32 levels, THEN THE View_Host SHALL not render it, SHALL resolve the View_Area_State `ViewFailed` with the reason `The view is too large to draw` and with the plugin and view the Definition came from, so the card names them and `Retry` reloads the plugin, and SHALL produce one Render_Note naming the limit, so that the renderer's recursion is bounded even when an upstream check is missing.
 5. WHEN the Primitive_Renderer reaches a Template_Node, THE Primitive_Renderer SHALL draw it through the Template_Slot, and WHEN no Template_Slot is given, THE Primitive_Renderer SHALL draw a placeholder naming the template kind.
 6. THE View_Host SHALL hand Render_Notes to the Application as data and SHALL NOT log, print or store them itself.
 
@@ -186,9 +187,9 @@ visual polish (integration story).
 #### Acceptance Criteria
 
 1. THE View_Area_Renderer SHALL clip every View_Area_State's content, including plugin content, to the View_Area's bounds.
-2. WHEN the laid-out plugin content extends beyond the View_Area's bounds in either axis and the Definition's root node is neither a `scrollable` nor a Template_Node, THE View_Host SHALL produce one Render_Note that says the content was clipped and suggests a `scrollable` as the root.
+2. WHEN the laid-out plugin content extends beyond the View_Area's bounds on its main axis and the Definition's root node is neither a `scrollable` nor a Template_Node, THE View_Host SHALL produce one Render_Note that says the content was clipped and suggests a `scrollable` as the root. Content that is only wider than the View_Area is compressed or clipped without a note (view.md §5.1).
 3. THE View_Host SHALL produce the overflow Render_Note at most once per Definition, and again only after a Definition whose content fits.
-4. THE View_Host SHALL detect overflow from the layout it already computes, without laying the plugin content out a second time.
+4. THE View_Host SHALL detect overflow by laying the plugin content out twice in one `layout` call: once with the limits the View_Area gave it, which the widgets keep as their layout of record, and once more with the main axis unbounded as a measurement; THE cost SHALL be at most twice the content's layout and never a third pass. A subtree that is fluid on the unbounded axis, and content positioned after it, are skipped by the comparison, because the record pass is what sizes them.
 
 ### Requirement 9: View-area state resolution
 
@@ -213,7 +214,7 @@ visual polish (integration story).
 #### Acceptance Criteria
 
 1. WHEN the View_Area_State is `CannotOpen`, THE View_Area_Renderer SHALL draw a centred warning icon and the message for the listing's `EngineError`.
-2. THE View_Host SHALL map each `EngineError` variant, and each `IoKind` of `EngineError::Io`, to one message, as follows: `NotFound` → `This folder no longer exists`; `PermissionDenied` → `You don't have permission to open this folder`; `NotDirectory` → `This is not a folder`; `InvalidPath` → `This path is not valid`; `Unsupported` → `This location can't be listed`; `Io` with `TimedOut` → `The device is not responding`; `Io` with `Busy` → `This folder is in use by another program`; `Io` with `DiskFull`, `ReadOnly` or `Other` → `The device is not ready`; `Cancelled` → `Opening this folder was cancelled`; `Internal` → `Something went wrong inside Morph`; every other variant, including variants added later → `This folder can't be opened`.
+2. THE View_Host SHALL map each `EngineError` variant, and each `IoKind` of `EngineError::Io`, to one message, as follows: `NotFound` → `This folder no longer exists`; `PermissionDenied` → `You don't have permission to open this folder`; `NotDirectory` → `This is not a folder`; `InvalidPath` → `This path is not valid`; `Unsupported` → `This location can't be listed`; `Io` with `TimedOut` → `The device is not responding`; `Io` with `Busy` → `This folder is in use by another program`; `Io` with `DiskFull`, `ReadOnly` or `Other` → `The device is not ready`; `Cancelled` → `Opening this folder was cancelled`; `Internal` → `Something went wrong inside Morph`; an `Io` with any other `IoKind`, including kinds added later → `The device is not ready`; every other `EngineError` variant, including variants added later → `This folder can't be opened`.
 3. THE cannot-open messages SHALL contain no path, no platform error text and no `EngineError` message string.
 4. THE View_Host tests SHALL check the message of every `EngineError` variant and every `IoKind` named in criterion 2.
 
@@ -240,13 +241,14 @@ visual polish (integration story).
 1. WHEN the Frame receives `HostUpdate::OpenDialog` with a dialog request, THE Reducer SHALL open that Dialog, replacing any open Dialog, close any open popover, and return effects that remove focus from every text field and, for the New_Folder_Dialog and the Rename_Dialog, focus the Name_Field and select its initial range.
 2. WHILE a Dialog is open, THE Frame SHALL draw a backdrop over the whole window beneath the Dialog that absorbs every pointer press and scroll, so that no press reaches the Toolbar, Path_Bar, Sidebar, View_Area, Status_Bar or Notification_Stack.
 3. WHILE a Dialog is open, THE Reducer SHALL ignore every frame keyboard command except Esc and Enter.
-4. WHEN the user presses Esc or the Dialog's `Cancel` button while a Dialog is open, THE Reducer SHALL close the Dialog and emit no Host_Request.
+4. WHEN the user presses Esc or the Dialog's `Cancel` button while a Dialog is open, THE Reducer SHALL close the Dialog and emit no Host_Request, including WHILE the Dialog is pending; the request already in flight is allowed to finish, and its rejection is then dropped by criterion 7's pending check.
 5. WHEN the user presses Enter or the Dialog's confirm button while a Dialog is open and its confirm control is enabled, THE Reducer SHALL submit the Dialog.
 6. WHEN a Dialog is submitted, THE Reducer SHALL emit the Dialog's Host_Request and mark the Dialog pending; WHILE a Dialog is pending, THE Frame SHALL draw its confirm button disabled and the Reducer SHALL ignore a further submit.
 7. WHEN the Frame receives `HostUpdate::DialogRejected` with an `EngineError` while a Dialog is pending, THE Reducer SHALL clear the pending mark and show the error's message inline in the Dialog (Requirement 14 for name errors, the Requirement 10 short reason otherwise).
 8. WHEN the Frame receives `HostUpdate::DialogClosed`, THE Reducer SHALL close the Dialog.
 9. THE Frame SHALL expose `FrameState::captures_input()`, true while a Dialog is open, so that the Application and the template code can drop view-area keyboard events.
 10. WHILE a Dialog is open, THE View_Host SHALL drop every message from the View_Area's primitives.
+11. WHILE a Dialog is open, THE Application SHALL NOT navigate or change the selection behind the Dialog; the Reducer leaves an open Dialog intact when a `HostUpdate` arrives anyway, because a submit must always target the folder the Dialog was opened for.
 
 ### Requirement 13: New folder dialog
 

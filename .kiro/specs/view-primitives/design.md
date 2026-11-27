@@ -438,6 +438,7 @@ pub enum RestoreOp {
 impl IdMemory {
     pub fn scrolled(&mut self, id: &ElementId, x: f32, y: f32);
     pub fn edited(&mut self, id: &ElementId);
+    pub fn blurred(&mut self);                           // the frame dropped every focus
     pub fn next_definition(&mut self, analysis: &Analysis) -> Vec<RestoreOp>;
     pub fn clear(&mut self);
 }
@@ -451,8 +452,11 @@ impl IdMemory {
   scrollable with a recorded offset (6.4).
 - **A scrollable absent last time but recorded earlier:** `ScrollTo` (6.5).
 
-The focused id is dropped when its id leaves the Definition, or on `BlurFields`. Offsets
-and focus are cleared on `ViewArea::reset` (6.6).
+The focused id is dropped when its id leaves the Definition, on `BlurFields`, or on
+`ViewArea::blurred()` — the call the Application makes when the frame's effects contain
+`Effect::BlurFields`, so an open dialog's name field or the next focus region never
+has a plugin input steal the focus back. Offsets and focus are cleared on
+`ViewArea::reset` (6.6).
 
 **Why the renderer's shape must not depend on property values (Requirement 2.7).**
 Iced reconciles widget state by position and widget type (`Tree::diff` compares the
@@ -503,12 +507,21 @@ pub enum ViewAreaOutput {
 
 pub struct Applied { pub notes: Vec<RenderNote>, pub restore: Vec<RestoreOp> }
 
+/// The plugin and view a Definition came from, used only by the too-large
+/// failure card and its Retry (11.1, 11.2).
+pub struct ViewSource {
+    pub plugin: PluginRef,
+    pub plugin_name: String,
+    pub view_title: String,
+}
+
 impl ViewArea {
     pub fn new(now: Instant) -> Self;
     pub fn reset(&mut self, now: Instant);                 // new location or view
     pub fn set_listing(&mut self, phase: ListingPhase);
     pub fn set_view(&mut self, view: ActiveView);
-    pub fn set_definition(&mut self, definition: ViewNode) -> Applied;
+    pub fn blurred(&mut self);                            // follow Effect::BlurFields
+    pub fn set_definition(&mut self, definition: ViewNode, source: ViewSource) -> Applied;
     pub fn update(&mut self, message: ViewAreaMessage, captures_input: bool) -> ViewAreaOutput;
     pub fn state<'a>(&'a self, frame: &'a FrameState) -> ViewAreaState<'a>;
     pub fn view<'a, M: Clone + 'a>(
@@ -526,8 +539,9 @@ pub fn restore_task<M: Send + 'static>(ops: Vec<RestoreOp>) -> Task<M>;
 ```
 
 - **`set_definition`** bumps `generation` and runs `analyze`. On a limit breach it keeps
-  the old Definition out of view and records `too_large` (`state()` then resolves
-  `ViewFailed` with "The view is too large to draw"). Otherwise it reconciles drafts,
+  the old Definition out of view and records `too_large` from `source` (`state()` then
+  resolves `ViewFailed` with "The view is too large to draw", the source's plugin name
+  and view title, and `Retry` reloads `source.plugin`). Otherwise it reconciles drafts,
   runs `memory.next_definition`, resets `overflow_reported`, and returns the analysis
   notes plus restore operations. This is the only place the analysis runs (7.1).
 - **Messages carry a node index, not an action.** Building
@@ -588,10 +602,25 @@ MOR-22's.
 
 A small custom `Widget` that wraps the plugin content:
 
-- `layout` lays the child out with the given limits once, then walks the child's
-  `layout::Node` tree, adding up offsets, to find the union of all descendant bounds.
-  `overflowed = union exceeds own bounds` (8.4: it reads the layout already computed
-  and never lays out twice).
+- Bounded limits do not reveal overflow: Iced resolves every widget inside the limits
+  it receives, so an over-tall column is compressed into the view area and its later
+  children shrink to zero height, with no descendant bound ever crossing the root.
+  `layout` therefore lays the child out **twice**:
+  - the **record pass** with the limits the parent gave the guard; its node is the
+    layout every widget keeps (a nested `scrollable` gets its bounded share and scrolls
+    inside it, a growing spacer fills its share) and the node the guard returns;
+  - the **measurement pass** with the main axis unbounded and the cross axis as narrow
+    as before, which reveals the natural size the record pass compresses away.
+- `overflows(measured, own_height)` walks the measured node: a subtree with an infinite
+  extent — a fluid child (a `scrollable`, a growing spacer), or content positioned
+  after one — is skipped, because the record pass is what sizes it and positions its
+  siblings; any other descendant's bottom past the guard's own height is overflow
+  (8.2). The cross axis stays bounded in the measurement pass, because an unbounded
+  width would lay wrapped text out on one line and report its natural single-line
+  width as horizontal overflow.
+- The cost is at most twice the content's layout, never a third pass (8.4, amended:
+  the original "no second layout" wording cannot detect compression, which is the
+  very case Requirement 8.2 exists for).
 - `update` on `Event::Window(RedrawRequested)` publishes
   `Overflowed { generation, overflowed }` when the flag changed since the last publish.
 - All other trait methods delegate to the child.
@@ -683,8 +712,17 @@ focus, so the uncaptured Enter submits (15.6, Decision D6).
 `opaque(mouse_area(backdrop))` covering the window, which swallows presses and scroll;
 and the centred dialog card. The backdrop is a translucent `background` fill. Keyboard
 capture is the `reduce_key` gate above plus `BlurFields` on open, so a focused
-view-area input loses focus. `FrameState::captures_input()` lets MOR-23's template key
-handling and the Application check the same thing (12.9).
+view-area input loses focus; the Application answers `Effect::BlurFields` with
+`ViewArea::blurred()`, which also drops the remembered focused id, so a later
+re-render cannot steal the focus back (Requirement 6.3). `FrameState::captures_input()`
+lets MOR-23's template key handling and the Application check the same thing (12.9).
+
+**Esc while a Dialog is pending** closes the Dialog (12.4): the request already in
+flight is allowed to finish, and its rejection is dropped by the `pending()` check,
+so it cannot corrupt a later Dialog (Requirement 12.7). **Navigation while a Dialog
+is open** is the Application's to avoid (12.11): the Reducer leaves an open Dialog
+intact when a `Navigated` update arrives, so a submit always targets the folder the
+Dialog was opened for.
 
 **Layout** (all dialogs): a card of width 400, `surface` fill, border, radius `md`,
 padding `lg`. It holds the title (`lg`, bold), the body, then a right-aligned button row
@@ -1129,7 +1167,7 @@ wiring is MOR-25.
 | Per-message work | `update` is O(1) except node lookup, O(n ≤ 5,000) per user interaction (21.5) |
 | Scroll events | `on_scroll` only on id-owning scrollables; each event is one `HashMap` insert |
 | Timers | 50 ms only while loading is pending under 150 ms; 250 ms only while a timed notification exists (21.4) |
-| Overflow detection | One walk over the layout nodes already computed, on layout only (8.4) |
+| Overflow detection | Two layout passes of the plugin content in the guard (record and measurement), plus one walk over the measured nodes (8.4, amended) |
 | Diagnostics drawer | At most 500 rows, messages cut at 1,000 characters for layout |
 
 ## Security Considerations
@@ -1137,7 +1175,9 @@ wiring is MOR-25.
 - Plugin text is drawn as text only; nothing is interpreted as markup.
 - Every plugin-derived size is bounded before rendering: node count, depth, and through
   MOR-21 the 4 KiB per text. The renderer cannot be driven into unbounded recursion
-  (Property 6).
+  (Property 6). The Definition_Analysis deliberately does not re-enforce the 4 KiB
+  per-text budget: MOR-21's plugin runtime owns it (view.md §"Budgets"), and the host
+  would only see text already truncated upstream.
 - No path or OS error text reaches dialogs, notifications or states except Detail_Line
   paths, which the Application supplies as display text for the user's own files.
 

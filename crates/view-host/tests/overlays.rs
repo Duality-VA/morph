@@ -76,7 +76,14 @@ fn area_with(definition: ViewNode) -> ViewArea {
     let now = Instant::now();
     let mut area = ViewArea::new(now);
     area.set_listing(ListingPhase::Complete);
-    area.set_definition(definition);
+    area.set_definition(
+        definition,
+        view_host::view_area::model::ViewSource {
+            plugin: PluginRef::new("demo"),
+            plugin_name: "Demo plugin".to_owned(),
+            view_title: "Demo view".to_owned(),
+        },
+    );
     area
 }
 
@@ -460,4 +467,55 @@ fn an_empty_drawer_says_no_diagnostics() {
     let area = simple_area();
     let mut ui = render(&frame, &assets, &area);
     assert!(ui.find("No diagnostics").is_ok());
+}
+
+#[test]
+fn the_clear_filter_button_reaches_the_frame() {
+    let assets = Assets::load().expect("assets");
+    let mut frame = frame_state();
+    frame.pane.filter = "txt".to_owned();
+    frame.pane.listing.item_count = 0;
+
+    let now = Instant::now();
+    let mut area = ViewArea::new(now);
+    area.set_listing(ListingPhase::Complete);
+
+    let messages = {
+        let mut ui = render(&frame, &assets, &area);
+        assert!(ui.find("No items match \"txt\"").is_ok());
+        assert!(ui.click("Clear filter").is_ok());
+        ui.into_messages().collect::<Vec<_>>()
+    };
+
+    assert!(messages.contains(&TestMessage::View(ViewAreaMessage::ClearFilter)));
+    assert_eq!(
+        area.update(ViewAreaMessage::ClearFilter, false),
+        view_host::view_area::ViewAreaOutput::Frame(FrameMessage::ClearFilter)
+    );
+}
+
+#[test]
+fn the_open_plugin_folder_button_reaches_the_host() {
+    let assets = Assets::load().expect("assets");
+    let frame = frame_state();
+    let now = Instant::now();
+    let mut area = ViewArea::new(now);
+    area.set_listing(ListingPhase::Complete);
+    area.set_view(ActiveView::NoViews {
+        plugin_dir: Some("/plugins".to_owned()),
+    });
+
+    let messages = {
+        let mut ui = render(&frame, &assets, &area);
+        assert!(ui.find("No views available for this folder").is_ok());
+        assert!(ui.find("/plugins").is_ok());
+        assert!(ui.click("Open plugin folder").is_ok());
+        ui.into_messages().collect::<Vec<_>>()
+    };
+
+    assert!(messages.contains(&TestMessage::View(ViewAreaMessage::OpenPluginDirectory)));
+    assert_eq!(
+        area.update(ViewAreaMessage::OpenPluginDirectory, false),
+        view_host::view_area::ViewAreaOutput::Request(HostRequest::OpenPluginDirectory)
+    );
 }

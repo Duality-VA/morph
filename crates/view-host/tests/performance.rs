@@ -66,7 +66,14 @@ fn render_5000_nodes_under_budget() {
     let now = Instant::now();
     let mut area = ViewArea::new(now);
     area.set_listing(ListingPhase::Complete);
-    let applied = area.set_definition(definition());
+    let applied = area.set_definition(
+        definition(),
+        view_host::view_area::model::ViewSource {
+            plugin: view_host::frame::state::PluginRef::new("demo"),
+            plugin_name: "Demo plugin".to_owned(),
+            view_title: "Demo view".to_owned(),
+        },
+    );
     assert!(applied.notes.is_empty(), "the fixture must fit the limits");
 
     let map = |message: ViewAreaMessage| message;

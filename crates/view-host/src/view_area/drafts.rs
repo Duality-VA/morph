@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use view_model::field::ElementId;
 
 /// The most emitted values a draft remembers.
-pub const HISTORY_LIMIT: usize = 32;
+pub(crate) const HISTORY_LIMIT: usize = 32;
 
 /// A value shown by an input, toggle or select.
 #[derive(Debug, Clone, PartialEq, Eq)]

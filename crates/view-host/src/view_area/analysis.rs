@@ -84,8 +84,9 @@ pub enum Substitution {
     EmptyButton,
     /// A select whose value matches no option is drawn with nothing chosen.
     UnknownSelectValue,
-    /// A growing spacer on a scrollable's scroll axis is drawn at zero size.
-    SpacerOnScrollAxis,
+    /// A growing spacer on a scrollable's scroll axis is drawn at zero size on
+    /// that axis; the payload is the scroll axis.
+    SpacerOnScrollAxis(Axis),
     /// Wrapped text inside a horizontal scrollable is drawn on one line.
     WrapInHorizontalScroll,
 }
@@ -110,6 +111,8 @@ pub enum RenderNoteKind {
     Overflow,
     /// The Definition exceeds a limit.
     Limit,
+    /// A node this host version cannot draw.
+    Unsupported,
 }
 
 /// A limit a Definition breached.
@@ -123,14 +126,17 @@ pub enum LimitBreach {
 
 impl LimitBreach {
     /// The diagnostic sentence for the breach.
+    ///
+    /// The sentence names the limit but not the tree's size: the walk stops at
+    /// the first node past the limit, so the full size is unknown.
     pub fn message(self) -> String {
         match self {
-            Self::Nodes(count) => format!(
-                "The view has more than {MAX_NODES} nodes ({count}) and was not drawn; split it or use a template"
+            Self::Nodes(_) => format!(
+                "The view has more than {MAX_NODES} nodes and was not drawn; split it or use a template"
             ),
-            Self::Depth(depth) => format!(
-                "The view is deeper than {MAX_DEPTH} levels ({depth}) and was not drawn; flatten it"
-            ),
+            Self::Depth(_) => {
+                format!("The view is deeper than {MAX_DEPTH} levels and was not drawn; flatten it")
+            }
         }
     }
 }
@@ -182,6 +188,42 @@ fn is_template(node: &ViewNode) -> bool {
     )
 }
 
+/// The length axis a scroll direction scrolls along.
+fn scroll_axis(direction: ScrollDirection) -> Axis {
+    match direction {
+        ScrollDirection::Horizontal => Axis::Row,
+        ScrollDirection::Vertical => Axis::Column,
+    }
+}
+
+/// Whether this host version knows how to draw the node.
+///
+/// `ViewNode` is non-exhaustive: a variant added by a later `view-model` is
+/// drawn as the renderer's fallback box, and the analysis files one note per
+/// such node.
+fn is_supported(node: &ViewNode) -> bool {
+    matches!(
+        node,
+        ViewNode::Column(_)
+            | ViewNode::Row(_)
+            | ViewNode::Container { .. }
+            | ViewNode::Scrollable { .. }
+            | ViewNode::Spacer { .. }
+            | ViewNode::Divider
+            | ViewNode::Text { .. }
+            | ViewNode::Icon { .. }
+            | ViewNode::Badge { .. }
+            | ViewNode::Progress { .. }
+            | ViewNode::Button { .. }
+            | ViewNode::Input { .. }
+            | ViewNode::Toggle { .. }
+            | ViewNode::Select { .. }
+            | ViewNode::Table(_)
+            | ViewNode::Tree(_)
+            | ViewNode::Grid(_)
+    )
+}
+
 fn substitution_of(
     node: &ViewNode,
     axis: Axis,
@@ -205,7 +247,12 @@ fn substitution_of(
                 .iter()
                 .any(|direction| matches_scroll_axis(axis, *direction)) =>
         {
-            Some(Substitution::SpacerOnScrollAxis)
+            let zeroed = scroll_directions
+                .iter()
+                .copied()
+                .find(|direction| matches_scroll_axis(axis, *direction))
+                .map_or(Axis::Column, scroll_axis);
+            Some(Substitution::SpacerOnScrollAxis(zeroed))
         }
         ViewNode::Text { wrap: true, .. }
             if scroll_directions.contains(&ScrollDirection::Horizontal) =>
@@ -224,8 +271,10 @@ fn substitution_message(path: &str, substitution: Substitution) -> String {
         Substitution::UnknownSelectValue => {
             format!("{path}: the select value matches no option, so nothing is chosen")
         }
-        Substitution::SpacerOnScrollAxis => {
-            format!("{path}: a growing spacer on a scrollable's scroll axis is drawn at zero size")
+        Substitution::SpacerOnScrollAxis(_) => {
+            format!(
+                "{path}: a growing spacer on a scrollable's scroll axis is drawn at zero size on that axis"
+            )
         }
         Substitution::WrapInHorizontalScroll => {
             format!("{path}: wrapped text inside a horizontal scrollable is drawn on one line")
@@ -261,6 +310,7 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
     let mut ids = HashMap::new();
     let mut duplicates = HashSet::new();
     let mut substitutions = Vec::new();
+    let mut unsupported = Vec::new();
     let mut stack = vec![Frame {
         node: definition,
         depth: 1,
@@ -281,6 +331,10 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
         let substitution = substitution_of(frame.node, frame.axis, &frame.scroll);
         if let Some(substitution) = substitution {
             substitutions.push((format_path(&frame.path), substitution));
+        }
+
+        if !is_supported(frame.node) {
+            unsupported.push(format_path(&frame.path));
         }
 
         let mut widget_id = None;
@@ -341,13 +395,22 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
         })
         .collect();
 
+    for path in unsupported {
+        notes.push(RenderNote {
+            kind: RenderNoteKind::Unsupported,
+            message: format!(
+                "{path}: this primitive is not supported by this host version and is drawn as a box"
+            ),
+        });
+    }
+
     let mut duplicated: Vec<_> = duplicates.into_iter().collect();
     duplicated.sort();
     for id in duplicated {
         notes.push(RenderNote {
             kind: RenderNoteKind::DuplicateId,
             message: format!(
-                "the id \"{}\" appears more than once; only its first occurrence gets a widget id and a draft",
+                "the id \"{}\" appears more than once; only its first occurrence gets a widget id, and a draft when it is an input, toggle or select",
                 id.as_str()
             ),
         });
@@ -489,10 +552,23 @@ mod tests {
         let analysed = analyze(&vertical, 1).expect("within limits");
         assert_eq!(
             analysed.nodes[2].substitution,
-            Some(Substitution::SpacerOnScrollAxis)
+            Some(Substitution::SpacerOnScrollAxis(Axis::Column))
         );
 
+        // A spacer whose parent is neither a row nor a column zeroes only the
+        // scroll axis; the other axis still grows.
         let horizontal = ViewNode::Scrollable {
+            id: None,
+            direction: ScrollDirection::Horizontal,
+            child: Box::new(ViewNode::Spacer { grow: true }),
+        };
+        let analysed = analyze(&horizontal, 1).expect("within limits");
+        assert_eq!(
+            analysed.nodes[1].substitution,
+            Some(Substitution::SpacerOnScrollAxis(Axis::Row))
+        );
+
+        let wrap = ViewNode::Scrollable {
             id: None,
             direction: ScrollDirection::Horizontal,
             child: Box::new(column(vec![ViewNode::Text {
@@ -503,7 +579,7 @@ mod tests {
                 wrap: true,
             }])),
         };
-        let analysed = analyze(&horizontal, 1).expect("within limits");
+        let analysed = analyze(&wrap, 1).expect("within limits");
         assert_eq!(
             analysed.nodes[2].substitution,
             Some(Substitution::WrapInHorizontalScroll)
@@ -575,6 +651,20 @@ mod tests {
     }
 
     #[test]
+    fn limit_messages_name_the_limit_not_the_tree_size() {
+        let nodes = LimitBreach::Nodes(5_001).message();
+        assert_eq!(
+            nodes,
+            "The view has more than 5000 nodes and was not drawn; split it or use a template"
+        );
+        let depth = LimitBreach::Depth(33).message();
+        assert_eq!(
+            depth,
+            "The view is deeper than 32 levels and was not drawn; flatten it"
+        );
+    }
+
+    #[test]
     fn a_very_deep_chain_returns_depth_without_overflowing() {
         let mut chain = text("x");
         for _ in 0..100_000 {
@@ -605,14 +695,27 @@ mod tests {
         fn analysis_is_deterministic_and_assigns_ids_once(
             names in proptest::collection::vec(0usize..4, 0..12),
             extras in proptest::collection::vec(0usize..3, 0..12),
+            nesting in proptest::collection::vec(0usize..4, 0..8),
         ) {
-            let expected_nodes = 1 + names.len() + extras.len();
+            let expected_nodes = 1
+                + names.len()
+                + extras.len()
+                + nesting.iter().map(|depth| 1 + depth).sum::<usize>();
             let mut children = Vec::new();
             for name in &names {
                 children.push(input(&format!("id{name}")));
             }
             for extra in &extras {
                 children.push(if *extra == 0 { text("x") } else { button() });
+            }
+            // Extra nodes sit at random depths, so the walk also covers
+            // nesting, not one flat column.
+            for depth in &nesting {
+                let mut node = text("nested");
+                for _ in 0..*depth {
+                    node = column(vec![node]);
+                }
+                children.push(node);
             }
             let tree = column(children);
             let first = analyze(&tree, 7).expect("within limits");

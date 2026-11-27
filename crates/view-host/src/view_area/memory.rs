@@ -48,8 +48,18 @@ impl IdMemory {
         self.focused = Some(id.clone());
     }
 
+    /// Drops the focused input, so a later Definition does not refocus it.
+    ///
+    /// The frame blurs every field when a dialog opens or the focus region
+    /// changes; the id memory must follow, or a moved input would steal the
+    /// focus back through a `RestoreOp::Focus`.
+    pub fn blurred(&mut self) {
+        self.focused = None;
+    }
+
     /// The id of the input the user last edited or submitted.
-    pub fn focused(&self) -> Option<&ElementId> {
+    #[cfg(test)]
+    pub(crate) fn focused(&self) -> Option<&ElementId> {
         self.focused.as_ref()
     }
 
@@ -262,26 +272,98 @@ mod tests {
         assert_eq!(memory.focused(), None);
     }
 
+    #[test]
+    fn blur_drops_focus_so_a_moved_input_is_not_refocused() {
+        let first = column(vec![input("search"), text()]);
+        let second = column(vec![text(), input("search")]);
+        let mut memory = IdMemory::default();
+
+        assert!(memory.next_definition(&analyse(&first)).is_empty());
+        memory.edited(&id("search"));
+        memory.blurred();
+
+        assert_eq!(
+            memory.next_definition(&analyse(&second)),
+            Vec::<RestoreOp>::new()
+        );
+        assert_eq!(memory.focused(), None);
+    }
+
     // Feature: view-primitives, Property 12: Restore only what moved
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(100))]
 
         #[test]
-        fn restore_only_what_moved(first in 0usize..2, second in 0usize..2) {
+        fn restore_only_what_moved(
+            first in 0usize..2,
+            second in 0usize..2,
+            blur in proptest::option::of(0usize..2),
+            edits in proptest::collection::vec(proptest::arbitrary::any::<bool>(), 0..3),
+        ) {
+            // The first tree lays `input` before `scrollable`, the second after.
             let a = column(vec![input("search"), scrollable(Some(id("list")), text())]);
             let b = column(vec![scrollable(Some(id("list")), text()), input("search")]);
             let trees = [a, b];
             let mut memory = IdMemory::default();
-            memory.edited(&id("search"));
-            memory.scrolled(&id("list"), 0.0, 7.0);
+
+            // Some prefix of the ids gets used before the switch.
+            let mut used_inputs = false;
+            let mut used_scroll = false;
+            for (index, use_it) in edits.iter().enumerate() {
+                if *use_it {
+                    if index % 2 == 0 && !used_inputs {
+                        memory.edited(&id("search"));
+                        used_inputs = true;
+                    } else if !used_scroll {
+                        memory.scrolled(&id("list"), 0.0, 7.0);
+                        used_scroll = true;
+                    }
+                }
+            }
+            if blur.is_some() {
+                memory.blurred();
+            }
+
             memory.next_definition(&analyse(&trees[first]));
             let ops = memory.next_definition(&analyse(&trees[second]));
+
             if first == second {
+                // Nothing moved, so nothing is restored.
                 proptest::prop_assert!(ops.is_empty());
+            } else if blur.is_some() {
+                // A blur drops the focus; only the scroll offset can return.
+                let scrolls_back = RestoreOp::ScrollTo {
+                    id: id("list"),
+                    x: 0.0,
+                    y: 7.0,
+                };
+                let only_scroll = ops
+                    .iter()
+                    .all(|op| matches!(op, RestoreOp::ScrollTo { .. }));
+                proptest::prop_assert!(only_scroll);
+                proptest::prop_assert_eq!(ops.len(), usize::from(used_scroll));
+                if used_scroll {
+                    proptest::prop_assert!(ops.contains(&scrolls_back));
+                }
             } else {
-                let expected = RestoreOp::Focus { id: id("search") };
-                proptest::prop_assert_eq!(ops.len(), 2);
-                proptest::prop_assert!(ops.contains(&expected));
+                // A moved input is focused and a moved scrollable is
+                // scrolled back, each only when it was used.
+                let focus = RestoreOp::Focus { id: id("search") };
+                let scrolls_back = RestoreOp::ScrollTo {
+                    id: id("list"),
+                    x: 0.0,
+                    y: 7.0,
+                };
+                proptest::prop_assert_eq!(
+                    ops.len(),
+                    usize::from(used_inputs) + usize::from(used_scroll)
+                );
+                if used_inputs {
+                    proptest::prop_assert!(ops.contains(&focus));
+                }
+                if used_scroll {
+                    proptest::prop_assert!(ops.contains(&scrolls_back));
+                }
             }
         }
     }

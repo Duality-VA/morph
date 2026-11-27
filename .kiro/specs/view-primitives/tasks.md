@@ -53,7 +53,7 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
     - Every `NameRule` variant on both `PathStyle`s, including a printable and a
       control `ForbiddenCharacter`
     - _Requirements: 10.4, 14.11_
-  - [ ]* 1.5 Property test for wording totality and path-freedom
+  - [x]* 1.5 Property test for wording totality and path-freedom
     - **Property 15: Wording is total and path-free**
     - **Validates: Requirements 10.2, 10.3, 14.9**
 
@@ -96,10 +96,10 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
     - Node counts of 5,000 (ok) and 5,001 (breach), depths of 32 (ok) and 33 (breach)
     - A 100,000-deep chain returns `Depth` without overflowing
     - _Requirements: 6.7, 7.2, 7.4_
-  - [ ]* 3.3 Property test for deterministic analysis and single id owners
+  - [x]* 3.3 Property test for deterministic analysis and single id owners
     - **Property 5: Analysis is deterministic and assigns ids once**
     - **Validates: Requirements 6.7, 7.1, 7.3**
-  - [ ]* 3.4 Property test for limits without recursion
+  - [x]* 3.4 Property test for limits without recursion
     - **Property 6: Limits are enforced without recursion**
     - **Validates: Requirements 7.4**
 
@@ -112,13 +112,13 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
     - Unit tests for the typing main flow in the design and the "plugin ignores
       input" case
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7_
-  - [ ]* 4.2 Property test for no lost input
+  - [x]* 4.2 Property test for no lost input
     - **Property 2: Drafts never lose input**
     - **Validates: Requirements 5.1, 5.2, 5.3, 5.8**
-  - [ ]* 4.3 Property test for plugin-set values
+  - [x]* 4.3 Property test for plugin-set values
     - **Property 3: Plugin-set values win**
     - **Validates: Requirements 5.5, 5.9**
-  - [ ]* 4.4 Property test for the history bound
+  - [x]* 4.4 Property test for the history bound
     - **Property 4: Draft history is bounded**
     - **Validates: Requirements 5.7**
 
@@ -133,7 +133,7 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
     - Unit tests for same path, moved input, moved scrollable and reappearing
       scrollable
     - _Requirements: 6.3, 6.4, 6.5, 6.6_
-  - [ ]* 5.2 Property test for restoring only what moved
+  - [x]* 5.2 Property test for restoring only what moved
     - **Property 12: Restore only what moved**
     - **Validates: Requirements 6.1, 6.4, 6.5**
 
@@ -215,10 +215,10 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
       taken → `New folder`
     - Delete titles for one and many items, and `and <k> more`
     - _Requirements: 13.1, 13.2, 13.3, 14.2, 14.4, 15.1, 15.2, 15.3_
-  - [ ]* 9.3 Property test for the preselection range
+  - [x]* 9.3 Property test for the preselection range
     - **Property 7: Rename preselection is a valid prefix**
     - **Validates: Requirements 14.1, 14.3, 14.4**
-  - [ ]* 9.4 Property test for fresh folder names
+  - [x]* 9.4 Property test for fresh folder names
     - **Property 8: New folder names are fresh**
     - **Validates: Requirements 13.1, 13.3, 13.4**
 
@@ -237,7 +237,7 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
   - [x] 10.3 Property test for expiry and the limit
     - **Property 9: Notification expiry and limit**
     - **Validates: Requirements 16.3, 16.4, 16.7, 16.9**
-  - [ ]* 10.4 Property test for result text and tone
+  - [x]* 10.4 Property test for result text and tone
     - **Property 10: Result text and tone**
     - **Validates: Requirements 17.2, 17.3, 17.4, 17.5**
 
@@ -249,7 +249,7 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
       `<k> older diagnostics not shown` text
     - Unit tests for ordering, the retry strip, and an empty panel
     - _Requirements: 19.2, 19.3, 19.4, 19.5, 19.7_
-  - [ ]* 11.2 Property test for order and retry targets
+  - [x]* 11.2 Property test for order and retry targets
     - **Property 11: Diagnostics order and retry targets**
     - **Validates: Requirements 19.2, 19.3**
 
@@ -279,11 +279,11 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
     - `OpenDiagnostics` sets `open` and still emits the request
     - `ClearFilter`, `Tick` expiry, and the MOR-22 reducer tests still passing
     - _Requirements: 12.3, 12.4, 12.5, 12.6, 12.7, 14.6, 19.1, 20.1, 20.2_
-  - [ ]* 12.4 Extend the reducer totality property with the new messages and overlay
+  - [x]* 12.4 Extend the reducer totality property with the new messages and overlay
     states
     - **Property 13: Reduce stays total with overlays**
     - **Validates: Requirements 12.3, 12.6, 20.2, 20.3**
-  - [ ]* 12.5 Property test for the Esc cascade order
+  - [x]* 12.5 Property test for the Esc cascade order
     - **Property 14: Esc closes the newest overlay first**
     - **Validates: Requirements 20.1**
 
@@ -395,23 +395,28 @@ performance -- --ignored render_5000_nodes_under_budget --nocapture`:
 
 ## Final checkpoint record (task 19)
 
-Observed on this Linux host:
+Observed on this Linux host, re-run after the PR #12 review fixes:
 
 - `cargo fmt --all -- --check`: passed (exit 0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace --locked`: passed. `view-host` ran 127 unit tests, 4
-  asset tests, 6 headless tests, 9 overlay tests and 3 primitive tests; the
-  performance test is `ignored` by design.
-- Windows: passed through the developer's Windows machine, run from Linux with
-  `node tests/windows/windows-test.mjs test` on commit `c538441`. Job
-  `20261127-123711-test`: **967 passed, 3 ignored, exit 0**. `view-host` ran 127
-  unit, 4 asset, 6 headless, 9 overlay and 3 primitive tests. The Recycle Bin
-  group was skipped (`trash group, not requested`), as required.
+- `cargo test --workspace --locked`: passed, **1003 passed, 0 failed, 3 ignored**
+  across the workspace. `view-host` ran 141 unit tests, 4 asset tests, 6 headless
+  tests, 11 overlay tests and 7 primitive tests; the performance test is `ignored`
+  by design.
+- Windows: the pre-review run passed through the developer's Windows machine, run
+  from Linux with `node tests/windows/windows-test.mjs test` on commit `c538441`.
+  Job `20261127-123711-test`: **967 passed, 3 ignored, exit 0** (the reviewer's host
+  reported **975** at the same commit; see the count-reconciliation note below).
+  The post-review rerun is pending — the machine was busy with another agent — and
+  must be recorded here once it has run.
 - Accepted deviation (Requirement 1.3): `crates/view-host/Cargo.toml` enables
   the existing `iced` `advanced` feature, which the OverflowGuard's `Widget`
   impl needs. It adds no dependency or workspace member, so Requirement 1.3
   still holds. No `plugin-host`, `view-model` or dependency-direction file
   changed.
+- Accepted deviation (Requirement 8.4, amended): the OverflowGuard detects
+  overflow with one bounded record pass plus one unbounded measurement pass; see
+  the PR review resolutions below.
 
 ## Manual verification (developer)
 
@@ -429,6 +434,70 @@ with the layout the requirements describe:
 - The diagnostics drawer with fake rows and a Retry strip
 
 Result: observed by the developer on a desktop session; all listed checks passed.
+
+## PR review resolutions (PR #12)
+
+Review verdict was **request changes**; every finding is addressed:
+
+- **B1 (blocking) — the OverflowGuard could not detect overflow** and fired on
+  nested `scrollable` layouts. Rewritten per the review's mechanism: the guard now
+  lays the content out twice in one `layout` call — a bounded **record pass** the
+  widgets keep (nested scrollables still scroll inside their share) and an
+  unbounded-main-axis **measurement pass** whose non-fluid extents are compared with
+  the guard's own height; fluid subtrees and content positioned after them are
+  skipped. Headless tests prove both halves: a 40-row column reports overflow, and
+  `Column[header, Scrollable[40 rows]]` does not. Requirement 8.4 is amended to allow
+  the measurement pass (the original "no second layout" wording cannot detect
+  compression, which is exactly what 8.2 exists for).
+- **S1 — focus was never released.** `IdMemory::blurred()` and `ViewArea::blurred()`
+  drop the remembered focused input; the Example calls it on `Effect::BlurFields`, so
+  an open dialog's field never has a plugin input steal the focus back
+  (Requirement 6.3 amended).
+- **S2 — disabled controls looked enabled or unreadable.** `theme::primitive_button`
+  maps `(Primary, Disabled)` to muted text on `surface_alt`; the dialog confirm
+  labels take their colour from the button style instead of forcing `on_accent`.
+  Theme unit tests pin both arms.
+- **S3 — `New folder (1,000)`.** Candidates use ungrouped digits (`New folder (n)`,
+  Requirement 13.1); the freshness property and a dedicated test pin the format.
+- **S4 — a rejection hit whichever dialog was open.** `DialogRejected` now applies
+  only while `dialog.pending()` (Requirement 12.7); a late rejection after a
+  replacement is ignored (unit test).
+- **S5 — a `Select` without `on_select` recorded a draft it never told the plugin
+  about.** `apply_edit` records nothing and emits nothing without `on_select`
+  (Requirement 4.11 added).
+- **S6 — a submit-only `Input` was drawn disabled.** `on_input` is attached when
+  either action exists, so only the no-action input is read-only (Requirement 4.5).
+- **S7 — primitive tests were too weak.** New headless tests: an icon, progress,
+  divider and spacer must take layout space (dropping any fails); choosing Beta from a
+  menu holding Alpha emits `b`, not a re-echo of the current `a`; the overflow guard
+  (both cases above); `Clear filter` and `Open plugin folder` reach the frame/host.
+  `ScrollTo` restore is pinned by a unit test.
+- **S8 — the too-large card could not retry.** `set_definition` takes a `ViewSource`
+  (plugin, plugin name, view title), so the too-large `ViewFailed` names the plugin
+  and `Retry` emits `RetryPlugin` with it (Requirements 11.1/11.2).
+- **Decisions recorded as intended:** Esc closes a dialog whose request is in flight
+  (Requirement 12.4 amended; the late rejection is dropped by the pending check);
+  the Application must not navigate while a dialog is open (Requirement 12.11
+  added); the 4 KiB per-text budget stays with MOR-21's plugin runtime and is not
+  re-enforced by the analysis (design, Security Considerations); Requirement 10.2's
+  closing clause is corrected to send unknown `IoKind`s to `The device is not ready`,
+  which is what the code and view.md's table do.
+- **Nits fixed:** button rows drop the icon gap when the icon slot is empty; the
+  spacer substitution zeroes only the scroll axis (the payload now names the axis);
+  an unsupported `ViewNode` variant produces one `Unsupported` note; the duplicate-id
+  note no longer claims a scrollable gets a draft; `LimitBreach` messages name the
+  limit, not a tree size they cannot know, and both messages are tested; the
+  analysis-determinism and id-memory properties generate nested trees and blur
+  states; `HISTORY_LIMIT` and `IdMemory::focused()` are no longer unused public API.
+- **Documentation:** all thirteen optional property-test sub-tasks are checked;
+  12.4 (reducer totality with overlays) now has its dedicated property. The separate
+  `.kiro/specs/view-primitives/` directory is an accepted deviation: it avoids
+  colliding with MOR-23's spec work.
+- **Windows count reconciliation:** the reviewer's host reports **975 passed** at
+  `c538441` where the Windows runner's summary records **967** — the same harness
+  counting difference seen in MOR-22 (878 vs 886). The runner summarises per-target
+  suites, so the record keeps the runner's number and this note the reviewer's. The
+  post-fix Windows rerun (pending, the machine was busy) will record both numbers.
 
 ## Notes
 
@@ -449,7 +518,8 @@ Result: observed by the developer on a desktop session; all listed checks passed
   observed (hackathon.md claims policy).
 - Widget operations returned by `restore_task` run against the interface Iced builds
   after the update that returned them. Task 15.2 covers the positional case
-  headlessly. The moved-id restore is checked by eye in the Example.
+  headlessly. The moved-id restore is covered by unit tests (focus with and without a
+  blur, scroll offsets) and checked by eye in the Example.
 
 ## Task Dependency Graph
 

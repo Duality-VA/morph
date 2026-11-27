@@ -53,6 +53,21 @@ pub struct ViewFailure {
     pub reason: String,
 }
 
+/// The plugin and view a Definition came from.
+///
+/// The View_Area keeps this only so a Definition that breaches a limit can
+/// fail with the identity its card and Retry button need (Requirements 11.1
+/// and 11.2): the plugin's name on the card and the plugin to retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewSource {
+    /// The plugin's opaque id.
+    pub plugin: PluginRef,
+    /// The plugin's display name.
+    pub plugin_name: String,
+    /// The view's title.
+    pub view_title: String,
+}
+
 /// The value a pure function resolves from the view-area model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewAreaState<'a> {

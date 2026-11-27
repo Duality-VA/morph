@@ -504,9 +504,14 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
             effects = open_dialog(state, request);
         }
         HostUpdate::DialogRejected(error) => {
+            // Requirement 12.7 scopes the rejection to a pending dialog: a
+            // late rejection after a cancel, or after a new dialog replaced
+            // the old one, must not clear the new dialog's state.
             let style = crate::frame::state::LocationPath::host_style();
             let message = rejection_message(&error, style);
-            if let Some(dialog) = state.dialog.as_mut() {
+            if let Some(dialog) = state.dialog.as_mut()
+                && dialog.pending()
+            {
                 dialog.set_pending(false);
                 dialog.set_error(Some(message));
             }
@@ -643,6 +648,77 @@ mod tests {
                 EscapeAction::Nothing
             };
             prop_assert_eq!(resolve_escape(&state), expected);
+        }
+    }
+
+    // Feature: view-primitives, Property 13: Reducer totality with the new
+    // messages and overlays
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn reducer_stays_total_with_every_new_message(
+            dialog in any::<bool>(),
+            popover in any::<bool>(),
+            diagnostics in any::<bool>(),
+            notification in any::<bool>(),
+            sequence in proptest::collection::vec(0usize..14, 0..10),
+        ) {
+            let mut state = state();
+            if dialog {
+                open_rename(&mut state);
+            }
+            if popover {
+                state.popover = Some(Popover::Settings);
+            }
+            state.diagnostics.open = diagnostics;
+
+            let now = std::time::Instant::now();
+            let notified = state.notifications.push(crate::frame::notify::NotificationSpec {
+                text: "Copied 2 items".to_owned(),
+                tone: view_model::tokens::Tone::Success,
+                details: if notification {
+                    vec![crate::frame::notify::DetailLine {
+                        path: "docs/a.txt".to_owned(),
+                        reason: "Permission denied".to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                raised_at: now,
+            });
+
+            for choice in sequence {
+                let message = match choice {
+                    0 => FrameMessage::Dialog(DialogMessage::NameChanged("x".to_owned())),
+                    1 => FrameMessage::Dialog(DialogMessage::Submit),
+                    2 => FrameMessage::Dialog(DialogMessage::Cancel),
+                    3 => FrameMessage::Notification(NotificationMessage::Dismiss(notified)),
+                    4 => FrameMessage::Notification(NotificationMessage::ToggleDetails(notified)),
+                    5 => FrameMessage::OpenDiagnostics,
+                    6 => FrameMessage::CloseDiagnostics,
+                    7 => FrameMessage::RetryPlugin(
+                        crate::frame::state::PluginRef::new("demo"),
+                    ),
+                    8 => FrameMessage::ClearFilter,
+                    9 => FrameMessage::Tick(now),
+                    10 => FrameMessage::Host(HostUpdate::OpenDialog(
+                        crate::frame::dialog::DialogRequest::DeletePermanently {
+                            count: 2,
+                            names: vec!["a".to_owned(), "b".to_owned()],
+                        },
+                    )),
+                    11 => FrameMessage::Host(HostUpdate::DialogRejected(
+                        engine_core::error::EngineError::Cancelled,
+                    )),
+                    12 => FrameMessage::Host(HostUpdate::DialogClosed),
+                    _ => FrameMessage::Host(HostUpdate::Diagnostics(Vec::new())),
+                };
+
+                // The property is the absence of a panic across every
+                // overlay state and message mix.
+                let _ = reduce(&mut state, message);
+            }
         }
     }
 
@@ -1170,6 +1246,48 @@ mod tests {
 
         reduce(&mut state, FrameMessage::Host(HostUpdate::DialogClosed));
         assert!(state.dialog.is_none());
+    }
+
+    #[test]
+    fn a_rejection_for_a_dialog_that_is_not_pending_is_ignored() {
+        let mut state = state();
+        open_rename(&mut state);
+        reduce(&mut state, FrameMessage::Dialog(DialogMessage::Submit));
+
+        // The dialog is cancelled and replaced while its request is in
+        // flight; the late rejection must not touch the new dialog.
+        reduce(&mut state, FrameMessage::Host(HostUpdate::DialogClosed));
+        open_rename(&mut state);
+        reduce(
+            &mut state,
+            FrameMessage::Dialog(DialogMessage::NameChanged("draft.pdf".to_owned())),
+        );
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::DialogRejected(
+                engine_core::error::EngineError::AlreadyExists {
+                    path: engine_core::path::VfsPath::new(
+                        engine_core::dto::ProviderId::new("local"),
+                        std::env::temp_dir(),
+                    )
+                    .expect("absolute path"),
+                },
+            )),
+        );
+
+        let dialog = state.dialog.as_ref().expect("the new dialog stays open");
+        assert!(!dialog.pending());
+        assert!(
+            dialog
+                .name()
+                .and_then(|name| name.error.as_deref())
+                .is_none()
+        );
+        assert_eq!(
+            dialog.name().map(|name| name.text.as_str()),
+            Some("draft.pdf")
+        );
     }
 
     #[test]
