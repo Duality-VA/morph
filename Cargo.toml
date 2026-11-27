@@ -2,11 +2,13 @@
 resolver = "3"
 members = ["crates/*"]
 
-# `unsafe` is denied for the whole workspace. Three crates additionally
-# `forbid` it in their crate roots; `engine-platform-windows` relaxes the lint
-# in `src/volumes.rs`, which is why the workspace uses `deny` rather than
-# `forbid`. `crates/engine-core/tests/unsafe_policy.rs` keeps the set of
-# approved files honest.
+# `unsafe` is denied for the whole workspace. Six crates additionally
+# `forbid` it in their crate roots: engine-core, engine-fs-local,
+# engine-platform-linux, plugin-host, view-model and view-host.
+# `engine-platform-windows` relaxes the lint in its approved FFI modules, which
+# is why the workspace uses `deny` rather than `forbid`.
+# `crates/engine-core/tests/unsafe_policy.rs` keeps the set of approved files
+# honest.
 [workspace.lints.rust]
 unsafe_code = "deny"
 
@@ -26,15 +28,19 @@ engine-platform-linux = { path = "crates/engine-platform-linux" }
 engine-platform-windows = { path = "crates/engine-platform-windows" }
 plugin-host = { path = "crates/plugin-host" }
 view-host = { path = "crates/view-host" }
+view-model = { path = "crates/view-model" }
 
 # Third-party dependencies. Declared once here so every crate pins the same version.
 async-trait = "0.1"
+iced = { version = "0.14.0", features = ["tokio", "svg"] }
+iced_test = "0.14.0"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 # `notify` 9.0 wraps `ReadDirectoryChangesW` for `engine-platform-windows`, and
 # `rustix` 1.1 provides safe inotify, eventfd and poll for
 # `engine-platform-linux`. Each is declared only by the crate that needs it.
 notify = { version = "9.0", default-features = false }
 proptest = "1.12"
+serde_json = "1.0.154"
 rustix = { version = "1.1", features = ["fs", "event", "process"] }
 tempfile = "3.27"
 thiserror = "2.0"

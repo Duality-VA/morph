@@ -14,6 +14,7 @@ crates/
   engine-platform-linux/   Linux implementation of PlatformFs
   engine-platform-windows/ Windows implementation of PlatformFs
   plugin-host/             Lua runtime, plugin discovery, API bindings, action dispatch
+  view-model/              Pure view data: schema, tokens, actions, selection and formatters
   view-host/               Translates view definitions into Iced components
 plugins/
   default-explorer/        First-party Lua plugin — the default tree view
@@ -37,7 +38,7 @@ docs/references/           Supporting material and project references
 
 | Need | Location |
 |---|---|
-| New UI primitive exposed to plugins | `view-host` plus a documented entry in the plugin API spec |
+| New UI primitive exposed to plugins | A `view-model` type, a `view-host` renderer, and a documented entry in the plugin API spec |
 | New filesystem capability | `engine-core` trait first, then providers |
 | Behaviour specific to one content type | A Lua plugin, never the core |
 | Automation around a development workflow | `.kiro/hooks/` |

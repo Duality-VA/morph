@@ -1,0 +1,453 @@
+//! Keyboard chords and their modifiers.
+
+pub use crate::frame::message::FrameCommand;
+
+/// A key and its four modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    /// The logical key.
+    pub key: KeyName,
+    /// The exact modifier state.
+    pub mods: Mods,
+}
+
+/// A logical key known to the frame keymap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyName {
+    /// Left arrow.
+    ArrowLeft,
+    /// Right arrow.
+    ArrowRight,
+    /// Up arrow.
+    ArrowUp,
+    /// Down arrow.
+    ArrowDown,
+    /// Backspace.
+    Backspace,
+    /// Delete.
+    Delete,
+    /// Escape.
+    Escape,
+    /// Tab.
+    Tab,
+    /// Enter.
+    Enter,
+    /// F2.
+    F2,
+    /// F5.
+    F5,
+    /// A lowercase ASCII character.
+    Char(char),
+}
+
+/// The four modifier keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Mods {
+    /// Control.
+    pub ctrl: bool,
+    /// Alt.
+    pub alt: bool,
+    /// Shift.
+    pub shift: bool,
+    /// The Super/Windows key.
+    pub logo: bool,
+}
+
+/// Whether a command fires or yields to a focused text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InTextField {
+    /// The command fires even while a text field has focus.
+    Fires,
+    /// The text field wins; the command does not fire.
+    TextWins,
+}
+
+/// One row of the frame keymap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyBinding {
+    /// The exact chord.
+    pub chord: KeyChord,
+    /// The command to run.
+    pub command: FrameCommand,
+    /// What happens inside a text field.
+    pub in_text_field: InTextField,
+    /// Whether auto-repeat fires the command.
+    pub repeats: bool,
+    /// The tooltip label.
+    pub label: &'static str,
+}
+
+const NO_MODS: Mods = Mods {
+    ctrl: false,
+    alt: false,
+    shift: false,
+    logo: false,
+};
+const CTRL: Mods = Mods {
+    ctrl: true,
+    ..NO_MODS
+};
+const ALT: Mods = Mods {
+    alt: true,
+    ..NO_MODS
+};
+const SHIFT: Mods = Mods {
+    shift: true,
+    ..NO_MODS
+};
+const CTRL_SHIFT: Mods = Mods {
+    ctrl: true,
+    shift: true,
+    ..NO_MODS
+};
+
+/// The whole map, one row per binding, in `view.md` §4.7 order.
+pub static KEYMAP: [KeyBinding; 19] = [
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::ArrowLeft,
+            mods: ALT,
+        },
+        command: FrameCommand::Back,
+        in_text_field: InTextField::Fires,
+        repeats: true,
+        label: "Alt+Left",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::ArrowRight,
+            mods: ALT,
+        },
+        command: FrameCommand::Forward,
+        in_text_field: InTextField::Fires,
+        repeats: true,
+        label: "Alt+Right",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::ArrowUp,
+            mods: ALT,
+        },
+        command: FrameCommand::Up,
+        in_text_field: InTextField::Fires,
+        repeats: true,
+        label: "Alt+Up",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Backspace,
+            mods: NO_MODS,
+        },
+        command: FrameCommand::Up,
+        in_text_field: InTextField::TextWins,
+        repeats: true,
+        label: "Backspace",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::F5,
+            mods: NO_MODS,
+        },
+        command: FrameCommand::Refresh,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "F5",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('l'),
+            mods: CTRL,
+        },
+        command: FrameCommand::EditPath,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+L",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('f'),
+            mods: CTRL,
+        },
+        command: FrameCommand::FocusFilter,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+F",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('h'),
+            mods: CTRL,
+        },
+        command: FrameCommand::ToggleHidden,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+H",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('a'),
+            mods: CTRL,
+        },
+        command: FrameCommand::SelectAll,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "Ctrl+A",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('c'),
+            mods: CTRL,
+        },
+        command: FrameCommand::Copy,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "Ctrl+C",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('x'),
+            mods: CTRL,
+        },
+        command: FrameCommand::Cut,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "Ctrl+X",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('v'),
+            mods: CTRL,
+        },
+        command: FrameCommand::Paste,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "Ctrl+V",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::F2,
+            mods: NO_MODS,
+        },
+        command: FrameCommand::Rename,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "F2",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Delete,
+            mods: NO_MODS,
+        },
+        command: FrameCommand::Trash,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "Delete",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Delete,
+            mods: SHIFT,
+        },
+        command: FrameCommand::DeletePermanently,
+        in_text_field: InTextField::TextWins,
+        repeats: false,
+        label: "Shift+Delete",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('n'),
+            mods: CTRL_SHIFT,
+        },
+        command: FrameCommand::NewFolder,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+Shift+N",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Escape,
+            mods: NO_MODS,
+        },
+        command: FrameCommand::Escape,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Esc",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Tab,
+            mods: NO_MODS,
+        },
+        command: FrameCommand::FocusNext,
+        in_text_field: InTextField::Fires,
+        repeats: true,
+        label: "Tab",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Tab,
+            mods: SHIFT,
+        },
+        command: FrameCommand::FocusPrevious,
+        in_text_field: InTextField::Fires,
+        repeats: true,
+        label: "Shift+Tab",
+    },
+];
+
+/// Looks up a chord with an exact key and modifier match.
+pub fn lookup(chord: KeyChord) -> Option<&'static KeyBinding> {
+    KEYMAP.iter().find(|binding| binding.chord == chord)
+}
+
+/// Resolves a chord, repeat state and text-field focus to a command.
+pub fn resolve(chord: KeyChord, repeat: bool, text_field_focused: bool) -> Option<FrameCommand> {
+    let binding = lookup(chord)?;
+
+    if repeat && !binding.repeats {
+        return None;
+    }
+    if text_field_focused && binding.in_text_field == InTextField::TextWins {
+        return None;
+    }
+
+    Some(binding.command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn keymap_has_the_nineteen_documented_rows() {
+        assert_eq!(KEYMAP.len(), 19);
+        assert_eq!(
+            KEYMAP
+                .iter()
+                .map(|binding| binding.label)
+                .collect::<Vec<_>>(),
+            vec![
+                "Alt+Left",
+                "Alt+Right",
+                "Alt+Up",
+                "Backspace",
+                "F5",
+                "Ctrl+L",
+                "Ctrl+F",
+                "Ctrl+H",
+                "Ctrl+A",
+                "Ctrl+C",
+                "Ctrl+X",
+                "Ctrl+V",
+                "F2",
+                "Delete",
+                "Shift+Delete",
+                "Ctrl+Shift+N",
+                "Esc",
+                "Tab",
+                "Shift+Tab",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_row_resolves_by_its_own_rules() {
+        for binding in KEYMAP {
+            assert_eq!(
+                resolve(binding.chord, false, false),
+                Some(binding.command),
+                "{}",
+                binding.label
+            );
+
+            let focused = if binding.in_text_field == InTextField::Fires {
+                Some(binding.command)
+            } else {
+                None
+            };
+            assert_eq!(
+                resolve(binding.chord, false, true),
+                focused,
+                "{} focused",
+                binding.label
+            );
+
+            let repeated = binding.repeats.then_some(binding.command);
+            assert_eq!(
+                resolve(binding.chord, true, false),
+                repeated,
+                "{} repeat",
+                binding.label
+            );
+
+            let repeated_and_focused = (binding.repeats
+                && binding.in_text_field == InTextField::Fires)
+                .then_some(binding.command);
+            assert_eq!(
+                resolve(binding.chord, true, true),
+                repeated_and_focused,
+                "{} repeat focused",
+                binding.label
+            );
+        }
+    }
+
+    #[test]
+    fn lookup_requires_an_exact_modifier_match() {
+        assert!(
+            lookup(KeyChord {
+                key: KeyName::ArrowLeft,
+                mods: ALT,
+            })
+            .is_some()
+        );
+        assert!(
+            lookup(KeyChord {
+                key: KeyName::ArrowLeft,
+                mods: Mods { shift: true, ..ALT },
+            })
+            .is_none()
+        );
+        assert!(
+            lookup(KeyChord {
+                key: KeyName::Char('c'),
+                mods: CTRL_SHIFT,
+            })
+            .is_none()
+        );
+        assert!(
+            lookup(KeyChord {
+                key: KeyName::Char('c'),
+                mods: Mods { logo: true, ..CTRL },
+            })
+            .is_none()
+        );
+    }
+
+    // Feature: view-frame, Property 17: Keymap text-field precedence
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn resolution_matches_the_table(
+            binding in prop::sample::select(KEYMAP.to_vec()),
+            repeat in any::<bool>(),
+            focused in any::<bool>(),
+        ) {
+            let expected = if (repeat && !binding.repeats)
+                || (focused && binding.in_text_field == InTextField::TextWins)
+            {
+                None
+            } else {
+                Some(binding.command)
+            };
+
+            prop_assert_eq!(resolve(binding.chord, repeat, focused), expected);
+            prop_assert_eq!(
+                lookup(binding.chord).map(|candidate| candidate.command),
+                Some(binding.command)
+            );
+        }
+    }
+}

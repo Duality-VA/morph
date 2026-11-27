@@ -1,0 +1,1053 @@
+//! The pure frame reducer and Esc cascade.
+
+use crate::frame::keymap::{self, FrameCommand, InTextField};
+use crate::frame::message::{
+    Effect, FieldSlot, FrameMessage, HostRequest, HostUpdate, NavKind, NavTarget,
+};
+use crate::frame::settings::sidebar_width_for_cursor;
+use crate::frame::state::{FocusRegion, FrameState, PathEdit, Popover, SelectionSummary};
+use crate::frame::toolbar::{self, ToolbarControl};
+
+/// The first matching action of the Esc cascade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeAction {
+    /// Close an open popover.
+    ClosePopover,
+    /// Leave the path editor and restore the breadcrumbs.
+    CancelPathEdit,
+    /// Clear the filter.
+    ClearFilter,
+    /// Ask the host to clear the selection.
+    ClearSelection,
+    /// Nothing to do.
+    Nothing,
+}
+
+/// The Esc cascade, first match wins.
+pub fn resolve_escape(state: &FrameState) -> EscapeAction {
+    if state.popover.is_some() {
+        EscapeAction::ClosePopover
+    } else if state.pane.path_edit.is_some() {
+        EscapeAction::CancelPathEdit
+    } else if !state.pane.filter.is_empty() {
+        EscapeAction::ClearFilter
+    } else if state.pane.selection.count > 0 {
+        EscapeAction::ClearSelection
+    } else {
+        EscapeAction::Nothing
+    }
+}
+
+/// Applies one message. Total: never panics for any state and message.
+pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
+    match message {
+        FrameMessage::Toolbar(control) => reduce_toolbar(state, control),
+        FrameMessage::CrumbPressed { depth } => {
+            state.focus = FocusRegion::PathBar;
+            vec![Effect::Request(HostRequest::Navigate(NavTarget::Crumb {
+                depth,
+            }))]
+        }
+        FrameMessage::PathBarBlankPressed => {
+            state.focus = FocusRegion::PathBar;
+            // Pressing beside the editor while it is open must not discard the
+            // text being typed by re-entering edit mode.
+            if state.pane.path_edit.is_some() {
+                Vec::new()
+            } else {
+                enter_path_edit(state)
+            }
+        }
+        FrameMessage::PathEditChanged(text) => {
+            state.focus = FocusRegion::PathBar;
+            if let Some(edit) = state.pane.path_edit.as_mut() {
+                edit.text = text;
+                edit.error = None;
+            }
+            Vec::new()
+        }
+        FrameMessage::PathEditSubmitted => {
+            let Some(edit) = state.pane.path_edit.as_ref() else {
+                return Vec::new();
+            };
+            let text = edit.text.clone();
+            vec![Effect::Request(HostRequest::Navigate(NavTarget::Typed(
+                text,
+            )))]
+        }
+        FrameMessage::FilterChanged(text) => {
+            state.focus = FocusRegion::PathBar;
+            state.pane.filter = text.clone();
+            vec![Effect::Request(HostRequest::FilterChanged(text))]
+        }
+        FrameMessage::PlacePressed { index } => {
+            state.focus = FocusRegion::Sidebar;
+            vec![Effect::Request(HostRequest::Navigate(NavTarget::Place {
+                index,
+            }))]
+        }
+        FrameMessage::RegionPressed(region) => {
+            state.focus = region;
+            Vec::new()
+        }
+        FrameMessage::ViewChosen(view) => {
+            state.popover = None;
+            vec![Effect::Request(HostRequest::SwitchView(view))]
+        }
+        FrameMessage::SetTheme(theme) => {
+            state.settings.theme = theme;
+            Vec::new()
+        }
+        FrameMessage::SetFontScale(scale) => {
+            state.settings.font_scale = scale;
+            Vec::new()
+        }
+        FrameMessage::SetDensity(density) => {
+            state.settings.density = density;
+            Vec::new()
+        }
+        FrameMessage::SystemModeChanged(mode) => {
+            state.system_mode = mode;
+            Vec::new()
+        }
+        FrameMessage::DividerPressed => {
+            state.sidebar_dragging = true;
+            Vec::new()
+        }
+        FrameMessage::CursorMoved { x } => {
+            if state.sidebar_dragging {
+                state.settings.sidebar_width =
+                    sidebar_width_for_cursor(x, state.settings.sidebar_width);
+            }
+            Vec::new()
+        }
+        FrameMessage::DragEnded => {
+            state.sidebar_dragging = false;
+            Vec::new()
+        }
+        FrameMessage::Key {
+            chord,
+            repeat,
+            captured,
+        } => reduce_key(state, chord, repeat, captured),
+        FrameMessage::TextFocusResolved { chord, focused } => {
+            keymap::resolve(chord, false, focused)
+                .map_or_else(Vec::new, |command| apply_command(state, command))
+        }
+        FrameMessage::ClosePopover => {
+            state.popover = None;
+            Vec::new()
+        }
+        FrameMessage::ConsumePress => Vec::new(),
+        FrameMessage::CancelOperation => {
+            vec![Effect::Request(HostRequest::CancelOperation)]
+        }
+        FrameMessage::OpenDiagnostics => {
+            vec![Effect::Request(HostRequest::OpenDiagnostics)]
+        }
+        FrameMessage::Host(update) => {
+            apply_host_update(state, update);
+            Vec::new()
+        }
+    }
+}
+
+fn reduce_toolbar(state: &mut FrameState, control: ToolbarControl) -> Vec<Effect> {
+    match control {
+        ToolbarControl::Back => navigate(state, ToolbarControl::Back, NavTarget::Back),
+        ToolbarControl::Forward => navigate(state, ToolbarControl::Forward, NavTarget::Forward),
+        ToolbarControl::Up => navigate(state, ToolbarControl::Up, NavTarget::Up),
+        ToolbarControl::Refresh => action(state, ToolbarControl::Refresh, HostRequest::Refresh),
+        ToolbarControl::NewFolder => {
+            action(state, ToolbarControl::NewFolder, HostRequest::NewFolder)
+        }
+        ToolbarControl::Cut => action(state, ToolbarControl::Cut, HostRequest::Cut),
+        ToolbarControl::Copy => action(state, ToolbarControl::Copy, HostRequest::Copy),
+        ToolbarControl::Paste => action(state, ToolbarControl::Paste, HostRequest::Paste),
+        ToolbarControl::Rename => action(state, ToolbarControl::Rename, HostRequest::Rename),
+        ToolbarControl::Delete => action(state, ToolbarControl::Delete, HostRequest::Trash),
+        ToolbarControl::ViewSwitcher => {
+            state.popover = Some(Popover::ViewSwitcher);
+            Vec::new()
+        }
+        ToolbarControl::ShowHidden => toggle_hidden(state),
+        ToolbarControl::Settings => {
+            state.popover = Some(Popover::Settings);
+            Vec::new()
+        }
+    }
+}
+
+fn reduce_key(
+    state: &mut FrameState,
+    chord: keymap::KeyChord,
+    repeat: bool,
+    captured: bool,
+) -> Vec<Effect> {
+    let Some(binding) = keymap::lookup(chord) else {
+        return Vec::new();
+    };
+    if repeat && !binding.repeats {
+        return Vec::new();
+    }
+    if binding.in_text_field == InTextField::Fires {
+        return apply_command(state, binding.command);
+    }
+    if captured {
+        return Vec::new();
+    }
+
+    vec![Effect::QueryTextFocus {
+        chord,
+        path_editor: state.pane.path_edit.is_some(),
+    }]
+}
+
+fn apply_command(state: &mut FrameState, command: FrameCommand) -> Vec<Effect> {
+    match command {
+        FrameCommand::Back => navigate(state, ToolbarControl::Back, NavTarget::Back),
+        FrameCommand::Forward => navigate(state, ToolbarControl::Forward, NavTarget::Forward),
+        FrameCommand::Up => navigate(state, ToolbarControl::Up, NavTarget::Up),
+        FrameCommand::Refresh => action(state, ToolbarControl::Refresh, HostRequest::Refresh),
+        FrameCommand::EditPath => enter_path_edit(state),
+        FrameCommand::FocusFilter => {
+            state.focus = FocusRegion::PathBar;
+            vec![Effect::FocusField(FieldSlot::Filter)]
+        }
+        FrameCommand::ToggleHidden => toggle_hidden(state),
+        FrameCommand::SelectAll => vec![Effect::Request(HostRequest::SelectAll)],
+        FrameCommand::Copy => action(state, ToolbarControl::Copy, HostRequest::Copy),
+        FrameCommand::Cut => action(state, ToolbarControl::Cut, HostRequest::Cut),
+        FrameCommand::Paste => action(state, ToolbarControl::Paste, HostRequest::Paste),
+        FrameCommand::Rename => action(state, ToolbarControl::Rename, HostRequest::Rename),
+        FrameCommand::Trash => action(state, ToolbarControl::Delete, HostRequest::Trash),
+        FrameCommand::DeletePermanently => {
+            if state.pane.selection.count >= 1 {
+                vec![Effect::Request(HostRequest::DeletePermanently)]
+            } else {
+                Vec::new()
+            }
+        }
+        FrameCommand::NewFolder => action(state, ToolbarControl::NewFolder, HostRequest::NewFolder),
+        FrameCommand::Escape => apply_escape(state),
+        FrameCommand::FocusNext => {
+            state.focus = next_region(state.focus);
+            vec![Effect::BlurFields]
+        }
+        FrameCommand::FocusPrevious => {
+            state.focus = previous_region(state.focus);
+            vec![Effect::BlurFields]
+        }
+    }
+}
+
+fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
+    match resolve_escape(state) {
+        EscapeAction::ClosePopover => {
+            state.popover = None;
+            Vec::new()
+        }
+        EscapeAction::CancelPathEdit => {
+            state.pane.path_edit = None;
+            Vec::new()
+        }
+        EscapeAction::ClearFilter => {
+            state.pane.filter.clear();
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        }
+        EscapeAction::ClearSelection => {
+            vec![Effect::Request(HostRequest::ClearSelection)]
+        }
+        EscapeAction::Nothing => Vec::new(),
+    }
+}
+
+fn enter_path_edit(state: &mut FrameState) -> Vec<Effect> {
+    let Some(location) = state.pane.location.as_ref() else {
+        return Vec::new();
+    };
+
+    state.focus = FocusRegion::PathBar;
+    state.pane.path_edit = Some(PathEdit {
+        text: location.path.display_string(),
+        error: None,
+    });
+
+    vec![
+        Effect::FocusField(FieldSlot::PathEditor),
+        Effect::SelectAllInField(FieldSlot::PathEditor),
+    ]
+}
+
+fn toggle_hidden(state: &mut FrameState) -> Vec<Effect> {
+    let show_hidden = !state.settings.show_hidden;
+    state.settings.show_hidden = show_hidden;
+    vec![Effect::Request(HostRequest::ShowHiddenChanged(show_hidden))]
+}
+
+fn navigate(state: &FrameState, control: ToolbarControl, target: NavTarget) -> Vec<Effect> {
+    if toolbar::is_enabled(control, state) {
+        vec![Effect::Request(HostRequest::Navigate(target))]
+    } else {
+        Vec::new()
+    }
+}
+
+fn action(state: &FrameState, control: ToolbarControl, request: HostRequest) -> Vec<Effect> {
+    if toolbar::is_enabled(control, state) {
+        vec![Effect::Request(request)]
+    } else {
+        Vec::new()
+    }
+}
+
+fn next_region(region: FocusRegion) -> FocusRegion {
+    match region {
+        FocusRegion::Sidebar => FocusRegion::PathBar,
+        FocusRegion::PathBar => FocusRegion::ViewArea,
+        FocusRegion::ViewArea => FocusRegion::Sidebar,
+    }
+}
+
+fn previous_region(region: FocusRegion) -> FocusRegion {
+    match region {
+        FocusRegion::Sidebar => FocusRegion::ViewArea,
+        FocusRegion::PathBar => FocusRegion::Sidebar,
+        FocusRegion::ViewArea => FocusRegion::PathBar,
+    }
+}
+
+fn apply_host_update(state: &mut FrameState, update: HostUpdate) {
+    match update {
+        HostUpdate::Navigated { location, how } => {
+            if let Some(previous) = state.pane.location.as_ref().map(|old| old.path.clone()) {
+                match how {
+                    NavKind::New => state.pane.history.visit(previous),
+                    NavKind::Back => {
+                        state.pane.history.back(previous);
+                    }
+                    NavKind::Forward => {
+                        state.pane.history.forward(previous);
+                    }
+                }
+            }
+
+            state.pane.location = Some(location);
+            state.pane.filter.clear();
+            state.pane.path_edit = None;
+            state.pane.selection = SelectionSummary::default();
+        }
+        HostUpdate::PathRejected { reason } => {
+            if let Some(edit) = state.pane.path_edit.as_mut() {
+                edit.error = Some(reason);
+            }
+        }
+        HostUpdate::Places { places, home } => {
+            state.places = places;
+            state.home = home;
+        }
+        HostUpdate::Listing(listing) => state.pane.listing = listing,
+        HostUpdate::Selection(selection) => state.pane.selection = selection,
+        HostUpdate::Views(views) => state.pane.views = views,
+        HostUpdate::Watch(watch) => state.pane.watch = watch,
+        HostUpdate::Clipboard(clipboard) => state.clipboard = clipboard,
+        HostUpdate::Operation { status, queued } => {
+            state.operation = status;
+            state.queued_operations = queued;
+        }
+        HostUpdate::Issues(issues) => state.plugin_issues = issues,
+        HostUpdate::Scrape(scrape) => state.scrape = scrape,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::state::{
+        ClipboardState, DisplaySettings, ListingSummary, Location, LocationPath, PathStyle,
+        SelectionSummary, SidebarWidth, ViewChoiceId, WatchState,
+    };
+    use proptest::prelude::*;
+    use view_model::palette::{SystemMode, ThemeChoice};
+    use view_model::tokens::{Density, FontScale};
+
+    fn path(segments: &[&str]) -> LocationPath {
+        LocationPath {
+            style: PathStyle::Unix,
+            root: "/".to_owned(),
+            segments: segments
+                .iter()
+                .map(|segment| (*segment).to_owned())
+                .collect(),
+        }
+    }
+
+    fn location(segments: &[&str]) -> Location {
+        Location {
+            path: path(segments),
+            writability: crate::frame::state::Writability::Writable,
+        }
+    }
+
+    fn state() -> FrameState {
+        let mut state = FrameState::new(DisplaySettings::default());
+        state.pane.location = Some(location(&["home"]));
+        state
+    }
+
+    #[test]
+    fn escape_cascade_order() {
+        let mut state = state();
+        state.popover = Some(Popover::Settings);
+        state.pane.path_edit = Some(PathEdit {
+            text: "x".to_owned(),
+            error: None,
+        });
+        state.pane.filter = "abc".to_owned();
+        state.pane.selection.count = 1;
+        assert_eq!(resolve_escape(&state), EscapeAction::ClosePopover);
+
+        state.popover = None;
+        assert_eq!(resolve_escape(&state), EscapeAction::CancelPathEdit);
+
+        state.pane.path_edit = None;
+        assert_eq!(resolve_escape(&state), EscapeAction::ClearFilter);
+
+        state.pane.filter.clear();
+        assert_eq!(resolve_escape(&state), EscapeAction::ClearSelection);
+
+        state.pane.selection = SelectionSummary::default();
+        assert_eq!(resolve_escape(&state), EscapeAction::Nothing);
+    }
+
+    #[test]
+    fn escape_actions_change_the_expected_state() {
+        let mut state = state();
+        state.pane.filter = "abc".to_owned();
+        let effects = reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord: keymap::KeyChord {
+                    key: keymap::KeyName::Escape,
+                    mods: keymap::Mods::default(),
+                },
+                repeat: false,
+                captured: false,
+            },
+        );
+        assert!(state.pane.filter.is_empty());
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        );
+
+        state.pane.selection.count = 1;
+        let effects = reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord: keymap::KeyChord {
+                    key: keymap::KeyName::Escape,
+                    mods: keymap::Mods::default(),
+                },
+                repeat: false,
+                captured: false,
+            },
+        );
+        assert_eq!(effects, vec![Effect::Request(HostRequest::ClearSelection)]);
+    }
+
+    #[test]
+    fn escape_closes_popover_and_cancels_path_edit() {
+        let mut state = state();
+        state.popover = Some(Popover::Settings);
+        reduce(&mut state, FrameMessage::PathBarBlankPressed);
+        let effects = reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord: keymap::KeyChord {
+                    key: keymap::KeyName::Escape,
+                    mods: keymap::Mods::default(),
+                },
+                repeat: false,
+                captured: false,
+            },
+        );
+        assert!(effects.is_empty());
+        assert!(state.popover.is_none());
+
+        state.pane.path_edit = Some(PathEdit {
+            text: "x".to_owned(),
+            error: None,
+        });
+        reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord: keymap::KeyChord {
+                    key: keymap::KeyName::Escape,
+                    mods: keymap::Mods::default(),
+                },
+                repeat: false,
+                captured: false,
+            },
+        );
+        assert!(state.pane.path_edit.is_none());
+    }
+
+    #[test]
+    fn path_bar_and_region_presses_move_focus() {
+        let mut state = state();
+
+        reduce(&mut state, FrameMessage::CrumbPressed { depth: 0 });
+        assert_eq!(state.focus, FocusRegion::PathBar);
+
+        state.focus = FocusRegion::Sidebar;
+        reduce(&mut state, FrameMessage::PlacePressed { index: 0 });
+        assert_eq!(state.focus, FocusRegion::Sidebar);
+
+        reduce(
+            &mut state,
+            FrameMessage::RegionPressed(FocusRegion::ViewArea),
+        );
+        assert_eq!(state.focus, FocusRegion::ViewArea);
+
+        reduce(&mut state, FrameMessage::FilterChanged("x".to_owned()));
+        assert_eq!(state.focus, FocusRegion::PathBar);
+
+        reduce(&mut state, FrameMessage::PathEditChanged("y".to_owned()));
+        assert_eq!(state.focus, FocusRegion::PathBar);
+    }
+
+    #[test]
+    fn path_edit_enters_updates_rejects_and_leaves() {
+        let mut state = state();
+        state.pane.location = Some(location(&["home", "ana"]));
+        let effects = reduce(&mut state, FrameMessage::PathBarBlankPressed);
+        assert_eq!(state.focus, FocusRegion::PathBar);
+        assert_eq!(
+            state.pane.path_edit.as_ref().map(|edit| edit.text.as_str()),
+            Some("/home/ana")
+        );
+        assert_eq!(
+            effects,
+            vec![
+                Effect::FocusField(FieldSlot::PathEditor),
+                Effect::SelectAllInField(FieldSlot::PathEditor)
+            ]
+        );
+
+        reduce(&mut state, FrameMessage::PathEditChanged("/tmp".to_owned()));
+        assert_eq!(
+            state.pane.path_edit.as_ref().map(|edit| edit.text.as_str()),
+            Some("/tmp")
+        );
+        let effects = reduce(&mut state, FrameMessage::PathEditSubmitted);
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::Navigate(NavTarget::Typed(
+                "/tmp".to_owned()
+            )))]
+        );
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::PathRejected {
+                reason: "not a folder".to_owned(),
+            }),
+        );
+        assert_eq!(
+            state
+                .pane
+                .path_edit
+                .as_ref()
+                .and_then(|edit| edit.error.as_deref()),
+            Some("not a folder")
+        );
+        assert_eq!(
+            state.pane.path_edit.as_ref().map(|edit| edit.text.as_str()),
+            Some("/tmp")
+        );
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Navigated {
+                location: location(&["tmp"]),
+                how: NavKind::New,
+            }),
+        );
+        assert!(state.pane.path_edit.is_none());
+    }
+
+    #[test]
+    fn blank_press_while_editing_keeps_the_typed_text() {
+        let mut state = state();
+        state.pane.path_edit = Some(PathEdit {
+            text: "half typed".to_owned(),
+            error: Some("not a folder".to_owned()),
+        });
+
+        let effects = reduce(&mut state, FrameMessage::PathBarBlankPressed);
+
+        assert!(effects.is_empty());
+        assert_eq!(state.focus, FocusRegion::PathBar);
+        let edit = state.pane.path_edit.as_ref().expect("still editing");
+        assert_eq!(edit.text, "half typed");
+        assert_eq!(edit.error.as_deref(), Some("not a folder"));
+    }
+
+    #[test]
+    fn edit_path_command_focuses_the_path_bar() {
+        let mut state = state();
+        state.focus = FocusRegion::ViewArea;
+
+        let effects = reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord: keymap::KeyChord {
+                    key: keymap::KeyName::Char('l'),
+                    mods: keymap::Mods {
+                        ctrl: true,
+                        ..keymap::Mods::default()
+                    },
+                },
+                repeat: false,
+                captured: false,
+            },
+        );
+
+        assert_eq!(state.focus, FocusRegion::PathBar);
+        assert!(state.pane.path_edit.is_some());
+        assert_eq!(
+            effects,
+            vec![
+                Effect::FocusField(FieldSlot::PathEditor),
+                Effect::SelectAllInField(FieldSlot::PathEditor)
+            ]
+        );
+    }
+
+    #[test]
+    fn navigated_updates_history_and_clears_transients() {
+        let mut state = state();
+        state.pane.filter = "abc".to_owned();
+        state.pane.selection.count = 2;
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Navigated {
+                location: location(&["b"]),
+                how: NavKind::New,
+            }),
+        );
+        assert!(state.pane.history.can_go_back());
+        assert!(state.pane.filter.is_empty());
+        assert_eq!(state.pane.selection, SelectionSummary::default());
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Navigated {
+                location: location(&["a"]),
+                how: NavKind::Back,
+            }),
+        );
+        assert!(!state.pane.history.can_go_back());
+        assert!(state.pane.history.can_go_forward());
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Navigated {
+                location: location(&["b"]),
+                how: NavKind::Forward,
+            }),
+        );
+        assert!(state.pane.history.can_go_back());
+        assert!(!state.pane.history.can_go_forward());
+    }
+
+    #[test]
+    fn settings_messages_change_only_their_field() {
+        let cases: Vec<FrameMessage> = vec![
+            FrameMessage::SetTheme(ThemeChoice::Dark),
+            FrameMessage::SetFontScale(FontScale::new(130).expect("step")),
+            FrameMessage::SetDensity(Density::Compact),
+            FrameMessage::SystemModeChanged(SystemMode::Dark),
+        ];
+
+        for message in cases {
+            let mut state = state();
+            state.pane.filter = "unchanged".to_owned();
+            let before = state.clone();
+            let effects = reduce(&mut state, message);
+            assert!(effects.is_empty());
+
+            let mut expected = state.clone();
+            expected.settings = before.settings;
+            expected.system_mode = before.system_mode;
+            assert_eq!(expected, before);
+        }
+    }
+
+    #[test]
+    fn disabled_toolbar_and_keyboard_commands_do_nothing() {
+        let mut state = FrameState::new(DisplaySettings::default());
+        assert!(reduce(&mut state, FrameMessage::Toolbar(ToolbarControl::Cut)).is_empty());
+        assert!(
+            reduce(
+                &mut state,
+                FrameMessage::Key {
+                    chord: keymap::KeyChord {
+                        key: keymap::KeyName::Char('c'),
+                        mods: keymap::Mods {
+                            ctrl: true,
+                            ..keymap::Mods::default()
+                        },
+                    },
+                    repeat: false,
+                    captured: false,
+                }
+            )
+            .iter()
+            .all(|effect| matches!(effect, Effect::QueryTextFocus { .. }))
+        );
+    }
+
+    #[test]
+    fn focus_queries_and_resolved_commands() {
+        let mut state = state();
+        state.pane.selection.count = 1;
+        let chord = keymap::KeyChord {
+            key: keymap::KeyName::Char('c'),
+            mods: keymap::Mods {
+                ctrl: true,
+                ..keymap::Mods::default()
+            },
+        };
+
+        assert_eq!(
+            reduce(
+                &mut state,
+                FrameMessage::Key {
+                    chord,
+                    repeat: false,
+                    captured: false,
+                }
+            ),
+            vec![Effect::QueryTextFocus {
+                chord,
+                path_editor: false
+            }]
+        );
+
+        state.pane.path_edit = Some(PathEdit {
+            text: "x".to_owned(),
+            error: None,
+        });
+        assert_eq!(
+            reduce(
+                &mut state,
+                FrameMessage::Key {
+                    chord,
+                    repeat: false,
+                    captured: false,
+                }
+            ),
+            vec![Effect::QueryTextFocus {
+                chord,
+                path_editor: true
+            }]
+        );
+        state.pane.path_edit = None;
+
+        assert!(
+            reduce(
+                &mut state,
+                FrameMessage::Key {
+                    chord,
+                    repeat: false,
+                    captured: true,
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            reduce(
+                &mut state,
+                FrameMessage::TextFocusResolved {
+                    chord,
+                    focused: false,
+                }
+            ),
+            vec![Effect::Request(HostRequest::Copy)]
+        );
+        assert!(
+            reduce(
+                &mut state,
+                FrameMessage::TextFocusResolved {
+                    chord,
+                    focused: true,
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn tab_cycles_regions_and_blurs_fields() {
+        let mut state = state();
+        let chord = keymap::KeyChord {
+            key: keymap::KeyName::Tab,
+            mods: keymap::Mods::default(),
+        };
+        let effects = reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord,
+                repeat: false,
+                captured: false,
+            },
+        );
+        assert_eq!(state.focus, FocusRegion::PathBar);
+        assert_eq!(effects, vec![Effect::BlurFields]);
+
+        state.focus = FocusRegion::ViewArea;
+        reduce(
+            &mut state,
+            FrameMessage::Key {
+                chord,
+                repeat: false,
+                captured: false,
+            },
+        );
+        assert_eq!(state.focus, FocusRegion::Sidebar);
+    }
+
+    #[test]
+    fn divider_drag_clamps_and_ignores_non_finite_positions() {
+        let mut state = state();
+        reduce(&mut state, FrameMessage::DividerPressed);
+        assert!(state.sidebar_dragging);
+        reduce(&mut state, FrameMessage::CursorMoved { x: 200.6 });
+        assert_eq!(state.settings.sidebar_width.px(), 201);
+        let before = state.settings.sidebar_width;
+        reduce(&mut state, FrameMessage::CursorMoved { x: f32::NAN });
+        assert_eq!(state.settings.sidebar_width, before);
+        reduce(&mut state, FrameMessage::DragEnded);
+        assert!(!state.sidebar_dragging);
+    }
+
+    #[test]
+    fn host_updates_feed_the_state() {
+        let mut state = state();
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Listing(ListingSummary { item_count: 7 })),
+        );
+        assert_eq!(state.pane.listing.item_count, 7);
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Selection(SelectionSummary {
+                count: 2,
+                ..SelectionSummary::default()
+            })),
+        );
+        assert_eq!(state.pane.selection.count, 2);
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Watch(WatchState::Live)),
+        );
+        assert_eq!(state.pane.watch, WatchState::Live);
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Clipboard(ClipboardState::Empty)),
+        );
+        assert_eq!(state.clipboard, ClipboardState::Empty);
+
+        reduce(
+            &mut state,
+            FrameMessage::Host(HostUpdate::Operation {
+                status: None,
+                queued: 3,
+            }),
+        );
+        assert_eq!(state.queued_operations, 3);
+    }
+
+    #[test]
+    fn sidebar_width_stays_in_range() {
+        for x in [
+            f32::NEG_INFINITY,
+            -1.0,
+            0.0,
+            160.0,
+            220.0,
+            360.0,
+            1_000.0,
+            f32::INFINITY,
+        ] {
+            let width = sidebar_width_for_cursor(x, SidebarWidth::default());
+            assert!((SidebarWidth::MIN..=SidebarWidth::MAX).contains(&width.px()));
+        }
+    }
+
+    fn theme_choice_strategy() -> impl Strategy<Value = ThemeChoice> {
+        prop_oneof![
+            Just(ThemeChoice::System),
+            Just(ThemeChoice::Light),
+            Just(ThemeChoice::Dark)
+        ]
+    }
+
+    fn font_scale_strategy() -> impl Strategy<Value = FontScale> {
+        prop_oneof![
+            Just(FontScale::new(90).expect("step")),
+            Just(FontScale::new(100).expect("step")),
+            Just(FontScale::new(110).expect("step")),
+            Just(FontScale::new(120).expect("step")),
+            Just(FontScale::new(130).expect("step")),
+        ]
+    }
+
+    fn density_strategy() -> impl Strategy<Value = Density> {
+        prop_oneof![Just(Density::Compact), Just(Density::Comfortable)]
+    }
+
+    fn system_mode_strategy() -> impl Strategy<Value = SystemMode> {
+        prop_oneof![
+            Just(SystemMode::Light),
+            Just(SystemMode::Dark),
+            Just(SystemMode::Unknown)
+        ]
+    }
+
+    fn representative_messages() -> Vec<FrameMessage> {
+        let tab = keymap::KeyChord {
+            key: keymap::KeyName::Tab,
+            mods: keymap::Mods::default(),
+        };
+        let copy = keymap::KeyChord {
+            key: keymap::KeyName::Char('c'),
+            mods: keymap::Mods {
+                ctrl: true,
+                ..keymap::Mods::default()
+            },
+        };
+
+        let mut messages = ToolbarControl::ALL
+            .into_iter()
+            .map(FrameMessage::Toolbar)
+            .collect::<Vec<_>>();
+
+        messages.extend([
+            FrameMessage::CrumbPressed { depth: 0 },
+            FrameMessage::PathBarBlankPressed,
+            FrameMessage::PathEditChanged("x".to_owned()),
+            FrameMessage::PathEditSubmitted,
+            FrameMessage::FilterChanged("x".to_owned()),
+            FrameMessage::PlacePressed { index: 0 },
+            FrameMessage::RegionPressed(FocusRegion::ViewArea),
+            FrameMessage::ViewChosen(ViewChoiceId::new("v")),
+            FrameMessage::SetTheme(ThemeChoice::Dark),
+            FrameMessage::SetFontScale(FontScale::DEFAULT),
+            FrameMessage::SetDensity(Density::Compact),
+            FrameMessage::SystemModeChanged(SystemMode::Unknown),
+            FrameMessage::DividerPressed,
+            FrameMessage::CursorMoved { x: 220.5 },
+            FrameMessage::DragEnded,
+            FrameMessage::Key {
+                chord: tab,
+                repeat: false,
+                captured: false,
+            },
+            FrameMessage::Key {
+                chord: copy,
+                repeat: false,
+                captured: false,
+            },
+            FrameMessage::TextFocusResolved {
+                chord: copy,
+                focused: false,
+            },
+            FrameMessage::ClosePopover,
+            FrameMessage::ConsumePress,
+            FrameMessage::CancelOperation,
+            FrameMessage::OpenDiagnostics,
+            FrameMessage::Host(HostUpdate::Navigated {
+                location: location(&["home"]),
+                how: NavKind::New,
+            }),
+            FrameMessage::Host(HostUpdate::PathRejected {
+                reason: "no".to_owned(),
+            }),
+            FrameMessage::Host(HostUpdate::Places {
+                places: Vec::new(),
+                home: None,
+            }),
+            FrameMessage::Host(HostUpdate::Listing(ListingSummary::default())),
+            FrameMessage::Host(HostUpdate::Selection(SelectionSummary::default())),
+            FrameMessage::Host(HostUpdate::Views(Vec::new())),
+            FrameMessage::Host(HostUpdate::Watch(WatchState::Inactive)),
+            FrameMessage::Host(HostUpdate::Clipboard(ClipboardState::Empty)),
+            FrameMessage::Host(HostUpdate::Operation {
+                status: None,
+                queued: 0,
+            }),
+            FrameMessage::Host(HostUpdate::Issues(0)),
+            FrameMessage::Host(HostUpdate::Scrape(None)),
+        ]);
+
+        messages
+    }
+
+    // Feature: view-frame, Property 16: Reduce is total
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn settings_messages_are_isolated(
+            theme in theme_choice_strategy(),
+            font in font_scale_strategy(),
+            density in density_strategy(),
+            system in system_mode_strategy(),
+        ) {
+            let mut state = FrameState::new(DisplaySettings::default());
+
+            for message in [
+                FrameMessage::SetTheme(theme),
+                FrameMessage::SetFontScale(font),
+                FrameMessage::SetDensity(density),
+                FrameMessage::SystemModeChanged(system),
+            ] {
+                let before = state.clone();
+                let effects = reduce(&mut state, message);
+                prop_assert!(effects.is_empty());
+
+                let mut expected = state.clone();
+                expected.settings = before.settings;
+                expected.system_mode = before.system_mode;
+                prop_assert_eq!(expected, before);
+
+                prop_assert!(FontScale::new(state.settings.font_scale.percent()).is_some());
+                prop_assert!(
+                    (SidebarWidth::MIN..=SidebarWidth::MAX)
+                        .contains(&state.settings.sidebar_width.px())
+                );
+            }
+        }
+
+        #[test]
+        fn reduce_is_total_for_representative_messages(
+            message in prop::sample::select(representative_messages()),
+        ) {
+            let mut state = state();
+            let _ = reduce(&mut state, message);
+
+            prop_assert!(FontScale::new(state.settings.font_scale.percent()).is_some());
+            prop_assert!(
+                (SidebarWidth::MIN..=SidebarWidth::MAX)
+                    .contains(&state.settings.sidebar_width.px())
+            );
+        }
+    }
+}

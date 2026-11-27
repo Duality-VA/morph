@@ -33,8 +33,13 @@ pipelines:
         caches:
           - cargo
         script:
+          - apt-get update
+          - apt-get install -y libxkbcommon-dev
           - rustc --version
           - cargo --version
+          # The runner has no GPU; render the headless frame with the
+          # software backend, as Iced's own CI does.
+          - export ICED_TEST_BACKEND=tiny-skia
           - cargo test --workspace
           - rustup component add clippy
           - cargo clippy --workspace --all-targets -- -D warnings

@@ -1,0 +1,52 @@
+//! Fixed frame metrics from the design's visual specification.
+
+/// Toolbar height in logical pixels.
+pub const TOOLBAR_HEIGHT: u16 = 44;
+/// Path-bar height in logical pixels.
+pub const PATH_BAR_HEIGHT: u16 = 36;
+/// Status-bar height in logical pixels.
+pub const STATUS_BAR_HEIGHT: u16 = 28;
+/// Minimum window size in logical pixels.
+pub const MIN_WINDOW: (f32, f32) = (900.0, 560.0);
+/// Default window size in logical pixels.
+pub const DEFAULT_WINDOW: (f32, f32) = (1200.0, 760.0);
+/// Square icon-only toolbar button size.
+pub const TOOLBAR_BUTTON: u16 = 32;
+/// Height of a labelled toolbar button.
+pub const TOOLBAR_LABEL_HEIGHT: u16 = 32;
+/// Filter field width.
+pub const FILTER_WIDTH: u16 = 200;
+/// Text-field height.
+pub const FIELD_HEIGHT: u16 = 28;
+/// Divider hit area.
+pub const DIVIDER_HIT: u16 = 6;
+/// Divider line width.
+pub const DIVIDER_WIDTH: u16 = 1;
+/// Sidebar section header height.
+pub const SECTION_HEADER_HEIGHT: u16 = 24;
+/// Toolbar icon size.
+pub const TOOLBAR_ICON: u16 = 18;
+/// Path-bar icon size.
+pub const PATH_BAR_ICON: u16 = 16;
+/// Breadcrumb separator icon size.
+pub const CRUMB_SEPARATOR_ICON: u16 = 12;
+/// Sidebar icon size.
+pub const SIDEBAR_ICON: u16 = 16;
+/// Status-bar icon size.
+pub const STATUS_ICON: u16 = 14;
+/// Popover-row icon size.
+pub const POPOVER_ICON: u16 = 16;
+/// Toolbar group separator width.
+pub const TOOLBAR_SEPARATOR_WIDTH: u16 = 1;
+/// Toolbar group separator height.
+pub const TOOLBAR_SEPARATOR_HEIGHT: u16 = 20;
+/// Toolbar group separator margin on each side.
+pub const TOOLBAR_SEPARATOR_MARGIN: u16 = 8;
+/// Focus ring width.
+pub const FOCUS_RING: u16 = 2;
+/// Minimum sidebar width.
+pub const SIDEBAR_MIN: u16 = 160;
+/// Maximum sidebar width.
+pub const SIDEBAR_MAX: u16 = 360;
+/// Default sidebar width.
+pub const SIDEBAR_DEFAULT: u16 = 220;

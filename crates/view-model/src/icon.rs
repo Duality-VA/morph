@@ -1,0 +1,289 @@
+//! The closed set of icon names a plugin or the frame may use.
+
+/// Every icon a plugin or the frame may name (`view.md` §5.3 plus the frame's UI icons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum IconName {
+    /// A folder.
+    Folder,
+    /// An open folder.
+    FolderOpen,
+    /// A file.
+    File,
+    /// A symbolic link.
+    Link,
+    /// An image file.
+    Image,
+    /// A video file.
+    Video,
+    /// An audio file.
+    Audio,
+    /// An archive.
+    Archive,
+    /// A source file.
+    Code,
+    /// A document.
+    Document,
+    /// A spreadsheet.
+    Spreadsheet,
+    /// A presentation.
+    Presentation,
+    /// A PDF.
+    Pdf,
+    /// A note.
+    Note,
+    /// A text file.
+    Text,
+    /// A drive.
+    Drive,
+    /// Removable media.
+    Removable,
+    /// A network location.
+    Network,
+    /// The home folder.
+    Home,
+    /// Go back.
+    Back,
+    /// Go forward.
+    Forward,
+    /// Go up.
+    Up,
+    /// Refresh.
+    Refresh,
+    /// Create a new folder.
+    NewFolder,
+    /// Cut.
+    Cut,
+    /// Copy.
+    Copy,
+    /// Paste.
+    Paste,
+    /// Rename.
+    Rename,
+    /// Move to the trash.
+    Trash,
+    /// Show hidden files.
+    Eye,
+    /// Hide hidden files.
+    EyeOff,
+    /// Settings.
+    Settings,
+    /// The view switcher.
+    Views,
+    /// Search.
+    Search,
+    /// A starred item.
+    Star,
+    /// A tag.
+    Tag,
+    /// A calendar.
+    Calendar,
+    /// A downward chevron.
+    ChevronDown,
+    /// A rightward chevron.
+    ChevronRight,
+    /// A leftward chevron.
+    ChevronLeft,
+    /// An upward chevron.
+    ChevronUp,
+    /// Close.
+    Close,
+    /// More actions.
+    More,
+    /// A warning.
+    Warning,
+    /// A check mark.
+    Check,
+}
+
+impl IconName {
+    /// Every icon name.
+    pub const ALL: [Self; 45] = [
+        Self::Folder,
+        Self::FolderOpen,
+        Self::File,
+        Self::Link,
+        Self::Image,
+        Self::Video,
+        Self::Audio,
+        Self::Archive,
+        Self::Code,
+        Self::Document,
+        Self::Spreadsheet,
+        Self::Presentation,
+        Self::Pdf,
+        Self::Note,
+        Self::Text,
+        Self::Drive,
+        Self::Removable,
+        Self::Network,
+        Self::Home,
+        Self::Back,
+        Self::Forward,
+        Self::Up,
+        Self::Refresh,
+        Self::NewFolder,
+        Self::Cut,
+        Self::Copy,
+        Self::Paste,
+        Self::Rename,
+        Self::Trash,
+        Self::Eye,
+        Self::EyeOff,
+        Self::Settings,
+        Self::Views,
+        Self::Search,
+        Self::Star,
+        Self::Tag,
+        Self::Calendar,
+        Self::ChevronDown,
+        Self::ChevronRight,
+        Self::ChevronLeft,
+        Self::ChevronUp,
+        Self::Close,
+        Self::More,
+        Self::Warning,
+        Self::Check,
+    ];
+
+    /// The icon's kebab-case Lua spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::FolderOpen => "folder-open",
+            Self::File => "file",
+            Self::Link => "link",
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Archive => "archive",
+            Self::Code => "code",
+            Self::Document => "document",
+            Self::Spreadsheet => "spreadsheet",
+            Self::Presentation => "presentation",
+            Self::Pdf => "pdf",
+            Self::Note => "note",
+            Self::Text => "text",
+            Self::Drive => "drive",
+            Self::Removable => "removable",
+            Self::Network => "network",
+            Self::Home => "home",
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Up => "up",
+            Self::Refresh => "refresh",
+            Self::NewFolder => "new-folder",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::Rename => "rename",
+            Self::Trash => "trash",
+            Self::Eye => "eye",
+            Self::EyeOff => "eye-off",
+            Self::Settings => "settings",
+            Self::Views => "views",
+            Self::Search => "search",
+            Self::Star => "star",
+            Self::Tag => "tag",
+            Self::Calendar => "calendar",
+            Self::ChevronDown => "chevron-down",
+            Self::ChevronRight => "chevron-right",
+            Self::ChevronLeft => "chevron-left",
+            Self::ChevronUp => "chevron-up",
+            Self::Close => "close",
+            Self::More => "more",
+            Self::Warning => "warning",
+            Self::Check => "check",
+        }
+    }
+
+    /// Parses an icon's Lua spelling.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "folder" => Some(Self::Folder),
+            "folder-open" => Some(Self::FolderOpen),
+            "file" => Some(Self::File),
+            "link" => Some(Self::Link),
+            "image" => Some(Self::Image),
+            "video" => Some(Self::Video),
+            "audio" => Some(Self::Audio),
+            "archive" => Some(Self::Archive),
+            "code" => Some(Self::Code),
+            "document" => Some(Self::Document),
+            "spreadsheet" => Some(Self::Spreadsheet),
+            "presentation" => Some(Self::Presentation),
+            "pdf" => Some(Self::Pdf),
+            "note" => Some(Self::Note),
+            "text" => Some(Self::Text),
+            "drive" => Some(Self::Drive),
+            "removable" => Some(Self::Removable),
+            "network" => Some(Self::Network),
+            "home" => Some(Self::Home),
+            "back" => Some(Self::Back),
+            "forward" => Some(Self::Forward),
+            "up" => Some(Self::Up),
+            "refresh" => Some(Self::Refresh),
+            "new-folder" => Some(Self::NewFolder),
+            "cut" => Some(Self::Cut),
+            "copy" => Some(Self::Copy),
+            "paste" => Some(Self::Paste),
+            "rename" => Some(Self::Rename),
+            "trash" => Some(Self::Trash),
+            "eye" => Some(Self::Eye),
+            "eye-off" => Some(Self::EyeOff),
+            "settings" => Some(Self::Settings),
+            "views" => Some(Self::Views),
+            "search" => Some(Self::Search),
+            "star" => Some(Self::Star),
+            "tag" => Some(Self::Tag),
+            "calendar" => Some(Self::Calendar),
+            "chevron-down" => Some(Self::ChevronDown),
+            "chevron-right" => Some(Self::ChevronRight),
+            "chevron-left" => Some(Self::ChevronLeft),
+            "chevron-up" => Some(Self::ChevronUp),
+            "close" => Some(Self::Close),
+            "more" => Some(Self::More),
+            "warning" => Some(Self::Warning),
+            "check" => Some(Self::Check),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn all_icon_names_are_present_and_unique() {
+        assert_eq!(IconName::ALL.len(), 45);
+
+        let names = IconName::ALL
+            .into_iter()
+            .map(IconName::as_str)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), IconName::ALL.len());
+
+        for icon in IconName::ALL {
+            assert_eq!(IconName::from_name(icon.as_str()), Some(icon));
+        }
+    }
+
+    #[test]
+    fn unknown_icon_names_are_rejected() {
+        assert_eq!(IconName::from_name(""), None);
+        assert_eq!(IconName::from_name("Folder"), None);
+        assert_eq!(IconName::from_name("folder_open"), None);
+    }
+
+    // Feature: view-frame, Property 1: Named enums round-trip
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn icon_names_round_trip(icon in prop::sample::select(IconName::ALL.to_vec())) {
+            prop_assert_eq!(IconName::from_name(icon.as_str()), Some(icon));
+        }
+    }
+}

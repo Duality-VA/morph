@@ -20,6 +20,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Install Iced Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev
       - name: Show toolchain
         run: |
           rustc --version
@@ -31,6 +35,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
+        env:
+          # The Linux runner has no GPU; render the headless frame with the
+          # software backend, as Iced's own CI does.
+          ICED_TEST_BACKEND: tiny-skia
         run: cargo test --workspace --locked
 
   windows:
@@ -53,4 +61,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
+        env:
+          # Keep the headless frame tests off a GPU requirement on the runner.
+          ICED_TEST_BACKEND: tiny-skia
         run: cargo test --workspace --locked

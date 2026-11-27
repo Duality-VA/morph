@@ -274,9 +274,11 @@ by the next update.
 
 The host's entry model keeps hidden entries too and applies the hidden rule
 itself, so toggling show-hidden or changing the name filter recomputes the
-visible entries without listing the folder again. The name filter is a
-substring of the display name, compared after Unicode lowercase mapping on
-both sides. Entry order is page order; an entry whose id is already present
+visible entries without listing the folder again. The name filter is
+`view-model::filter::name_matches`: the query is trimmed, then compared as a
+per-character lowercase substring of the display name. `plugin-host` adopts this
+same rule in MOR-21; until then its local matcher follows the earlier whole-string
+rule. Entry order is page order; an entry whose id is already present
 replaces it in place, and a removal keeps the order of the rest. Child pages
 upsert the same way: a re-sent page replaces matching entries in place instead
 of duplicating them.
@@ -427,7 +429,7 @@ host, so the frame stays truthful even when the view is selective.
 | `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope` |
 | `ui` | Templates `table`, `tree`, `grid`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
 | `action` | `open(id)`, `select(ids)` | Build reserved host actions |
-| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)` | Same formatting as the frame, so every view reads alike |
+| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike |
 | `log` | `info`, `warn`, `error` | To the plugin's diagnostic buffer. `print` is redirected here |
 | `host` | `api_version`, `platform` | Read-only facts |
 

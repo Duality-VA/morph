@@ -1,0 +1,15 @@
+//! The fixed window frame: state, messages, metrics, pure component rules and the Iced view.
+
+pub mod breadcrumbs;
+pub mod keymap;
+pub mod message;
+pub mod metrics;
+pub mod places;
+pub mod reduce;
+pub mod settings;
+pub mod state;
+pub mod status;
+pub mod toolbar;
+pub mod ui;
+
+pub use ui::{chord_from_iced, run_effects, subscription, system_mode, system_theme, view};

@@ -1,0 +1,1295 @@
+//! The Iced rendering layer for the fixed frame.
+
+use std::fmt;
+
+use iced::event::{self, Event};
+use iced::font::{Family, Weight};
+use iced::keyboard::{self, Modifiers, key::Named};
+use iced::mouse;
+use iced::widget::container::Style as ContainerStyle;
+use iced::widget::svg::{Handle, Style as SvgStyle};
+use iced::widget::{
+    self, Responsive, Space, button, column, container, mouse_area, pick_list, progress_bar, row,
+    rule, scrollable, stack, svg, text, text_input, tooltip,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Font, Length, Padding, Subscription, Task, Theme,
+};
+use view_model::icon::IconName;
+use view_model::palette::{Palette, SystemMode, ThemeChoice, ThemeMode};
+use view_model::tokens::{
+    ColorToken, Density, Radius, Space as SpaceToken, TextSize, radius_px, row_height_px, space_px,
+    text_px,
+};
+
+use crate::assets::Assets;
+use crate::frame::breadcrumbs::{
+    Crumb, CrumbKind, CrumbMetrics, breadcrumbs, collapse, estimate_crumb_width,
+};
+use crate::frame::keymap::{KeyChord, KeyName, Mods};
+use crate::frame::message::{Effect, FieldSlot, FrameMessage};
+use crate::frame::metrics;
+use crate::frame::places::{current_place, sections};
+use crate::frame::state::{
+    FocusRegion, FrameState, OperationStatus, PlaceKind, Popover, ViewChoice, WatchState,
+};
+use crate::frame::status;
+use crate::frame::toolbar::{self, LabelMode, ToolbarControl, ToolbarGroup};
+use crate::theme;
+
+const FILTER_ID: &str = "morph.filter";
+const PATH_EDITOR_ID: &str = "morph.path-editor";
+const NO_FOCUS_ID: &str = "morph.no-focus";
+const BOLD: Font = Font {
+    family: Family::Name("Inter"),
+    weight: Weight::Bold,
+    ..Font::DEFAULT
+};
+
+/// Builds the whole window.
+pub fn view<'a, M: Clone + 'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    view_area: Element<'a, M>,
+    map: impl Fn(FrameMessage) -> M + Clone + 'a,
+) -> Element<'a, M> {
+    let palette = palette(state, assets);
+
+    let toolbar_map = map.clone();
+    let toolbar: Element<'a, M> = Responsive::new(move |size| {
+        toolbar_view(state, assets, palette, size.width).map(toolbar_map.clone())
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(f32::from(metrics::TOOLBAR_HEIGHT)))
+    .into();
+
+    let path_map = map.clone();
+    let path_bar: Element<'a, M> = Responsive::new(move |size| {
+        path_bar_view(state, assets, palette, size.width).map(path_map.clone())
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(f32::from(metrics::PATH_BAR_HEIGHT)))
+    .into();
+
+    let sidebar = sidebar_view(state, assets, palette).map(map.clone());
+    let divider = divider_view(state.sidebar_dragging, palette).map(map.clone());
+    let status_bar = status_view(state, assets, palette).map(map.clone());
+
+    let reg = f32::from(metrics::FOCUS_RING);
+    let view_region = container(
+        mouse_area(view_area).on_press(map(FrameMessage::RegionPressed(FocusRegion::ViewArea))),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding::from(reg))
+    .style(region_panel(
+        palette,
+        ColorToken::Background,
+        state.focus == FocusRegion::ViewArea,
+    ));
+
+    let body = row![sidebar, divider, view_region]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let base: Element<'a, M> = column![toolbar, path_bar, body, status_bar]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    if state.popover.is_some() {
+        let popover = popover_view(state, assets, palette).map(map);
+        stack(vec![base, popover])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        base
+    }
+}
+
+fn palette(state: &FrameState, assets: &Assets) -> Palette {
+    match state.settings.theme.resolve(state.system_mode) {
+        ThemeMode::Light => assets.light,
+        ThemeMode::Dark => assets.dark,
+    }
+}
+
+fn col(palette: Palette, token: ColorToken) -> Color {
+    theme::color(palette.get(token))
+}
+
+fn px(state: &FrameState, size: TextSize) -> f32 {
+    f32::from(text_px(size, state.settings.font_scale))
+}
+
+fn space(space: SpaceToken) -> f32 {
+    f32::from(space_px(space))
+}
+
+fn panel(palette: Palette, token: ColorToken) -> impl Fn(&Theme) -> ContainerStyle {
+    move |_| ContainerStyle {
+        background: Some(Background::Color(col(palette, token))),
+        ..ContainerStyle::default()
+    }
+}
+
+fn region_panel(
+    palette: Palette,
+    fill: ColorToken,
+    focused: bool,
+) -> impl Fn(&Theme) -> ContainerStyle {
+    move |_| ContainerStyle {
+        background: Some(Background::Color(col(palette, fill))),
+        border: if focused {
+            Border {
+                color: col(palette, ColorToken::Accent),
+                width: f32::from(metrics::FOCUS_RING),
+                radius: f32::from(radius_px(Radius::Sm)).into(),
+            }
+        } else {
+            Border::default()
+        },
+        ..ContainerStyle::default()
+    }
+}
+
+fn icon_element<'a>(
+    assets: &'a Assets,
+    name: IconName,
+    size: f32,
+    color: Color,
+) -> Element<'a, FrameMessage> {
+    svg(Handle::from_memory(assets.icon(name)))
+        .width(size)
+        .height(size)
+        .style(move |_, _| SvgStyle { color: Some(color) })
+        .into()
+}
+
+fn toolbar_view<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    available_width: f32,
+) -> Element<'a, FrameMessage> {
+    let mode = toolbar::label_mode(available_width, state.settings.font_scale);
+    let mut children = Vec::with_capacity(ToolbarControl::ALL.len() * 2);
+    let mut group: Option<ToolbarGroup> = None;
+
+    for control in ToolbarControl::ALL {
+        let next = control.group();
+        match group {
+            None => {}
+            Some(previous) if previous == next => {}
+            Some(_) if next == ToolbarGroup::View => {
+                children.push(Space::new().width(Length::Fill).into());
+            }
+            Some(_) => children.push(toolbar_separator(palette)),
+        }
+        group = Some(next);
+        children.push(toolbar_control(state, assets, palette, mode, control));
+    }
+
+    container(
+        row(children)
+            .width(Length::Fill)
+            .spacing(space(SpaceToken::Xs))
+            .padding(Padding::from([
+                space(SpaceToken::Xs),
+                space(SpaceToken::Sm),
+            ]))
+            .height(Length::Fixed(f32::from(metrics::TOOLBAR_HEIGHT)))
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .style(panel(palette, ColorToken::Surface))
+    .into()
+}
+
+fn toolbar_separator<'a>(palette: Palette) -> Element<'a, FrameMessage> {
+    container(
+        rule::vertical(f32::from(metrics::TOOLBAR_SEPARATOR_WIDTH))
+            .style(theme::separator(palette)),
+    )
+    .height(Length::Fixed(f32::from(metrics::TOOLBAR_SEPARATOR_HEIGHT)))
+    .padding(Padding::from([
+        0.0,
+        f32::from(metrics::TOOLBAR_SEPARATOR_MARGIN),
+    ]))
+    .into()
+}
+
+fn toolbar_control<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    mode: LabelMode,
+    control: ToolbarControl,
+) -> Element<'a, FrameMessage> {
+    let enabled = toolbar::is_enabled(control, state);
+    let active = toolbar::is_active(control, state);
+    let color = if !enabled {
+        theme::disabled(col(palette, ColorToken::TextMuted))
+    } else if active {
+        col(palette, ColorToken::OnSelection)
+    } else {
+        col(palette, ColorToken::Text)
+    };
+
+    let mut content = vec![icon_element(
+        assets,
+        control.icon(),
+        f32::from(metrics::TOOLBAR_ICON),
+        color,
+    )];
+
+    if mode == LabelMode::IconAndLabel
+        && let Some(label) = control.label()
+    {
+        content.push(
+            text(label)
+                .size(px(state, TextSize::Md))
+                .color(color)
+                .into(),
+        );
+        if control == ToolbarControl::ViewSwitcher {
+            content.push(icon_element(
+                assets,
+                IconName::ChevronDown,
+                f32::from(metrics::CRUMB_SEPARATOR_ICON),
+                color,
+            ));
+        }
+    }
+
+    let labelled = mode == LabelMode::IconAndLabel && control.label().is_some();
+    let mut button = button(
+        row(content)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(f32::from(metrics::TOOLBAR_LABEL_HEIGHT)))
+    .style(theme::toolbar_button(palette, active))
+    .on_press_maybe(enabled.then_some(FrameMessage::Toolbar(control)));
+
+    button = if labelled {
+        button.padding(Padding::from([0.0, space(SpaceToken::Xs)]))
+    } else {
+        button
+            .width(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
+            .padding(Padding::from(0))
+    };
+
+    tooltip(
+        button,
+        text(toolbar::tooltip(control)).size(px(state, TextSize::Sm)),
+        tooltip::Position::Bottom,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .into()
+}
+
+fn path_bar_view<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    available_width: f32,
+) -> Element<'a, FrameMessage> {
+    let text_size = px(state, TextSize::Sm);
+    let path_content: Element<'a, FrameMessage> = if let Some(edit) = &state.pane.path_edit {
+        let input = text_input("", &edit.text)
+            .id(widget::Id::new(PATH_EDITOR_ID))
+            .on_input(FrameMessage::PathEditChanged)
+            .on_submit(FrameMessage::PathEditSubmitted)
+            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+            .style(theme::text_field(palette, edit.error.is_some()))
+            .width(Length::Fill)
+            .size(text_size);
+
+        let mut children: Vec<Element<'a, FrameMessage>> = vec![input.into()];
+        if let Some(error) = &edit.error {
+            children.push(
+                text(error)
+                    .size(px(state, TextSize::Sm))
+                    .color(col(palette, ColorToken::Danger))
+                    .into(),
+            );
+        }
+        row(children)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        crumb_row(state, assets, palette, text_size, available_width)
+    };
+
+    let blank = mouse_area(
+        row![path_content, Space::new().width(Length::Fill)]
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .on_press(FrameMessage::PathBarBlankPressed);
+
+    let filter = container(
+        text_input("Filter…", &state.pane.filter)
+            .id(widget::Id::new(FILTER_ID))
+            .on_input(FrameMessage::FilterChanged)
+            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+            .style(theme::text_field(palette, false))
+            .width(Length::Fill)
+            .size(text_size),
+    )
+    .width(Length::Fixed(f32::from(metrics::FILTER_WIDTH)))
+    .height(Length::Fixed(f32::from(metrics::FIELD_HEIGHT)))
+    .align_y(Alignment::Center);
+
+    container(
+        row![blank, filter]
+            .width(Length::Fill)
+            .spacing(space(SpaceToken::Sm))
+            .padding(space(SpaceToken::Xs))
+            .height(Length::Fixed(f32::from(metrics::PATH_BAR_HEIGHT)))
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .style(region_panel(
+        palette,
+        ColorToken::Surface,
+        state.focus == FocusRegion::PathBar,
+    ))
+    .into()
+}
+
+fn crumb_row<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    text_size: f32,
+    available_width: f32,
+) -> Element<'a, FrameMessage> {
+    let Some(location) = state.pane.location.as_ref() else {
+        return Space::new().width(Length::Fill).into();
+    };
+
+    let crumbs = breadcrumbs(&location.path, state.home.as_ref());
+    let widths = crumbs
+        .iter()
+        .map(|crumb| estimate_crumb_width(crumb, text_size as u16))
+        .collect::<Vec<_>>();
+    let available = (available_width
+        - 2.0 * space(SpaceToken::Xs)
+        - f32::from(metrics::FILTER_WIDTH)
+        - space(SpaceToken::Sm))
+    .max(160.0);
+    let collapsed = collapse(
+        &widths,
+        available,
+        CrumbMetrics {
+            separator: f32::from(metrics::CRUMB_SEPARATOR_ICON) + space(SpaceToken::Xs),
+            ellipsis: 28.0,
+        },
+    );
+    let hidden = crumbs
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| collapsed.hidden.contains(index))
+        .map(|(index, crumb)| HiddenCrumb {
+            label: crumb.label.clone(),
+            parent: index
+                .checked_sub(1)
+                .and_then(|parent| crumbs.get(parent))
+                .map(|parent| parent.label.clone()),
+            depth: crumb.depth,
+        })
+        .collect::<Vec<_>>();
+
+    let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
+    let mut separator_needed = false;
+
+    for (index, crumb) in crumbs.iter().enumerate() {
+        if collapsed.hidden.contains(&index) {
+            if index == collapsed.hidden.start && !hidden.is_empty() {
+                if separator_needed {
+                    children.push(crumb_separator(assets, palette));
+                }
+                children.push(ellipsis_menu(&hidden, text_size));
+                separator_needed = true;
+            }
+            continue;
+        }
+
+        if separator_needed {
+            children.push(crumb_separator(assets, palette));
+        }
+        separator_needed = true;
+        children.push(crumb_button(
+            assets,
+            palette,
+            crumb,
+            text_size,
+            index + 1 == crumbs.len(),
+        ));
+    }
+
+    row(children)
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn crumb_button<'a>(
+    assets: &'a Assets,
+    palette: Palette,
+    crumb: &Crumb,
+    text_size: f32,
+    last: bool,
+) -> Element<'a, FrameMessage> {
+    let mut content = Vec::new();
+    if let Some(icon) = crumb_icon(crumb.kind) {
+        content.push(icon_element(
+            assets,
+            icon,
+            f32::from(metrics::PATH_BAR_ICON),
+            col(palette, ColorToken::TextMuted),
+        ));
+    }
+
+    let mut label = text(crumb.label.clone())
+        .size(text_size)
+        .color(col(palette, ColorToken::Text));
+    if last {
+        label = label.font(BOLD);
+    }
+    content.push(label.into());
+
+    button(
+        row(content)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+    .style(theme::crumb(palette))
+    .on_press(FrameMessage::CrumbPressed { depth: crumb.depth })
+    .into()
+}
+
+fn crumb_separator<'a>(assets: &'a Assets, palette: Palette) -> Element<'a, FrameMessage> {
+    icon_element(
+        assets,
+        IconName::ChevronRight,
+        f32::from(metrics::CRUMB_SEPARATOR_ICON),
+        col(palette, ColorToken::TextMuted),
+    )
+}
+
+/// A hidden breadcrumb in the `…` menu.
+///
+/// The depth travels with the label so two folders that share a name stay
+/// distinguishable: resolving the choice by label alone would send the first
+/// match and navigate to the wrong folder. The parent name is shown so the menu
+/// never presents two identical rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HiddenCrumb {
+    label: String,
+    parent: Option<String>,
+    depth: usize,
+}
+
+impl fmt::Display for HiddenCrumb {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.parent {
+            Some(parent) => write!(formatter, "{} — in {parent}", self.label),
+            None => formatter.write_str(&self.label),
+        }
+    }
+}
+
+impl HiddenCrumb {
+    fn message(&self) -> FrameMessage {
+        FrameMessage::CrumbPressed { depth: self.depth }
+    }
+}
+
+fn ellipsis_menu<'a>(hidden: &[HiddenCrumb], text_size: f32) -> Element<'a, FrameMessage> {
+    pick_list(hidden.to_vec(), None::<HiddenCrumb>, |crumb| {
+        crumb.message()
+    })
+    .placeholder("…")
+    .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+    .text_size(text_size)
+    .into()
+}
+
+fn crumb_icon(kind: CrumbKind) -> Option<IconName> {
+    match kind {
+        CrumbKind::Home => Some(IconName::Home),
+        CrumbKind::Root => Some(IconName::Drive),
+        CrumbKind::Folder => None,
+    }
+}
+
+fn sidebar_view<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let current = state
+        .pane
+        .location
+        .as_ref()
+        .and_then(|location| current_place(&location.path, &state.places));
+    let (homes, devices) = sections(&state.places);
+    let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
+
+    children.push(section_header(state, "PLACES", palette));
+    if homes.is_empty() {
+        children.push(empty_label(state, "No places", palette));
+    } else {
+        for index in homes {
+            children.push(place_row(
+                state,
+                assets,
+                palette,
+                index,
+                current == Some(index),
+            ));
+        }
+    }
+
+    if !devices.is_empty() {
+        children.push(section_header(state, "DEVICES", palette));
+        for index in devices {
+            children.push(place_row(
+                state,
+                assets,
+                palette,
+                index,
+                current == Some(index),
+            ));
+        }
+    }
+
+    let list = scrollable(
+        column(children)
+            .spacing(space(SpaceToken::Xs))
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    container(mouse_area(list).on_press(FrameMessage::RegionPressed(FocusRegion::Sidebar)))
+        .width(Length::Fixed(f32::from(state.settings.sidebar_width.px())))
+        .height(Length::Fill)
+        .padding(Padding::from(f32::from(metrics::FOCUS_RING)))
+        .style(region_panel(
+            palette,
+            ColorToken::Surface,
+            state.focus == FocusRegion::Sidebar,
+        ))
+        .into()
+}
+
+fn section_header<'a>(
+    state: &'a FrameState,
+    label: &'a str,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    container(
+        text(label.to_uppercase())
+            .size(px(state, TextSize::Xs))
+            .font(BOLD)
+            .color(col(palette, ColorToken::TextMuted)),
+    )
+    .padding(Padding::from([0.0, space(SpaceToken::Md)]))
+    .height(Length::Fixed(f32::from(metrics::SECTION_HEADER_HEIGHT)))
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn empty_label<'a>(
+    state: &'a FrameState,
+    label: &'a str,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    text(label)
+        .size(px(state, TextSize::Sm))
+        .color(col(palette, ColorToken::TextMuted))
+        .into()
+}
+
+fn place_row<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    index: usize,
+    current: bool,
+) -> Element<'a, FrameMessage> {
+    let place = &state.places[index];
+    let primary = if current {
+        col(palette, ColorToken::OnSelection)
+    } else {
+        col(palette, ColorToken::Text)
+    };
+    let secondary = if current {
+        col(palette, ColorToken::OnSelection)
+    } else {
+        col(palette, ColorToken::TextMuted)
+    };
+
+    let mut content: Vec<Element<'a, FrameMessage>> = vec![icon_element(
+        assets,
+        place_icon(place.kind),
+        f32::from(metrics::SIDEBAR_ICON),
+        primary,
+    )];
+
+    let mut name = text(place.primary.clone())
+        .size(px(state, TextSize::Md))
+        .color(primary);
+    if current {
+        name = name.font(BOLD);
+    }
+    content.push(name.into());
+
+    if let Some(secondary_label) = &place.secondary {
+        content.push(
+            text(secondary_label.clone())
+                .size(px(state, TextSize::Xs))
+                .color(secondary)
+                .into(),
+        );
+    }
+
+    button(
+        row(content)
+            .spacing(space(SpaceToken::Sm))
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(f32::from(row_height_px(
+        state.settings.density,
+    ))))
+    .padding(Padding::from([0.0, space(SpaceToken::Xs)]))
+    .style(theme::sidebar_row(palette, current))
+    .on_press(FrameMessage::PlacePressed { index })
+    .into()
+}
+
+fn place_icon(kind: PlaceKind) -> IconName {
+    match kind {
+        PlaceKind::Home => IconName::Home,
+        PlaceKind::Filesystem | PlaceKind::Drive => IconName::Drive,
+        PlaceKind::Removable => IconName::Removable,
+        PlaceKind::Network => IconName::Network,
+    }
+}
+
+fn divider_view<'a>(dragging: bool, palette: Palette) -> Element<'a, FrameMessage> {
+    mouse_area(
+        container(
+            rule::vertical(f32::from(metrics::DIVIDER_WIDTH))
+                .style(theme::divider(palette, dragging)),
+        )
+        .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
+        .height(Length::Fill)
+        .align_x(Alignment::Center),
+    )
+    .on_press(FrameMessage::DividerPressed)
+    .interaction(mouse::Interaction::ResizingHorizontally)
+    .into()
+}
+
+fn status_view<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let size = px(state, TextSize::Sm);
+    let muted = col(palette, ColorToken::TextMuted);
+    let mut right: Vec<Element<'a, FrameMessage>> = Vec::new();
+
+    if let Some(operation) = &state.operation {
+        right.push(
+            text(status::operation_text(operation, state.queued_operations))
+                .size(size)
+                .color(muted)
+                .into(),
+        );
+        right.push(
+            progress_bar(0.0..=100.0, operation_progress(operation))
+                .length(Length::Fixed(80.0))
+                .girth(Length::Fixed(4.0))
+                .style(theme::progress(palette))
+                .into(),
+        );
+        right.push(
+            button(icon_element(
+                assets,
+                IconName::Close,
+                f32::from(metrics::STATUS_ICON),
+                muted,
+            ))
+            .padding(Padding::from(2))
+            .style(theme::toolbar_button(palette, false))
+            .on_press(FrameMessage::CancelOperation)
+            .into(),
+        );
+    }
+
+    if let Some(scrape) = &state.scrape
+        && let Some(text_value) = status::scrape_text(scrape)
+    {
+        right.push(text(text_value).size(size).color(muted).into());
+    }
+
+    if let Some(issues) = status::issues_text(state.plugin_issues) {
+        right.push(
+            button(
+                text(issues)
+                    .size(size)
+                    .color(col(palette, ColorToken::Warning)),
+            )
+            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+            .style(theme::issues_badge(palette))
+            .on_press(FrameMessage::OpenDiagnostics)
+            .into(),
+        );
+    }
+
+    if let Some((label, reason)) = status::watch_indicator(&state.pane.watch) {
+        if matches!(state.pane.watch, WatchState::Live) {
+            right.push(status_dot(col(palette, ColorToken::Success)));
+            right.push(text(label).size(size).color(muted).into());
+        } else {
+            let item = row![
+                icon_element(
+                    assets,
+                    IconName::Warning,
+                    f32::from(metrics::STATUS_ICON),
+                    col(palette, ColorToken::Warning),
+                ),
+                text(label).size(size).color(muted),
+            ]
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center);
+
+            right.push(match reason {
+                Some(reason) => tooltip(item, text(reason).size(size), tooltip::Position::Top)
+                    .gap(space(SpaceToken::Xs))
+                    .padding(space(SpaceToken::Xs))
+                    .style(theme::tooltip(palette))
+                    .into(),
+                None => item.into(),
+            });
+        }
+    }
+
+    let mut bar: Vec<Element<'a, FrameMessage>> = vec![
+        text(status::left_text(
+            &state.pane.listing,
+            &state.pane.selection,
+        ))
+        .size(size)
+        .color(muted)
+        .into(),
+    ];
+    if !right.is_empty() {
+        bar.push(Space::new().width(Length::Fill).into());
+        bar.extend(right);
+    }
+
+    let content = container(
+        row(bar)
+            .spacing(space(SpaceToken::Sm))
+            .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+            .height(Length::Fixed(f32::from(
+                metrics::STATUS_BAR_HEIGHT.saturating_sub(1),
+            )))
+            .align_y(Alignment::Center),
+    );
+
+    container(
+        column![
+            rule::horizontal(1.0).style(theme::separator(palette)),
+            content,
+        ]
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .style(theme::status_bar(palette))
+    .into()
+}
+
+fn status_dot<'a>(color: Color) -> Element<'a, FrameMessage> {
+    container(
+        Space::new()
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0)),
+    )
+    .style(move |_| ContainerStyle {
+        background: Some(Background::Color(color)),
+        border: Border {
+            radius: 4.0.into(),
+            ..Border::default()
+        },
+        ..ContainerStyle::default()
+    })
+    .into()
+}
+
+fn operation_progress(operation: &OperationStatus) -> f32 {
+    status::operation_percentage(operation).map_or(0.0, |percentage| percentage as f32)
+}
+
+fn popover_view<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let card = match state.popover {
+        Some(Popover::Settings) => settings_card(state, assets, palette),
+        Some(Popover::ViewSwitcher) => view_switcher_card(state, assets, palette),
+        None => return Space::new().into(),
+    };
+
+    let dismiss = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .on_press(FrameMessage::ClosePopover);
+
+    // Presses on the card's own background must be consumed here; otherwise
+    // they fall through to the dismiss layer underneath and close the card.
+    let card: Element<'a, FrameMessage> =
+        mouse_area(card).on_press(FrameMessage::ConsumePress).into();
+
+    let anchored = container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::End)
+        .align_y(Alignment::Start)
+        .padding(Padding {
+            top: f32::from(metrics::TOOLBAR_HEIGHT) + space(SpaceToken::Xs),
+            right: space(SpaceToken::Sm),
+            bottom: 0.0,
+            left: 0.0,
+        });
+
+    stack(vec![dismiss.into(), anchored.into()])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn settings_card<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let title_size = px(state, TextSize::Lg);
+    let label_size = px(state, TextSize::Sm);
+    let row_size = px(state, TextSize::Md);
+    let muted = col(palette, ColorToken::TextMuted);
+    let text_color = col(palette, ColorToken::Text);
+
+    let theme_row = row(vec![
+        segment(
+            state,
+            palette,
+            "System",
+            state.settings.theme == ThemeChoice::System,
+            FrameMessage::SetTheme(ThemeChoice::System),
+        ),
+        segment(
+            state,
+            palette,
+            "Light",
+            state.settings.theme == ThemeChoice::Light,
+            FrameMessage::SetTheme(ThemeChoice::Light),
+        ),
+        segment(
+            state,
+            palette,
+            "Dark",
+            state.settings.theme == ThemeChoice::Dark,
+            FrameMessage::SetTheme(ThemeChoice::Dark),
+        ),
+    ])
+    .spacing(space(SpaceToken::Xs));
+
+    let font_row = row![
+        button(text("−").size(row_size).color(text_color))
+            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+            .style(theme::toolbar_button(palette, false))
+            .on_press(FrameMessage::SetFontScale(
+                state.settings.font_scale.step_down()
+            )),
+        text(format!("{} %", state.settings.font_scale.percent()))
+            .size(row_size)
+            .color(text_color),
+        button(text("+").size(row_size).color(text_color))
+            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+            .style(theme::toolbar_button(palette, false))
+            .on_press(FrameMessage::SetFontScale(
+                state.settings.font_scale.step_up()
+            )),
+    ]
+    .spacing(space(SpaceToken::Sm))
+    .align_y(Alignment::Center);
+
+    let density_row = row(vec![
+        segment(
+            state,
+            palette,
+            "Compact",
+            state.settings.density == Density::Compact,
+            FrameMessage::SetDensity(Density::Compact),
+        ),
+        segment(
+            state,
+            palette,
+            "Comfortable",
+            state.settings.density == Density::Comfortable,
+            FrameMessage::SetDensity(Density::Comfortable),
+        ),
+    ])
+    .spacing(space(SpaceToken::Xs));
+
+    let mut hidden_content: Vec<Element<'a, FrameMessage>> = vec![
+        text("Show hidden")
+            .size(row_size)
+            .color(if state.settings.show_hidden {
+                col(palette, ColorToken::OnSelection)
+            } else {
+                text_color
+            })
+            .into(),
+    ];
+    if state.settings.show_hidden {
+        hidden_content.push(icon_element(
+            assets,
+            IconName::Check,
+            f32::from(metrics::POPOVER_ICON),
+            col(palette, ColorToken::OnSelection),
+        ));
+    }
+    let hidden = button(
+        row(hidden_content)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, space(SpaceToken::Xs)]))
+    .style(theme::toolbar_button(palette, state.settings.show_hidden))
+    .on_press(FrameMessage::Toolbar(ToolbarControl::ShowHidden));
+
+    container(
+        column![
+            text("Settings").size(title_size).color(text_color),
+            text("Theme").size(label_size).color(muted),
+            theme_row,
+            text("Text size").size(label_size).color(muted),
+            font_row,
+            text("Density").size(label_size).color(muted),
+            density_row,
+            hidden,
+        ]
+        .spacing(space(SpaceToken::Sm)),
+    )
+    .width(Length::Fixed(300.0))
+    .padding(Padding::from(space(SpaceToken::Md)))
+    .style(theme::popover(palette))
+    .into()
+}
+
+fn view_switcher_card<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let mut rows: Vec<Element<'a, FrameMessage>> = Vec::new();
+
+    if state.pane.views.is_empty() {
+        rows.push(
+            text("No views available")
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::TextMuted))
+                .into(),
+        );
+    } else {
+        for view in &state.pane.views {
+            rows.push(view_row(state, assets, palette, view));
+        }
+    }
+
+    container(
+        column![
+            text("Views")
+                .size(px(state, TextSize::Lg))
+                .color(col(palette, ColorToken::Text)),
+            column(rows).spacing(space(SpaceToken::Xs)),
+        ]
+        .spacing(space(SpaceToken::Sm)),
+    )
+    .width(Length::Fixed(300.0))
+    .padding(Padding::from(space(SpaceToken::Md)))
+    .style(theme::popover(palette))
+    .into()
+}
+
+fn view_row<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    view: &'a ViewChoice,
+) -> Element<'a, FrameMessage> {
+    let color = if view.active {
+        col(palette, ColorToken::OnSelection)
+    } else {
+        col(palette, ColorToken::Text)
+    };
+
+    let mut content = vec![icon_element(
+        assets,
+        view.icon,
+        f32::from(metrics::POPOVER_ICON),
+        color,
+    )];
+    content.push(
+        text(view.title.clone())
+            .size(px(state, TextSize::Md))
+            .color(color)
+            .into(),
+    );
+    if view.active {
+        content.push(icon_element(
+            assets,
+            IconName::Check,
+            f32::from(metrics::POPOVER_ICON),
+            color,
+        ));
+    }
+
+    button(
+        row(content)
+            .spacing(space(SpaceToken::Sm))
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, space(SpaceToken::Xs)]))
+    .style(theme::toolbar_button(palette, view.active))
+    .on_press(FrameMessage::ViewChosen(view.id.clone()))
+    .into()
+}
+
+fn segment<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    label: &'a str,
+    selected: bool,
+    message: FrameMessage,
+) -> Element<'a, FrameMessage> {
+    button(
+        text(label)
+            .size(px(state, TextSize::Sm))
+            .color(if selected {
+                col(palette, ColorToken::OnSelection)
+            } else {
+                col(palette, ColorToken::Text)
+            }),
+    )
+    .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+    .style(theme::toolbar_button(palette, selected))
+    .on_press(message)
+    .into()
+}
+
+/// The frame subscription: keys always, pointer events while dragging, and
+/// platform theme changes.
+pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
+    let keys = event::listen_with(key_event);
+    let mouse = if state.sidebar_dragging {
+        event::listen_with(mouse_event)
+    } else {
+        Subscription::none()
+    };
+    let theme = iced::system::theme_changes()
+        .map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)));
+
+    Subscription::batch([keys, mouse, theme])
+}
+
+/// The initial platform-theme query. An application runs this at boot and maps
+/// the answer into its own message type.
+pub fn system_theme() -> Task<FrameMessage> {
+    iced::system::theme().map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)))
+}
+
+/// Maps an Iced theme mode to the frame's system-mode value.
+pub fn system_mode(mode: iced::theme::Mode) -> SystemMode {
+    match mode {
+        iced::theme::Mode::Light => SystemMode::Light,
+        iced::theme::Mode::Dark => SystemMode::Dark,
+        iced::theme::Mode::None => SystemMode::Unknown,
+    }
+}
+
+fn key_event(
+    event: Event,
+    status: event::Status,
+    _window: iced::window::Id,
+) -> Option<FrameMessage> {
+    let Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        repeat,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+
+    let chord = chord_from_iced(&key, modifiers)?;
+    Some(FrameMessage::Key {
+        chord,
+        repeat,
+        captured: status == event::Status::Captured,
+    })
+}
+
+fn mouse_event(
+    event: Event,
+    _status: event::Status,
+    _window: iced::window::Id,
+) -> Option<FrameMessage> {
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(FrameMessage::CursorMoved { x: position.x })
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        | Event::Mouse(mouse::Event::CursorLeft) => Some(FrameMessage::DragEnded),
+        _ => None,
+    }
+}
+
+/// Converts an Iced key event into the frame's logical chord.
+pub fn chord_from_iced(key: &keyboard::Key, modifiers: Modifiers) -> Option<KeyChord> {
+    let key = match key {
+        keyboard::Key::Named(named) => match named {
+            Named::ArrowLeft => KeyName::ArrowLeft,
+            Named::ArrowRight => KeyName::ArrowRight,
+            Named::ArrowUp => KeyName::ArrowUp,
+            Named::ArrowDown => KeyName::ArrowDown,
+            Named::Backspace => KeyName::Backspace,
+            Named::Delete => KeyName::Delete,
+            Named::Escape => KeyName::Escape,
+            Named::Tab => KeyName::Tab,
+            Named::Enter => KeyName::Enter,
+            Named::F2 => KeyName::F2,
+            Named::F5 => KeyName::F5,
+            _ => return None,
+        },
+        keyboard::Key::Character(text) => {
+            let character = text.chars().next()?;
+            if !character.is_ascii() {
+                return None;
+            }
+            KeyName::Char(character.to_ascii_lowercase())
+        }
+        keyboard::Key::Unidentified => return None,
+    };
+
+    Some(KeyChord {
+        key,
+        mods: Mods {
+            ctrl: modifiers.contains(Modifiers::CTRL),
+            alt: modifiers.contains(Modifiers::ALT),
+            shift: modifiers.contains(Modifiers::SHIFT),
+            logo: modifiers.contains(Modifiers::LOGO),
+        },
+    })
+}
+
+/// Turns effects into Iced tasks.
+pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
+    let tasks = effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Request(_) => None,
+            Effect::FocusField(slot) => Some(iced::widget::operation::focus::<FrameMessage>(
+                field_id(slot),
+            )),
+            Effect::SelectAllInField(slot) => Some(iced::widget::operation::select_all::<
+                FrameMessage,
+            >(field_id(slot))),
+            // `focus` unfocuses every focusable whose id differs from its
+            // target, so an id no widget uses clears every text field.
+            Effect::BlurFields => Some(iced::widget::operation::focus::<FrameMessage>(
+                widget::Id::new(NO_FOCUS_ID),
+            )),
+            Effect::QueryTextFocus { chord, path_editor } => {
+                let filter = iced::widget::operation::is_focused(widget::Id::new(FILTER_ID));
+                Some(filter.then(move |filter_focused| {
+                    if path_editor {
+                        let path =
+                            iced::widget::operation::is_focused(widget::Id::new(PATH_EDITOR_ID));
+                        path.then(move |path_focused| {
+                            Task::done(FrameMessage::TextFocusResolved {
+                                chord,
+                                focused: filter_focused || path_focused,
+                            })
+                        })
+                    } else {
+                        Task::done(FrameMessage::TextFocusResolved {
+                            chord,
+                            focused: filter_focused,
+                        })
+                    }
+                }))
+            }
+        })
+        .collect::<Vec<_>>();
+
+    Task::batch(tasks)
+}
+
+fn field_id(slot: FieldSlot) -> widget::Id {
+    widget::Id::new(match slot {
+        FieldSlot::PathEditor => PATH_EDITOR_ID,
+        FieldSlot::Filter => FILTER_ID,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_crumbs_with_equal_labels_keep_their_own_depth() {
+        let shallow = HiddenCrumb {
+            label: "x".to_owned(),
+            parent: Some("docs".to_owned()),
+            depth: 2,
+        };
+        let deep = HiddenCrumb {
+            label: "x".to_owned(),
+            parent: Some("archive".to_owned()),
+            depth: 3,
+        };
+
+        assert_eq!(shallow.to_string(), "x — in docs");
+        assert_eq!(deep.to_string(), "x — in archive");
+        assert_ne!(shallow, deep);
+        assert_eq!(shallow.message(), FrameMessage::CrumbPressed { depth: 2 });
+        assert_eq!(deep.message(), FrameMessage::CrumbPressed { depth: 3 });
+    }
+
+    #[test]
+    fn a_hidden_first_crumb_shows_no_parent() {
+        let crumb = HiddenCrumb {
+            label: "Home".to_owned(),
+            parent: None,
+            depth: 0,
+        };
+
+        assert_eq!(crumb.to_string(), "Home");
+    }
+}
