@@ -329,6 +329,22 @@ section.
   - Ensure all tests pass, ask the user if questions arise
   - _Requirements: 28.1, 28.2_
 
+## Manual verification (developer)
+
+These checks need a person at a desktop. They were first observed and recorded in the
+PR #11 description; the results are restated here because Requirements 28.3 and 28.4
+name this section.
+
+- Linux: run `cargo run -p view-host --example frame` in a Linux desktop session and
+  confirm the window opens (MOR-22 acceptance criterion; Requirement 28.3). Result:
+  opened on a GNOME Wayland session — toplevel title, configure, attached and committed
+  buffers observed — and closed cleanly.
+- Windows: run the example with the Windows app theme set to dark, then to light, and
+  confirm the `System` theme follows it (Requirement 28.4). Result: the `System` theme
+  followed the OS dark theme. The first frame is drawn light in dark mode and switches
+  to dark about 25 ms later (async `iced::system::theme` query); recorded as a known
+  issue in the PR description with a follow-up, not a merge blocker.
+
 ## Final checkpoint record (task 18)
 
 Host: Windows (`win32`), plain `cargo` from the repository root, as AGENTS.md directs
