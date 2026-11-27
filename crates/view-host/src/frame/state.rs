@@ -6,7 +6,10 @@ use view_model::icon::IconName;
 use view_model::palette::{SystemMode, ThemeChoice};
 use view_model::tokens::{Density, FontScale};
 
+use crate::frame::diagnostics::DiagnosticsPanel;
+use crate::frame::dialog::Dialog;
 use crate::frame::metrics;
+use crate::frame::notify::NotificationStack;
 
 /// Everything the frame draws. One window, exactly one pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +40,12 @@ pub struct FrameState {
     pub plugin_issues: u32,
     /// The current scrape, if any.
     pub scrape: Option<ScrapeStatus>,
+    /// The open dialog, if any.
+    pub dialog: Option<Dialog>,
+    /// The notification stack.
+    pub notifications: NotificationStack,
+    /// The diagnostics drawer.
+    pub diagnostics: DiagnosticsPanel,
 }
 
 impl FrameState {
@@ -56,7 +65,15 @@ impl FrameState {
             queued_operations: 0,
             plugin_issues: 0,
             scrape: None,
+            dialog: None,
+            notifications: NotificationStack::default(),
+            diagnostics: DiagnosticsPanel::default(),
         }
+    }
+
+    /// Whether the frame is capturing input for a modal dialog.
+    pub fn captures_input(&self) -> bool {
+        self.dialog.is_some()
     }
 }
 
@@ -390,6 +407,26 @@ pub struct ViewChoice {
     pub icon: IconName,
     /// Whether this is the active view.
     pub active: bool,
+}
+
+/// An opaque plugin id as text.
+///
+/// The frame and the view area exchange plugin ids without depending on
+/// `plugin-host`: the application converts its own id into this newtype and
+/// back.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PluginRef(String);
+
+impl PluginRef {
+    /// Wraps an opaque plugin id.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// The id as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// A view's stable id.

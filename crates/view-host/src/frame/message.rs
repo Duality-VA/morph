@@ -1,12 +1,18 @@
 //! Frame messages, host requests, host updates and effects.
 
+use std::time::Instant;
+
+use engine_core::error::EngineError;
 use view_model::palette::{SystemMode, ThemeChoice};
 use view_model::tokens::{Density, FontScale};
 
+use crate::frame::diagnostics::DiagnosticRow;
+use crate::frame::dialog::{DialogMessage, DialogRequest};
 use crate::frame::keymap::KeyChord;
+use crate::frame::notify::{NotificationId, NotificationSpec};
 use crate::frame::state::{
     ClipboardState, FocusRegion, ListingSummary, Location, LocationPath, OperationStatus, Place,
-    ScrapeStatus, SelectionSummary, ViewChoice, ViewChoiceId, WatchState,
+    PluginRef, ScrapeStatus, SelectionSummary, ViewChoice, ViewChoiceId, WatchState,
 };
 use crate::frame::toolbar::ToolbarControl;
 
@@ -79,8 +85,29 @@ pub enum FrameMessage {
     CancelOperation,
     /// Open the diagnostics panel.
     OpenDiagnostics,
+    /// Close the diagnostics panel.
+    CloseDiagnostics,
+    /// Retry a plugin from the diagnostics drawer.
+    RetryPlugin(PluginRef),
+    /// Clear the filter without moving focus.
+    ClearFilter,
+    /// A dialog's widget sent a message.
+    Dialog(DialogMessage),
+    /// A notification's widget sent a message.
+    Notification(NotificationMessage),
+    /// A timer tick, used to expire notifications.
+    Tick(Instant),
     /// A host update arrived.
     Host(HostUpdate),
+}
+
+/// A message from a notification card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationMessage {
+    /// Close the notification.
+    Dismiss(NotificationId),
+    /// Expand or collapse its details.
+    ToggleDetails(NotificationId),
 }
 
 /// What the frame asks the application to do.
@@ -118,6 +145,26 @@ pub enum HostRequest {
     CancelOperation,
     /// Open diagnostics.
     OpenDiagnostics,
+    /// Create a folder with this name.
+    CreateFolder {
+        /// The trimmed name.
+        name: String,
+    },
+    /// Rename the selected entry to this name.
+    SubmitRename {
+        /// The trimmed name.
+        name: String,
+    },
+    /// Confirm the permanent delete.
+    ConfirmDeletePermanently,
+    /// Confirm the permanent delete because there is no Trash.
+    ConfirmDeleteWithoutTrash,
+    /// Retry a plugin.
+    RetryPlugin(PluginRef),
+    /// Use the default explorer instead of the failed view.
+    UseDefaultExplorer,
+    /// Open the plugin directory.
+    OpenPluginDirectory,
 }
 
 /// A navigation target.
@@ -186,6 +233,16 @@ pub enum HostUpdate {
     Issues(u32),
     /// The scrape changed.
     Scrape(Option<ScrapeStatus>),
+    /// Open a dialog.
+    OpenDialog(DialogRequest),
+    /// The dialog's request was rejected.
+    DialogRejected(EngineError),
+    /// The dialog's request succeeded.
+    DialogClosed,
+    /// Raise a notification.
+    Notify(NotificationSpec),
+    /// Replace the diagnostics rows.
+    Diagnostics(Vec<DiagnosticRow>),
 }
 
 /// How a navigation happened.
@@ -208,6 +265,15 @@ pub enum Effect {
     FocusField(FieldSlot),
     /// Select all text in a field.
     SelectAllInField(FieldSlot),
+    /// Select a grapheme range in a field.
+    SelectRangeInField {
+        /// The field.
+        slot: FieldSlot,
+        /// The first grapheme.
+        start: usize,
+        /// The end grapheme, exclusive.
+        end: usize,
+    },
     /// Remove focus from every field.
     BlurFields,
     /// Query whether a text field is focused.
@@ -226,6 +292,8 @@ pub enum FieldSlot {
     PathEditor,
     /// The filter field.
     Filter,
+    /// The open dialog's name field.
+    DialogName,
 }
 
 /// A command the keymap resolves to.

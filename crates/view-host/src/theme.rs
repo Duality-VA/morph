@@ -5,8 +5,9 @@ use iced::theme::Palette as IcedPalette;
 use iced::widget::rule::{self, FillMode};
 use iced::widget::{button, container, progress_bar, text_input};
 use iced::{Background, Color, Shadow, Theme, Vector};
+use view_model::node::ButtonStyle;
 use view_model::palette::{Palette, ThemeMode};
-use view_model::tokens::{ColorToken, Radius, Rgb, radius_px};
+use view_model::tokens::{ColorToken, Radius, Rgb, SurfaceTone, Tone, radius_px};
 
 /// Converts a view-model colour to an Iced colour.
 pub fn color(rgb: Rgb) -> Color {
@@ -256,6 +257,206 @@ pub fn separator(palette: Palette) -> impl Fn(&Theme) -> rule::Style {
     }
 }
 
+/// The style of a plugin primitive button.
+pub fn primitive_button(
+    palette: Palette,
+    style: ButtonStyle,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (fill, text) = match (style, status) {
+            (ButtonStyle::Primary, button::Status::Active) => {
+                (Some(ColorToken::Accent), ColorToken::OnAccent)
+            }
+            (ButtonStyle::Primary, button::Status::Hovered)
+            | (ButtonStyle::Primary, button::Status::Pressed) => {
+                (Some(ColorToken::Accent), ColorToken::OnAccent)
+            }
+            // A disabled primary must not look enabled, and its label must
+            // stay readable: muted text on the alternative surface, like the
+            // other disabled styles.
+            (ButtonStyle::Primary, button::Status::Disabled) => {
+                (Some(ColorToken::SurfaceAlt), ColorToken::TextMuted)
+            }
+            (ButtonStyle::Secondary, button::Status::Active) => {
+                (Some(ColorToken::SurfaceAlt), ColorToken::Text)
+            }
+            (ButtonStyle::Secondary, button::Status::Hovered) => {
+                (Some(ColorToken::Border), ColorToken::Text)
+            }
+            (ButtonStyle::Secondary, button::Status::Pressed) => {
+                (Some(ColorToken::Border), ColorToken::Text)
+            }
+            (ButtonStyle::Secondary, button::Status::Disabled) => {
+                (Some(ColorToken::SurfaceAlt), ColorToken::TextMuted)
+            }
+            (ButtonStyle::Ghost, button::Status::Active) => (None, ColorToken::Text),
+            (ButtonStyle::Ghost, button::Status::Hovered) => {
+                (Some(ColorToken::SurfaceAlt), ColorToken::Text)
+            }
+            (ButtonStyle::Ghost, button::Status::Pressed) => {
+                (Some(ColorToken::Border), ColorToken::Text)
+            }
+            (ButtonStyle::Ghost, button::Status::Disabled) => (None, ColorToken::TextMuted),
+        };
+
+        button::Style {
+            background: fill.map(|token| background(color(palette.get(token)))),
+            text_color: color(palette.get(text)),
+            border: Border {
+                radius: f32::from(radius_px(Radius::Sm)).into(),
+                ..Border::default()
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The style of a destructive confirm button.
+pub fn danger_button(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let fill = match status {
+            button::Status::Active | button::Status::Hovered => ColorToken::Danger,
+            button::Status::Pressed => ColorToken::Border,
+            button::Status::Disabled => ColorToken::SurfaceAlt,
+        };
+        let text = if matches!(status, button::Status::Disabled) {
+            ColorToken::TextMuted
+        } else {
+            ColorToken::OnAccent
+        };
+
+        button::Style {
+            background: Some(background(color(palette.get(fill)))),
+            text_color: color(palette.get(text)),
+            border: Border {
+                radius: f32::from(radius_px(Radius::Sm)).into(),
+                ..Border::default()
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The style of a primitive container.
+pub fn container_tone(
+    palette: Palette,
+    tone: SurfaceTone,
+    border: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let fill = match tone {
+            SurfaceTone::Surface => Some(ColorToken::Surface),
+            SurfaceTone::Raised => Some(ColorToken::SurfaceAlt),
+            SurfaceTone::None => None,
+        };
+
+        container::Style {
+            text_color: Some(color(palette.get(ColorToken::Text))),
+            background: fill.map(|token| background(color(palette.get(token)))),
+            border: if border {
+                rounded(color(palette.get(ColorToken::Border)), 1.0, Radius::Md)
+            } else {
+                Border::default()
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The style of a badge: a one-pixel outline in the tone colour.
+pub fn badge(palette: Palette, tone: Tone) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(color(palette.get(tone.color()))),
+        background: None,
+        border: rounded(color(palette.get(tone.color())), 1.0, Radius::Sm),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The style of a tonal progress bar.
+pub fn tone_progress(palette: Palette, tone: Tone) -> impl Fn(&Theme) -> progress_bar::Style {
+    move |_theme| {
+        let bar = match tone {
+            Tone::Default => ColorToken::Accent,
+            other => other.color(),
+        };
+
+        progress_bar::Style {
+            background: background(color(palette.get(ColorToken::SurfaceAlt))),
+            bar: background(color(palette.get(bar))),
+            border: Border {
+                radius: f32::from(radius_px(Radius::Sm)).into(),
+                ..Border::default()
+            },
+        }
+    }
+}
+
+/// The style of a dialog card.
+pub fn dialog_card(palette: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(color(palette.get(ColorToken::Text))),
+        background: Some(background(color(palette.get(ColorToken::Surface)))),
+        border: rounded(color(palette.get(ColorToken::Border)), 1.0, Radius::Md),
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.25),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
+        },
+        snap: true,
+    }
+}
+
+/// The translucent fill behind a dialog.
+pub fn backdrop(palette: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let mut fill = color(palette.get(ColorToken::Background));
+        fill.a = 0.6;
+
+        container::Style {
+            text_color: None,
+            background: Some(background(fill)),
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The style of one notification card.
+pub fn notification(palette: Palette, tone: Tone) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(color(palette.get(tone.color()))),
+        background: Some(background(color(palette.get(ColorToken::Surface)))),
+        border: rounded(color(palette.get(tone.color())), 1.0, Radius::Md),
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.18),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        snap: true,
+    }
+}
+
+/// The style of the diagnostics drawer.
+pub fn drawer(palette: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(color(palette.get(ColorToken::Text))),
+        background: Some(background(color(palette.get(ColorToken::Surface)))),
+        border: Border {
+            color: color(palette.get(ColorToken::Border)),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 /// The style of the sidebar divider, highlighted while dragging.
 pub fn divider(palette: Palette, dragging: bool) -> impl Fn(&Theme) -> rule::Style {
     move |_theme| rule::Style {
@@ -267,5 +468,70 @@ pub fn divider(palette: Palette, dragging: bool) -> impl Fn(&Theme) -> rule::Sty
         radius: 0.0.into(),
         fill_mode: FillMode::Full,
         snap: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette() -> Palette {
+        crate::Assets::load().expect("assets").light
+    }
+
+    fn fill(style: &button::Style) -> Option<Color> {
+        match style.background {
+            Some(Background::Color(color)) => Some(color),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_disabled_primary_button_is_muted_not_accent() {
+        let palette = palette();
+        let style = primitive_button(palette, ButtonStyle::Primary);
+
+        let active = style(&Theme::Light, button::Status::Active);
+        assert_eq!(fill(&active), Some(color(palette.get(ColorToken::Accent))));
+        assert_eq!(active.text_color, color(palette.get(ColorToken::OnAccent)));
+
+        // Disabled must differ from active in fill and text, so a button
+        // without `on_press` is visibly disabled (Requirement 4.2).
+        let disabled = style(&Theme::Light, button::Status::Disabled);
+        assert_eq!(
+            fill(&disabled),
+            Some(color(palette.get(ColorToken::SurfaceAlt)))
+        );
+        assert_eq!(
+            disabled.text_color,
+            color(palette.get(ColorToken::TextMuted))
+        );
+        assert_ne!(fill(&active), fill(&disabled));
+    }
+
+    #[test]
+    fn a_disabled_danger_button_is_readable_on_the_alternative_surface() {
+        let palette = palette();
+        let style = danger_button(palette);
+
+        let active = style(&Theme::Light, button::Status::Active);
+        assert_eq!(fill(&active), Some(color(palette.get(ColorToken::Danger))));
+        assert_eq!(active.text_color, color(palette.get(ColorToken::OnAccent)));
+
+        // A pending delete shows muted text on the alternative surface, never
+        // accent text on a light fill.
+        let disabled = style(&Theme::Light, button::Status::Disabled);
+        assert_eq!(
+            fill(&disabled),
+            Some(color(palette.get(ColorToken::SurfaceAlt)))
+        );
+        assert_eq!(
+            disabled.text_color,
+            color(palette.get(ColorToken::TextMuted))
+        );
+        assert_ne!(
+            disabled.text_color,
+            color(palette.get(ColorToken::OnAccent))
+        );
     }
 }

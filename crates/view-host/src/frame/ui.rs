@@ -40,7 +40,8 @@ use crate::theme;
 const FILTER_ID: &str = "morph.filter";
 const PATH_EDITOR_ID: &str = "morph.path-editor";
 const NO_FOCUS_ID: &str = "morph.no-focus";
-const BOLD: Font = Font {
+const CANCEL_OPERATION_ID: &str = "morph.cancel-operation";
+pub(crate) const BOLD: Font = Font {
     family: Family::Name("Inter"),
     weight: Weight::Bold,
     ..Font::DEFAULT
@@ -76,8 +77,19 @@ pub fn view<'a, M: Clone + 'a>(
     let status_bar = status_view(state, assets, palette).map(map.clone());
 
     let reg = f32::from(metrics::FOCUS_RING);
+    let area: Element<'a, M> = if state.diagnostics.open {
+        let drawer =
+            crate::frame::overlay_ui::drawer_layer(state, palette, assets).map(map.clone());
+        stack(vec![view_area, drawer])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        view_area
+    };
+
     let view_region = container(
-        mouse_area(view_area).on_press(map(FrameMessage::RegionPressed(FocusRegion::ViewArea))),
+        mouse_area(area).on_press(map(FrameMessage::RegionPressed(FocusRegion::ViewArea))),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -88,14 +100,36 @@ pub fn view<'a, M: Clone + 'a>(
         state.focus == FocusRegion::ViewArea,
     ));
 
-    let body = row![sidebar, divider, view_region]
+    let body_row: Element<'a, M> = row![sidebar, divider, view_region]
         .width(Length::Fill)
-        .height(Length::Fill);
+        .height(Length::Fill)
+        .into();
+    let body: Element<'a, M> = if state.notifications.is_empty() {
+        body_row
+    } else {
+        let notifications =
+            crate::frame::overlay_ui::notification_layer(state, palette, assets).map(map.clone());
+        stack(vec![body_row, notifications])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
 
     let base: Element<'a, M> = column![toolbar, path_bar, body, status_bar]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
+
+    if state.dialog.is_some() {
+        let dialog = crate::frame::overlay_ui::dialog_layer(state, palette, assets)
+            .map(|layer| layer.map(map.clone()));
+        if let Some(dialog) = dialog {
+            return stack(vec![base, dialog])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+    }
 
     if state.popover.is_some() {
         let popover = popover_view(state, assets, palette).map(map);
@@ -115,15 +149,15 @@ fn palette(state: &FrameState, assets: &Assets) -> Palette {
     }
 }
 
-fn col(palette: Palette, token: ColorToken) -> Color {
+pub(crate) fn col(palette: Palette, token: ColorToken) -> Color {
     theme::color(palette.get(token))
 }
 
-fn px(state: &FrameState, size: TextSize) -> f32 {
+pub(crate) fn px(state: &FrameState, size: TextSize) -> f32 {
     f32::from(text_px(size, state.settings.font_scale))
 }
 
-fn space(space: SpaceToken) -> f32 {
+pub(crate) fn space(space: SpaceToken) -> f32 {
     f32::from(space_px(space))
 }
 
@@ -154,7 +188,7 @@ fn region_panel(
     }
 }
 
-fn icon_element<'a>(
+pub(crate) fn icon_element<'a>(
     assets: &'a Assets,
     name: IconName,
     size: f32,
@@ -726,15 +760,18 @@ fn status_view<'a>(
                 .into(),
         );
         right.push(
-            button(icon_element(
-                assets,
-                IconName::Close,
-                f32::from(metrics::STATUS_ICON),
-                muted,
-            ))
-            .padding(Padding::from(2))
-            .style(theme::toolbar_button(palette, false))
-            .on_press(FrameMessage::CancelOperation)
+            container(
+                button(icon_element(
+                    assets,
+                    IconName::Close,
+                    f32::from(metrics::STATUS_ICON),
+                    muted,
+                ))
+                .padding(Padding::from(2))
+                .style(theme::toolbar_button(palette, false))
+                .on_press(FrameMessage::CancelOperation),
+            )
+            .id(widget::Id::new(CANCEL_OPERATION_ID))
             .into(),
         );
     }
@@ -1113,8 +1150,13 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
     };
     let theme = iced::system::theme_changes()
         .map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)));
+    let notifications = if state.notifications.has_timed() {
+        iced::time::every(std::time::Duration::from_millis(250)).map(FrameMessage::Tick)
+    } else {
+        Subscription::none()
+    };
 
-    Subscription::batch([keys, mouse, theme])
+    Subscription::batch([keys, mouse, theme, notifications])
 }
 
 /// The initial platform-theme query. An application runs this at boot and maps
@@ -1220,6 +1262,9 @@ pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
             Effect::SelectAllInField(slot) => Some(iced::widget::operation::select_all::<
                 FrameMessage,
             >(field_id(slot))),
+            Effect::SelectRangeInField { slot, start, end } => Some(
+                iced::widget::operation::select_range::<FrameMessage>(field_id(slot), start, end),
+            ),
             // `focus` unfocuses every focusable whose id differs from its
             // target, so an id no widget uses clears every text field.
             Effect::BlurFields => Some(iced::widget::operation::focus::<FrameMessage>(
@@ -1255,6 +1300,7 @@ fn field_id(slot: FieldSlot) -> widget::Id {
     widget::Id::new(match slot {
         FieldSlot::PathEditor => PATH_EDITOR_ID,
         FieldSlot::Filter => FILTER_ID,
+        FieldSlot::DialogName => crate::frame::overlay_ui::DIALOG_NAME_ID,
     })
 }
 
