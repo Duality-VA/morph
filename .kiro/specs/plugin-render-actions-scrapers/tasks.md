@@ -315,7 +315,7 @@ no app wiring, no shipped plugins, no disk cache.
   - Run `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`; confirm the public API of `plugin-host` names no `mlua` type (`cargo doc -p plugin-host` and a grep of the public signatures); ask the user if questions arise
   - _Requirements: 2.4, 2.6, 2.7_
 
-- [ ] 18. Quality gates and story closure
+- [x] 18. Quality gates and story closure
   - On Linux: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, all exiting 0 at the same commit
   - Commit and push, then `node tests/windows/windows-test.mjs test` (no `--trash`; MOR-21 changes no Windows trash code); fall back to `./tests/vm/windows/vm.sh test` only if the `windows` machine is unreachable
   - Report each gate with command, platform, Windows route, commit and exit status; re-run every gate after any later change
