@@ -285,7 +285,10 @@ fn a_call_that_exhausts_two_seconds_of_fs_gets_timeout_and_no_more_vfs_calls() {
         .collect();
     assert_eq!(codes.len(), 21);
     let ok = codes.iter().filter(|code| code.as_str() == "ok").count();
-    assert!(ok >= 19, "{codes:?}");
+    // Windows schedules the 100 ms sleeps with some overshoot, so fewer calls
+    // fit into the 2 s total there; the contract is the Timeout and no more Vfs
+    // calls, not an exact count.
+    assert!(ok >= 10, "{codes:?}");
     assert_eq!(codes[20], "Timeout");
     let started = harness.calls() - before;
     assert!(started >= ok, "each ok started a Vfs call");

@@ -18,13 +18,8 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
             if let Some(values) = unavailable(lua, &size_context, "fmt.size")? {
                 return Ok(values);
             }
-            let bytes = number_arg(&args, 0, "fmt.size", "bytes")?;
-            if !(0.0..=(u64::MAX as f64)).contains(&bytes) {
-                return Err(argument_error(
-                    "fmt.size: argument `bytes` must be a non-negative integer".to_owned(),
-                ));
-            }
-            text(lua, format::size(bytes as u64))
+            let bytes = unsigned_arg(&args, 0, "fmt.size", "bytes")?;
+            text(lua, format::size(bytes))
         })?,
     )?;
 
@@ -64,12 +59,7 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
             if let Some(values) = unavailable(lua, &count_context, "fmt.count")? {
                 return Ok(values);
             }
-            let n = number_arg(&args, 0, "fmt.count", "n")?;
-            if !(0.0..=(u64::MAX as f64)).contains(&n) {
-                return Err(argument_error(
-                    "fmt.count: argument `n` must be a non-negative integer".to_owned(),
-                ));
-            }
+            let n = unsigned_arg(&args, 0, "fmt.count", "n")?;
             let noun = match args.get(1) {
                 Some(Value::String(text)) => String::from_utf8_lossy(&text.as_bytes()).into_owned(),
                 _ => {
@@ -78,7 +68,7 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
                     ));
                 }
             };
-            text(lua, format::count(n as u64, &noun))
+            text(lua, format::count(n, &noun))
         })?,
     )?;
 
@@ -108,34 +98,48 @@ fn unavailable(
     Ok(Some(values))
 }
 
-fn number_arg(
-    args: &Variadic<Value>,
-    index: usize,
-    function: &str,
-    name: &str,
-) -> mlua::Result<f64> {
-    match args.get(index) {
-        Some(Value::Integer(value)) => Ok(*value as f64),
-        Some(Value::Number(value)) if value.is_finite() && value.fract() == 0.0 => Ok(*value),
-        _ => Err(argument_error(format!(
-            "{function}: argument `{name}` must be a number"
-        ))),
-    }
-}
-
 fn integer_arg(
     args: &Variadic<Value>,
     index: usize,
     function: &str,
     name: &str,
 ) -> mlua::Result<i64> {
-    let value = number_arg(args, index, function, name)?;
-    if value < i64::MIN as f64 || value > i64::MAX as f64 {
-        return Err(argument_error(format!(
-            "{function}: argument `{name}` is outside the integer range"
-        )));
+    match args.get(index) {
+        Some(Value::Integer(value)) => Ok(*value),
+        Some(Value::Number(value))
+            if value.is_finite()
+                && value.fract() == 0.0
+                && *value >= i64::MIN as f64
+                && *value <= i64::MAX as f64 =>
+        {
+            Ok(*value as i64)
+        }
+        _ => Err(argument_error(format!(
+            "{function}: argument `{name}` must be an integer"
+        ))),
     }
-    Ok(value as i64)
+}
+
+fn unsigned_arg(
+    args: &Variadic<Value>,
+    index: usize,
+    function: &str,
+    name: &str,
+) -> mlua::Result<u64> {
+    match args.get(index) {
+        Some(Value::Integer(value)) if *value >= 0 => Ok(*value as u64),
+        Some(Value::Number(value))
+            if value.is_finite()
+                && value.fract() == 0.0
+                && *value >= 0.0
+                && *value <= u64::MAX as f64 =>
+        {
+            Ok(*value as u64)
+        }
+        _ => Err(argument_error(format!(
+            "{function}: argument `{name}` must be a non-negative integer"
+        ))),
+    }
 }
 
 fn text(lua: &Lua, value: String) -> mlua::Result<MultiValue> {

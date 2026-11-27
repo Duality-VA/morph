@@ -15,7 +15,11 @@ fn golden_path() -> PathBuf {
 }
 
 fn path(name: &str) -> VfsPath {
-    VfsPath::new(ProviderId::new("fake"), Path::new("/golden").join(name)).expect("absolute")
+    VfsPath::new(
+        ProviderId::new("fake"),
+        std::env::temp_dir().join("morph-golden").join(name),
+    )
+    .expect("absolute")
 }
 
 fn entry(name: &str, size: u64, modified: i64) -> Entry {
