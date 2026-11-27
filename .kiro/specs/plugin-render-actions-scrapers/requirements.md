@@ -32,12 +32,12 @@ marked **(Addition C-n)** and listed in "Additions to plugin.md" at the end. The
 `C` series continues the `A` and `B` series without reusing their numbers.
 
 Some criteria change rules that earlier specs set. They are marked
-**(Amendment)** and listed in "Amendments to earlier specs". Two of them wait on
-the maintainer. Priority scheduling of worker requests (Requirement 23) changes
-MOR-19's first-in-first-out rule R5.9 and **needs the maintainer's approval
-before implementation**; until that approval is recorded, Requirement 1.7 keeps
-the Requirement 23 tasks not started. The default view icon (Requirement 24.5)
-changes plugin-data-bridge R3.2 and needs the maintainer's confirmation.
+**(Amendment)** and listed in "Amendments to earlier specs". Priority scheduling
+of worker requests (Requirement 23) changes MOR-19's first-in-first-out rule
+R5.9. It is **approved**: the maintainer recorded the approval in the
+"Amendments to earlier specs" table on 2026-11-27, which unblocks the
+Requirement 23 tasks. The default view icon (Requirement 24.5) changes
+plugin-data-bridge R3.2 and needs the maintainer's confirmation.
 
 **Change from the MOR-21 story text.** The story says to add the P5 and P6 tasks
 to `.kiro/specs/plugin-runtime/`. They live in this spec instead, as MOR-20's
@@ -503,11 +503,11 @@ Table 11.1: element properties. "—" means no default. A property is required w
 
 #### Acceptance Criteria
 
-1. WHEN a Worker picks its next queued Request THEN THE Worker SHALL pick `Shutdown` first if one is queued, otherwise the Interactive or Control Request with the earliest arrival, and a Background Request only when no Interactive or Control Request is queued. The Worker SHALL make this choice only after it has moved every message already received on its channel into its queue. **(Amendment of plugin-runtime R5.9, design N1 — needs approval)**
+1. WHEN a Worker picks its next queued Request THEN THE Worker SHALL pick `Shutdown` first if one is queued, otherwise the Interactive or Control Request with the earliest arrival, and a Background Request only when no Interactive or Control Request is queued. The Worker SHALL make this choice only after it has moved every message already received on its channel into its queue. **(Amendment of plugin-runtime R5.9, design N1 — approved 2026-11-27)**
 2. THE Worker SHALL start Interactive and Control Requests other than `Shutdown` in arrival order, treating the two classes as one sequence, and SHALL start Background Requests in arrival order. THE Worker SHALL keep the MOR-19 rules for Sequence_Numbers, exactly one Response per Request, and one Request in flight. THE Worker SHALL keep the plugin-data-bridge rule M2 that every Data message received before a Request starts is applied before that Request starts. THE Worker SHALL send each Response when its Request finishes, carrying that Request's Sequence_Number, so Responses to Requests of different Request_Classes may arrive in an order other than send order.
 3. WHILE a Worker is running a Scrape_Batch, WHEN an `Update` or `Render` Request arrives, THE Worker SHALL let the running Scrape_Batch finish without interrupting it, and SHALL then start the `Update` or `Render` before any queued Background Request. The wait therefore lasts at most the remaining `wants` and `run` calls of that one Scrape_Batch: at most 25 of each, each under its own Budget.
 4. FOR ALL sequences of Request arrivals of the eight `Request` kinds interleaved with Request completions, THE Worker SHALL start Requests in an order that satisfies criteria 1 and 2, SHALL never start a Background Request while an Interactive or Control Request is queued, and SHALL send exactly one Response for every Request (scheduling property).
-5. WHEN a Worker picks `Shutdown` while other Requests remain queued THEN THE Worker SHALL send, for each remaining Request and before the `Shutdown` Response, one Response with `RuntimeError::Protocol` stating that the runtime is shutting down, without running Lua for those Requests. The Worker SHALL then stop. **(Amendment of plugin-runtime R5.9, design N1 — needs approval; keeps R5.8 one Response per Request once `Shutdown` can overtake earlier Requests)**
+5. WHEN a Worker picks `Shutdown` while other Requests remain queued THEN THE Worker SHALL send, for each remaining Request and before the `Shutdown` Response, one Response with `RuntimeError::Protocol` stating that the runtime is shutting down, without running Lua for those Requests. The Worker SHALL then stop. **(Amendment of plugin-runtime R5.9, design N1 — approved 2026-11-27; keeps R5.8 one Response per Request once `Shutdown` can overtake earlier Requests)**
 
 ### Requirement 24: Follow-ups from MOR-20 and MOR-22
 
@@ -625,7 +625,7 @@ same types. MOR-21 changes no existing `view-model` item (Requirement 2.8).
 
 | Earlier rule | Change | Approval |
 |---|---|---|
-| plugin-runtime R5.9: queued Requests run in send order | Shutdown first; Interactive and Control ahead of Background; FIFO within a class (Requirement 23.1–23.4, design N1). When `Shutdown` overtakes queued Requests, each of them gets a `Protocol` Response before the `Shutdown` Response, which keeps R5.8 one Response per Request (Requirement 23.5, design N2) | **Needs the maintainer's approval** (proposal `plugin-freedom-v1.md` §1.2, review item 3). Until approval is recorded here, Requirement 1.7 keeps the Requirement 23 tasks not started |
+| plugin-runtime R5.9: queued Requests run in send order | Shutdown first; Interactive and Control ahead of Background; FIFO within a class (Requirement 23.1–23.4, design N1). When `Shutdown` overtakes queued Requests, each of them gets a `Protocol` Response before the `Shutdown` Response, which keeps R5.8 one Response per Request (Requirement 23.5, design N2) | **Approved by the maintainer on 2026-11-27.** Requirement 1.7 is satisfied, so the Requirement 23 tasks may start |
 | plugin-data-bridge R6.4 / B-11: the name filter lowercases whole strings and does not trim | Use `view_model::filter::name_matches` (Requirement 24.1, view-frame D27) | Already decided in view-frame D27 and `plugin.md` §7.3 |
 | plugin-data-bridge R16.1: `plugin-host` depends on five crates | Adds `view-model` (Requirement 2.1) | Already permitted by `tech.md` and `view.md` §8 |
 | plugin-data-bridge R3.2: a View's icon is optional in the View_Registry | The View_Registry always carries an `IconName`; a View_Table without `icon` gets `IconName::Views` (Requirement 24.3, 24.5, Addition C-54) | **Needs the maintainer's confirmation.** The alternative is to keep `Option<IconName>` in the View_Registry and let the shell choose `views` for an absent icon (Open question 5) |

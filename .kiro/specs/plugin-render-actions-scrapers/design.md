@@ -67,7 +67,7 @@ Two rules shape most of the design:
            │ Message::Data / Message::EndInstance        │ Message::Request(Seq)
            ▼ (no reply, applied in order, M2)            ▼ Init · Render · Update · Scrape
    Worker of the active plugin (one OS thread, owns mlua::Lua)
-     Scheduler: Shutdown › Interactive/Control (FIFO) › Background (S7, gated)
+     Scheduler: Shutdown › Interactive/Control (FIFO) › Background (S7)
      RenderPacer: starts ≥ 100 ms apart, supersedes older queued Renders (S2)
      View_State (registry key) · data mirror · ui/action/fmt APIs · CallMeter
      init/render/update ─▶ Converter ─▶ ViewNode (owned)      ─▶ Reply::Rendered
@@ -646,7 +646,7 @@ C-52). The cache lives as long as the Runtime and is never written to disk
 than handling the batch's Response (R21.6). When both stop conditions meet in
 one call, `stopped = "failures"` (C-51).
 
-## Request scheduling on the worker (`schedule`) — S7, gated
+## Request scheduling on the worker (`schedule`) — S7
 
 `next_request(queue, parked, now) -> Pick` replaces the MOR-19 function:
 
@@ -656,13 +656,13 @@ one call, `stopped = "failures"` (C-51).
 3. A parked Render that is due counts as Interactive at its original arrival.
 4. A Background request only when nothing in 2–3 is queued (R23.1).
 
-**This change needs the maintainer's approval (R1.7, R23).** Until it is
-approved, `schedule` keeps the MOR-19 rule (FIFO across all classes, Shutdown
-in arrival order) and every other task builds on that. The user-visible
-acceptance criterion "an `update` is served within one batch" holds either way,
+**This change is approved by the maintainer (2026-11-27), as recorded in the
+requirements "Amendments to earlier specs" table.** The user-visible acceptance
+criterion "an `update` is served within one batch" already holds under S6,
 because the Runtime never has more than one batch outstanding and stops sending
-batches while an Update is outstanding (S6). Priority scheduling only shortens
-the wait when a batch is already queued but not started.
+batches while an Update is outstanding. Priority scheduling shortens the wait
+when a batch is already queued but not started, and lets `Shutdown` jump the
+queue.
 
 ## Data_Withheld
 
@@ -787,7 +787,7 @@ the last change is covered by a Render that starts after it.
 
 **Validates: Requirements 6.5, 6.6, 6.10**
 
-### Property 12: The worker never starts Background work while foreground work waits (gated)
+### Property 12: The worker never starts Background work while foreground work waits
 
 *For any* sequence of request arrivals of the eight kinds interleaved with
 completions, the scheduler picks Shutdown first, keeps FIFO order within the
@@ -906,8 +906,8 @@ needs a decision before tasks are written.
    batch and no batch sent while an Update or Render is outstanding, an
    `update` already waits at most the rest of one batch under plain FIFO. R23
    still helps when a batch is queued but not started, and it makes Shutdown
-   jump the queue. The design keeps R23 behind the approval gate of R1.7. The
-   alternative is to drop R23 and keep MOR-19's R5.9 unchanged.
+   jump the queue. The maintainer approved the R5.9 amendment on 2026-11-27, so
+   the Requirement 23 tasks are no longer gated.
 3. **K-1 (`FieldValue`)** goes in a new `view_model::value` module, a single
    new file plus one line in `lib.rs`. This needs a check against the MOR-24
    worktree before implementation.
@@ -922,7 +922,7 @@ needs a decision before tasks are written.
 | S4 | Converter warnings are deduplicated on the worker, in `WorkerInstance.warned` | Design-internal (C-10) |
 | S5 | `CallMeter` per call carries paused fs time, the fs total and read bytes; the hook subtracts paused time from the wall clock | Design-internal (C-2, C-26, C-49) |
 | S6 | The Scrape_Job sends no batch while a batch, a Render or an Update is outstanding | Design-internal (serves R19.3, R23.3) |
-| S7 | Worker scheduling: Shutdown first, one FIFO for Interactive and Control, Background last; parked Renders join at their arrival | **Gated on approval of the R5.9 amendment (R1.7)** |
+| S7 | Worker scheduling: Shutdown first, one FIFO for Interactive and Control, Background last; parked Renders join at their arrival | **Approved by the maintainer on 2026-11-27 (R1.7)** |
 | S8 | Batches carry `consecutive_failures` and `runs_left`, so the worker stops at the exact `run` call of R21.3 and R21.4 | Design-internal |
 | S9 | `live_instance` is an `AtomicU64` in `Shared`; the worker checks it between scrape entries to cancel a batch early | Design-internal (R19.6) |
 | S10 | `Message::EndInstance(id)` releases View_State; requests for an ended instance are answered `Skipped{Cancelled}` | Design-internal (R5.4, R6.8) |

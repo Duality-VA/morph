@@ -21,14 +21,14 @@ Lua side is tested through fixtures and the `test-hooks` feature. Tests sort
 collections before asserting unless order is the assertion. No `unwrap()` /
 `expect()` on filesystem results, plugin values, or Caller input.
 
-Two gates apply:
+Two coordination points applied:
 
-- **Task 16 (priority scheduling) does not start until the maintainer approves
-  the amendment of plugin-runtime R5.9** (R1.7, design S7). Until then the
-  worker keeps MOR-19's FIFO order and every other task builds on it.
-- **Task 2.2 (`view_model::value`) waits for a check against the MOR-24
-  worktree** (coordination K-1, design S11). If MOR-24 already adds a scraped
-  value type, use that one and adjust 2.2.
+- **Task 16 (priority scheduling) was gated on the maintainer approving the
+  amendment of plugin-runtime R5.9** (R1.7, design S7). The approval was
+  recorded on 2026-11-27, so the task was implemented.
+- **Task 2.2 (`view_model::value`) waited for a check against the MOR-24
+  worktree** (coordination K-1, design S11). MOR-24 adds no scraped value type,
+  so `view_model::value` is used.
 
 Nothing from the requirements' out-of-scope table is planned: no Iced
 rendering, no templates or primitives UI, no failure card or diagnostics panel,
@@ -301,13 +301,13 @@ no app wiring, no shipped plugins, no disk cache.
   - `crates/plugin-host/tests/golden.rs` renders it and compares `print::canonical_json` byte for byte with `crates/plugin-host/tests/golden/<view>.json`, showing a diff on mismatch
   - _Requirements: 26.7_
 
-- [ ] 16. Priority scheduling on the worker (gated on approval of the R5.9 amendment)
-  - [ ] 16.1 Change the pick rule in `crates/plugin-host/src/schedule.rs`
+- [x] 16. Priority scheduling on the worker (approved 2026-11-27)
+  - [x] 16.1 Change the pick rule in `crates/plugin-host/src/schedule.rs`
     - Shutdown first, answering every other queued request with `Protocol` before its own reply; one FIFO for Interactive and Control; Background only when that FIFO is empty; a due parked Render joins at its original arrival
     - Update `.kiro/specs/plugin-runtime/requirements.md` R5.9 to point at the approved amendment
     - Before starting, confirm the approval is recorded in the requirements "Amendments to earlier specs" table
     - _Requirements: 1.7, 23.1, 23.2, 23.3, 23.5_
-  - [ ] 16.2 Property test for scheduling in `crates/plugin-host/src/schedule.rs`
+  - [x] 16.2 Property test for scheduling in `crates/plugin-host/src/schedule.rs`
     - **Property 12: The worker never starts Background work while foreground work waits**
     - **Validates: Requirements 23.1, 23.2, 23.4, 23.5, 26.14**
 
@@ -326,7 +326,7 @@ no app wiring, no shipped plugins, no disk cache.
 
 - Every task is required, including all fourteen property tests.
 - Each task references the requirements it satisfies; property tests name their design property.
-- Task 16 waits for approval of the plugin-runtime R5.9 amendment (R1.7). Task 2.2 waits for the K-1 check against MOR-24.
+- Task 16’s plugin-runtime R5.9 amendment was approved on 2026-11-27 and implemented. Task 2.2 was checked against MOR-24 and is settled.
 - The design's "Requirements feedback" asks to change "send" to "start" in R6.5 and R6.10. Task 9.3 and 10.1 implement the "start" reading.
 - Checkpoints stop for review before the next layer builds on the previous one.
 - New modules each add one `mod` line to `crates/plugin-host/src/lib.rs` (and, for task 13, to `crates/plugin-host/src/scrape/mod.rs`); those are the only files tasks in one wave may both touch.

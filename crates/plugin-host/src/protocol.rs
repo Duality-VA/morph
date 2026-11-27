@@ -250,10 +250,12 @@ impl RequestClass {
         }
     }
 
-    /// Lower wins. MOR-19 treats every class alike; P6 lowers `Background`.
+    /// Lower wins. `Background` runs only when no Interactive or Control request
+    /// is queued (MOR-21 Requirement 23).
     pub(crate) fn priority(self) -> u8 {
         match self {
-            Self::Interactive | Self::Background | Self::Control => 0,
+            Self::Interactive | Self::Control => 0,
+            Self::Background => 1,
         }
     }
 }

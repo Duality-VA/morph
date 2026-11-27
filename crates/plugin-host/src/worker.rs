@@ -230,14 +230,13 @@ fn run(
         let mut current: Option<Queued> = None;
         if let Some((due, parked_request)) = parked.take() {
             if Instant::now() >= due {
-                current = Some(parked_request);
+                // A due Render joins the merged FIFO at its original arrival.
+                queue.push_back(parked_request);
             } else {
                 parked = Some((due, parked_request));
             }
         }
-        if current.is_none()
-            && let Some(queued) = next_request(&mut queue)
-        {
+        if let Some(queued) = crate::schedule::next_request(&mut queue) {
             let mut park = None;
             if let Some(instance) = instance_id(&queued) {
                 let last_start = state
@@ -289,6 +288,21 @@ fn run(
             continue;
         };
         let Envelope { seq, request } = queued.envelope;
+
+        // A picked Shutdown answers every other queued request first (R23.5).
+        if matches!(request, Request::Shutdown) {
+            let mut remaining: Vec<Queued> = queue.drain(..).collect();
+            if let Some((_, parked_request)) = parked.take() {
+                remaining.push(parked_request);
+            }
+            for remaining in remaining {
+                let _ = responses.send(Response {
+                    plugin: plugin.clone(),
+                    seq: remaining.envelope.seq,
+                    result: Err(protocol(&plugin, "runtime is shutting down")),
+                });
+            }
+        }
 
         if shared.shutting_down.load(Ordering::SeqCst) && !matches!(request, Request::Shutdown) {
             let result = Err(protocol(&plugin, "runtime is shutting down"));
@@ -653,15 +667,6 @@ fn test_cmp(left: &TestValue, right: &TestValue) -> std::cmp::Ordering {
         }
         _ => rank(left).cmp(&rank(right)),
     }
-}
-
-fn next_request(queue: &mut VecDeque<Queued>) -> Option<Queued> {
-    let index = queue
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, queued)| (queued.class.priority(), queued.arrival))
-        .map(|(index, _)| index)?;
-    queue.remove(index)
 }
 
 fn handle(

@@ -1,13 +1,39 @@
-//! Worker-side render pacing (design S1, S2).
+//! Worker-side render pacing and request selection (design S1, S2, S7).
 //!
 //! The Runtime has no timer, so the worker parks a `Render` that is not due and
 //! supersedes an older parked one when a newer arrives. This module holds the
-//! pure decisions, so they can be tested with a fake clock.
+//! pure decisions, so they can be tested with a fake clock and generated queues.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+
+use crate::protocol::{Queued, Request};
 
 /// The minimum spacing between two `render` call starts for one instance.
 pub(crate) const RENDER_SPACING: Duration = Duration::from_millis(100);
+
+/// Picks the next queued request (design S7).
+///
+/// `Shutdown` wins regardless of arrival. Otherwise the oldest Interactive or
+/// Control request wins, and Background only when neither is queued. A parked
+/// Render is pushed back with its original arrival, so every rule sees it as an
+/// Interactive request that arrived when it did.
+pub(crate) fn next_request(queue: &mut VecDeque<Queued>) -> Option<Queued> {
+    let shutdown = queue
+        .iter()
+        .enumerate()
+        .filter(|(_, queued)| matches!(&queued.envelope.request, Request::Shutdown))
+        .min_by_key(|(_, queued)| queued.arrival)
+        .map(|(index, _)| index);
+    let index = shutdown.or_else(|| {
+        queue
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, queued)| (queued.class.priority(), queued.arrival))
+            .map(|(index, _)| index)
+    })?;
+    queue.remove(index)
+}
 
 /// When a Render for one instance becomes due.
 pub(crate) fn due_at(last_start: Option<Instant>, spacing: Duration, now: Instant) -> Instant {
@@ -29,8 +55,19 @@ pub(crate) fn spacing(override_spacing: Option<Duration>) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::{BTreeMap, VecDeque};
+
     use proptest::prelude::*;
+    use view_model::action::{Action, ActionKey, ActionValue};
+
+    use super::*;
+    use crate::bridge::LocationSnapshot;
+    use crate::instance::ViewInstanceId;
+    use crate::protocol::{
+        Envelope, InitRequest, MatchesRequest, RenderRequest, RequestClass, ScrapeBatch, Seq,
+        UpdateRequest,
+    };
+    use crate::session::{LocationSessionId, SessionId};
 
     #[test]
     fn the_first_render_is_due_at_once() {
@@ -44,6 +81,149 @@ mod tests {
         let now = Instant::now();
         assert!(!is_due(Some(now), RENDER_SPACING, now));
         assert!(is_due(Some(now), RENDER_SPACING, now + RENDER_SPACING));
+    }
+
+    fn address() -> crate::view::ViewAddress {
+        crate::view::ViewAddress::new(
+            crate::manifest::PluginId::from_validated("p".to_owned()),
+            crate::view::ViewId::parse("v").expect("valid view id"),
+        )
+    }
+
+    fn action() -> Action {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            ActionKey::Name("type".to_owned()),
+            ActionValue::String("test".to_owned()),
+        );
+        Action::new(fields).expect("valid action")
+    }
+
+    /// Builds one request of the eight kinds. `kind` is 0..8.
+    fn request(kind: usize) -> Request {
+        match kind {
+            0 => Request::Load,
+            1 => Request::Matches(MatchesRequest {
+                session: LocationSessionId::new(1),
+                location: LocationSnapshot {
+                    id: SessionId::new("e1"),
+                    name: "d".to_owned(),
+                    display_path: "/d".to_owned(),
+                },
+                sample: Vec::new(),
+            }),
+            2 => Request::Init(InitRequest {
+                instance: ViewInstanceId::default(),
+                address: address(),
+                session: LocationSessionId::new(1),
+                location: LocationSnapshot {
+                    id: SessionId::new("e1"),
+                    name: "d".to_owned(),
+                    display_path: "/d".to_owned(),
+                },
+                sample: Vec::new(),
+            }),
+            3 => Request::Render(RenderRequest {
+                instance: ViewInstanceId::default(),
+            }),
+            4 => Request::Update(UpdateRequest {
+                instance: ViewInstanceId::default(),
+                action: action(),
+            }),
+            5 => Request::Scrape(ScrapeBatch {
+                instance: ViewInstanceId::default(),
+                items: Vec::new(),
+                consecutive_failures: 0,
+                runs_left: 5_000,
+            }),
+            6 => Request::Reload,
+            _ => Request::Shutdown,
+        }
+    }
+
+    fn queued(kind: usize, arrival: u64) -> Queued {
+        let request = request(kind);
+        Queued {
+            arrival,
+            class: RequestClass::of(&request),
+            envelope: Envelope {
+                seq: Seq::new(arrival + 1),
+                request,
+            },
+        }
+    }
+
+    fn expected(queue: &VecDeque<Queued>) -> u64 {
+        if let Some(shutdown) = queue
+            .iter()
+            .filter(|queued| matches!(&queued.envelope.request, Request::Shutdown))
+            .map(|queued| queued.arrival)
+            .min()
+        {
+            return shutdown;
+        }
+        let mut foreground = queue
+            .iter()
+            .filter(|queued| queued.class != RequestClass::Background)
+            .map(|queued| queued.arrival);
+        if let Some(arrival) = foreground.next() {
+            return foreground.fold(arrival, u64::min);
+        }
+        queue
+            .iter()
+            .map(|queued| queued.arrival)
+            .min()
+            .expect("non-empty")
+    }
+
+    #[test]
+    fn shutdown_wins_even_when_it_arrived_later() {
+        let mut queue = VecDeque::from([queued(0, 0), queued(1, 1), queued(5, 2), queued(7, 3)]);
+        assert!(matches!(
+            next_request(&mut queue).expect("pick").envelope.request,
+            Request::Shutdown
+        ));
+    }
+
+    #[test]
+    fn foreground_runs_before_background_and_keeps_one_fifo() {
+        let mut queue = VecDeque::from([queued(5, 0), queued(6, 1), queued(3, 2)]);
+        assert!(matches!(
+            next_request(&mut queue).expect("pick").envelope.request,
+            Request::Reload
+        ));
+        assert!(matches!(
+            next_request(&mut queue).expect("pick").envelope.request,
+            Request::Render(_)
+        ));
+        assert!(matches!(
+            next_request(&mut queue).expect("pick").envelope.request,
+            Request::Scrape(_)
+        ));
+    }
+
+    // Feature: plugin-render-actions-scrapers, Property 12: The worker never starts Background work while foreground work waits
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn the_scheduler_keeps_the_priority_rules(kinds in proptest::collection::vec(0_usize..8, 0..16)) {
+            let mut queue: VecDeque<Queued> = kinds
+                .iter()
+                .enumerate()
+                .map(|(arrival, kind)| queued(*kind, arrival as u64))
+                .collect();
+            let mut picked = 0_usize;
+            while !queue.is_empty() {
+                let expected = expected(&queue);
+                let Some(request) = next_request(&mut queue) else {
+                    break;
+                };
+                prop_assert_eq!(request.arrival, expected);
+                picked += 1;
+            }
+            prop_assert_eq!(picked, kinds.len());
+        }
     }
 
     // Feature: plugin-render-actions-scrapers, Property 11: Render pacing keeps the rate

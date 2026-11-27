@@ -607,10 +607,11 @@ tagging each item with its `RequestClass` (Interactive: `Matches` / `Init` /
   scheduling change only. The `Request` / `Response` types, `Seq` numbering, the
   one-in-flight rule, and the channels stay as they are.
 
-**P6 supersedes R5.9's FIFO rule.** MOR-21 must amend R5.9 in the same change
-that introduces priority scheduling (flagged in Decisions). Callers already must
-not assume that responses across classes arrive in send order after P6; within a
-class the order stays FIFO, and every response still carries its `Seq`.
+**P6 supersedes R5.9's FIFO rule.** MOR-21 amends R5.9 in the same change that
+introduces priority scheduling; the maintainer approved the amendment on
+2026-11-27. Callers must not assume that responses across classes arrive in send
+order after P6; within a class the order stays FIFO, and every response still
+carries its `Seq`.
 
 ### Review note 2: panic injection and the panic boundary
 
@@ -1314,7 +1315,7 @@ design does not make.
 
 | # | Decision | Status |
 |---|---|---|
-| N1 | Worker drains the request channel into a local queue tagged Interactive / Background / Control; MOR-19 schedules by arrival order. P6 adds priority (Shutdown first; Background only when nothing else is queued) as a worker-only change, superseding R5.9's FIFO rule | Addition (needs plugin.md review); **Requirements change** to R5.9 in MOR-21 |
+| N1 | Worker drains the request channel into a local queue tagged Interactive / Background / Control; MOR-19 schedules by arrival order. P6 adds priority (Shutdown first; Background only when nothing else is queued) as a worker-only change, superseding R5.9's FIFO rule | Addition (needs plugin.md review); **Requirements change** to R5.9 in MOR-21, approved 2026-11-27 |
 | N2 | After shutdown starts, queued non-Shutdown requests are answered with `Protocol` without running Lua | Addition (needs plugin.md review) |
 | N3 | Lua states are created with `LuaOptions::catch_rust_panics(false)`, so `pcall` / `xpcall` cannot swallow Rust panics | Addition (needs plugin.md review) |
 | N4 | Panic injection through a `test-hooks` cargo feature, enabled by a self dev-dependency (not `required-features`, which would skip the test under `cargo test --workspace`), plus a `RuntimeConfig::test_hooks` runtime gate; `__test.panic()`, `__test.thread_name()` | Addition (needs plugin.md review) |

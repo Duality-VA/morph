@@ -118,16 +118,21 @@ fn shutdown_answers_queued_requests_without_running_them() {
     runtime.reload(&looping).expect("start a looping reload");
     let queued = runtime
         .send(&looping, Request::Scrape(ScrapeBatch::empty()))
-        .expect("queue matches behind the reload");
+        .expect("queue a scrape behind the reload");
+    let also_queued = runtime
+        .send(&looping, Request::Load)
+        .expect("queue a load behind the reload");
 
     let report = runtime.shutdown();
     assert_eq!(report.live_workers, 0);
 
-    let response = recv_for(&mut responses, &mut stash, "infinite-loop", queued.get());
-    match response.result {
-        Err(RuntimeError::Protocol { message, .. }) => {
-            assert!(message.contains("shutting down"), "{message}");
+    for seq in [queued, also_queued] {
+        let response = recv_for(&mut responses, &mut stash, "infinite-loop", seq.get());
+        match response.result {
+            Err(RuntimeError::Protocol { message, .. }) => {
+                assert!(message.contains("shutting down"), "{message}");
+            }
+            other => panic!("expected a shutdown protocol error, got {other:?}"),
         }
-        other => panic!("expected a shutdown protocol error, got {other:?}"),
     }
 }
