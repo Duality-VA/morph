@@ -52,6 +52,18 @@ impl std::fmt::Display for SessionId {
     }
 }
 
+impl From<SessionId> for view_model::action::SessionId {
+    fn from(id: SessionId) -> Self {
+        Self::new(id.0)
+    }
+}
+
+impl From<view_model::action::SessionId> for SessionId {
+    fn from(id: view_model::action::SessionId) -> Self {
+        Self::new(id.as_str().to_owned())
+    }
+}
+
 /// What an id names inside one Location_Session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IdKind {
@@ -68,6 +80,8 @@ pub(crate) struct IdRecord {
     pub(crate) kind: IdKind,
     /// Zero for the Location itself, one for its entries, and so on.
     pub(crate) depth: u8,
+    /// The engine entry this id names; `None` for the Location itself.
+    pub(crate) entry: Option<EntryId>,
 }
 
 impl IdRecord {
@@ -134,6 +148,7 @@ impl IdTable {
                 path: location,
                 kind: IdKind::Location,
                 depth: 0,
+                entry: None,
             },
         );
         (session, id)
@@ -180,6 +195,7 @@ impl IdTable {
                 path,
                 kind: IdKind::Entry(kind),
                 depth,
+                entry: Some(entry.clone()),
             },
         );
         self.by_entry.insert(entry.clone(), id.clone());
@@ -189,6 +205,11 @@ impl IdTable {
     /// Looks up what `id` names in the open session.
     pub(crate) fn lookup(&self, id: &SessionId) -> Option<&IdRecord> {
         self.by_id.get(id)
+    }
+
+    /// The engine entry id behind one Session_Id.
+    pub(crate) fn engine_id(&self, id: &SessionId) -> Option<&EntryId> {
+        self.by_id.get(id).and_then(|record| record.entry.as_ref())
     }
 
     /// Issues a host cursor token bound to `dir`.

@@ -8,10 +8,14 @@
 
 use std::fmt;
 
+use view_model::action::Action;
+
 use crate::bridge::{DataUpdate, LocationSnapshot};
 use crate::error::RuntimeError;
+use crate::instance::ViewInstanceId;
 use crate::manifest::PluginId;
 use crate::projection::EntryRecord;
+use crate::scrape::{ScrapeItem, ScrapeReport};
 use crate::session::LocationSessionId;
 use crate::view::ViewAddress;
 
@@ -36,17 +40,52 @@ impl fmt::Display for Seq {
     }
 }
 
-/// A batch of entries to scrape. Its contents are defined by MOR-21.
-#[derive(Clone, Debug, Default)]
+/// A batch of entries to scrape.
+///
+/// Fields are private: the Runtime builds every batch (Requirement 25.5).
+#[derive(Clone, Debug)]
 pub struct ScrapeBatch {
-    _private: (),
+    pub(crate) instance: ViewInstanceId,
+    pub(crate) items: Vec<ScrapeItem>,
+    pub(crate) consecutive_failures: u8,
+    pub(crate) runs_left: u32,
 }
 
 impl ScrapeBatch {
-    /// An empty batch, for protocol tests.
+    /// An empty batch, for protocol tests. Only with `test-hooks` (design S13).
+    #[cfg(feature = "test-hooks")]
     pub fn empty() -> Self {
-        Self { _private: () }
+        Self {
+            instance: ViewInstanceId::default(),
+            items: Vec::new(),
+            consecutive_failures: 0,
+            runs_left: 5_000,
+        }
     }
+}
+
+/// The payload of [`Request::Init`].
+#[derive(Clone, Debug)]
+pub struct InitRequest {
+    pub(crate) instance: ViewInstanceId,
+    pub(crate) address: ViewAddress,
+    #[allow(dead_code)]
+    pub(crate) session: LocationSessionId,
+    pub(crate) location: LocationSnapshot,
+    pub(crate) sample: Vec<EntryRecord>,
+}
+
+/// The payload of [`Request::Render`].
+#[derive(Clone, Debug)]
+pub struct RenderRequest {
+    pub(crate) instance: ViewInstanceId,
+}
+
+/// The payload of [`Request::Update`].
+#[derive(Clone, Debug)]
+pub struct UpdateRequest {
+    pub(crate) instance: ViewInstanceId,
+    pub(crate) action: Action,
 }
 
 /// The payload of [`Request::Matches`].
@@ -55,6 +94,7 @@ impl ScrapeBatch {
 /// request whose session is not the open one.
 #[derive(Clone, Debug)]
 pub struct MatchesRequest {
+    #[allow(dead_code)]
     pub(crate) session: LocationSessionId,
     pub(crate) location: LocationSnapshot,
     pub(crate) sample: Vec<EntryRecord>,
@@ -68,34 +108,18 @@ pub enum Request {
     Load,
     /// Evaluate every view's `matches` predicate against `ctx`.
     Matches(MatchesRequest),
-    /// Initialise a view instance. Defined by MOR-20.
-    Init,
-    /// Render a view definition. Defined by MOR-21.
-    Render,
-    /// Apply an action. Defined by MOR-21.
-    Update,
+    /// Initialise a view instance.
+    Init(InitRequest),
+    /// Render a view definition.
+    Render(RenderRequest),
+    /// Apply an action.
+    Update(UpdateRequest),
     /// Scrape a batch of entries. Defined by MOR-21.
     Scrape(ScrapeBatch),
     /// Discard the Lua state and load the entry script again.
     Reload,
     /// Reply and stop the worker.
     Shutdown,
-}
-
-impl Request {
-    /// The request kind as written in `plugin.md` §13.
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            Self::Load => "Load",
-            Self::Matches(_) => "Matches",
-            Self::Init => "Init",
-            Self::Render => "Render",
-            Self::Update => "Update",
-            Self::Scrape(_) => "Scrape",
-            Self::Reload => "Reload",
-            Self::Shutdown => "Shutdown",
-        }
-    }
 }
 
 /// The scores one plugin's views returned for a Location_Session.
@@ -119,6 +143,54 @@ pub enum Reply {
     Stopped,
     /// The answer to `Matches`.
     Scored(ScoreReport),
+    /// `init` completed; the View_State is kept.
+    Initialised {
+        /// The instance that answered.
+        instance: ViewInstanceId,
+    },
+    /// `render` produced a ViewNode.
+    Rendered {
+        /// The instance that answered.
+        instance: ViewInstanceId,
+        /// The converted tree.
+        node: view_model::node::ViewNode,
+    },
+    /// `update` completed.
+    Updated {
+        /// The instance that answered.
+        instance: ViewInstanceId,
+        /// What happened to the View_State.
+        state: StateChange,
+    },
+    /// One Scrape_Batch completed.
+    Scraped(ScrapeReport),
+    /// The worker answered without running Lua.
+    Skipped {
+        /// Why no Lua ran.
+        reason: SkipReason,
+    },
+}
+
+/// What an `update` did to the View_State.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateChange {
+    /// The first return value replaced the state.
+    Replaced,
+    /// No value or nil: the previous state is kept.
+    Kept,
+    /// The call raised; in-place changes are kept.
+    Raised,
+}
+
+/// Why a worker answered without running Lua.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipReason {
+    /// An older Render was replaced by a newer one.
+    Superseded,
+    /// The instance ended.
+    Cancelled,
+    /// The view has no `update` function.
+    NoUpdate,
 }
 
 /// One answer from a worker.
@@ -147,8 +219,12 @@ pub(crate) struct Envelope {
 pub(crate) enum Message {
     Request(Envelope),
     Data(DataUpdate),
+    /// Ends one View_Instance and releases its View_State (design S10).
+    EndInstance(ViewInstanceId),
     #[cfg(feature = "test-hooks")]
     Test(crate::worker::TestCall),
+    #[cfg(feature = "test-hooks")]
+    TestConvert(crate::worker::TestConvertCall),
 }
 
 /// How a worker treats a request when scheduling. MOR-19 schedules every class
@@ -166,7 +242,7 @@ pub(crate) enum RequestClass {
 impl RequestClass {
     pub(crate) fn of(request: &Request) -> Self {
         match request {
-            Request::Matches(_) | Request::Init | Request::Render | Request::Update => {
+            Request::Matches(_) | Request::Init(_) | Request::Render(_) | Request::Update(_) => {
                 Self::Interactive
             }
             Request::Scrape(_) => Self::Background,

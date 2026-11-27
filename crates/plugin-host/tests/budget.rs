@@ -1,10 +1,17 @@
 //! Budget tests: loops, memory, and the idle check.
 
-use std::path::{Path, PathBuf};
+mod support;
 
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use engine_core::{DirectoryPage, Entry, EntryId, EntryKind};
+use engine_fs_local::testing::FakePlatform;
 use plugin_host::{
-    BudgetKind, LoadStatus, Phase, Reply, Response, Responses, Runtime, RuntimeConfig, RuntimeError,
+    BudgetKind, LoadStatus, LocationEvent, Phase, PluginId, Reply, Response, Responses, Runtime,
+    RuntimeConfig, RuntimeError, SessionId, TestValue,
 };
+use support::Harness;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -137,4 +144,153 @@ fn an_idle_worker_consumes_no_budget() {
     let second = runtime.reload(&valid).expect("second reload");
     let response = recv_for(&mut responses, &mut stash, "valid", second.get());
     assert!(matches!(response.result, Ok(Reply::Reloaded)));
+}
+
+fn budget_fs_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/budget-fs")
+}
+
+fn fake_platform() -> FakePlatform {
+    FakePlatform::builder()
+        .dir("root")
+        .file("root/a.txt", b"hello")
+        .build()
+}
+
+fn entry(path: engine_core::VfsPath, name: &str) -> Entry {
+    Entry {
+        id: EntryId::new(name),
+        path,
+        display_name: name.to_owned(),
+        kind: EntryKind::File,
+        size: Some(5),
+        modified_at: None,
+        created_at: None,
+        accessed_at: None,
+        readonly: false,
+        hidden: false,
+        symlink_target: None,
+    }
+}
+
+/// Starts the runtime, opens the fake root and waits for the fixture view.
+fn start_budget_fs(harness: &Harness) -> (Runtime, Responses, PluginId, SessionId) {
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![budget_fs_fixture()],
+        fs: Some(harness.access.clone()),
+        ..RuntimeConfig::default()
+    });
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime
+        .add_page(DirectoryPage {
+            path: location.clone(),
+            entries: vec![entry(harness.path("root/a.txt"), "a.txt")],
+            next_cursor: None,
+        })
+        .expect("page");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let plugin = 'wait: loop {
+        if let Ok(response) = responses.try_recv() {
+            for event in runtime.observe(&response) {
+                if let LocationEvent::ViewChosen(_) = event {
+                    break 'wait id(&runtime, "budget-fs");
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "no view choice");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+
+    let data = runtime.test_data(&plugin).expect("data");
+    let TestValue::Table(pairs) = data else {
+        panic!("data is not a table");
+    };
+    let entries = pairs
+        .iter()
+        .find_map(|(key, value)| match key {
+            TestValue::String(key) if key == b"entries" => Some(value),
+            _ => None,
+        })
+        .expect("entries");
+    let TestValue::Table(entries) = entries else {
+        panic!("entries is not a table");
+    };
+    let (_, first) = entries.first().expect("one entry");
+    let TestValue::Table(fields) = first else {
+        panic!("entry is not a table");
+    };
+    let id = fields
+        .iter()
+        .find_map(|(key, value)| match (key, value) {
+            (TestValue::String(key), TestValue::String(value)) if key == b"id" => {
+                Some(SessionId::new(String::from_utf8_lossy(value).into_owned()))
+            }
+            _ => None,
+        })
+        .expect("entry id");
+    (runtime, responses, plugin, id)
+}
+
+#[test]
+fn blocked_fs_time_does_not_count_against_the_update_budget() {
+    let harness = Harness::delaying(fake_platform(), Duration::from_millis(100));
+    let (runtime, _responses, plugin, entry) = start_budget_fs(&harness);
+
+    let result = runtime
+        .test_call_with(
+            &plugin,
+            Phase::Update,
+            "three_stats",
+            &[TestValue::String(entry.as_str().as_bytes().to_vec())],
+        )
+        .expect("update call");
+    assert_eq!(
+        result,
+        TestValue::Table(vec![
+            (TestValue::Integer(1), TestValue::String(b"ok".to_vec())),
+            (TestValue::Integer(2), TestValue::String(b"ok".to_vec())),
+            (TestValue::Integer(3), TestValue::String(b"ok".to_vec())),
+        ])
+    );
+}
+
+#[test]
+fn a_call_that_exhausts_two_seconds_of_fs_gets_timeout_and_no_more_vfs_calls() {
+    let harness = Harness::delaying(fake_platform(), Duration::from_millis(100));
+    let (runtime, _responses, plugin, entry) = start_budget_fs(&harness);
+    let before = harness.calls();
+
+    let result = runtime
+        .test_call_with(
+            &plugin,
+            Phase::Update,
+            "stats",
+            &[
+                TestValue::String(entry.as_str().as_bytes().to_vec()),
+                TestValue::Integer(21),
+            ],
+        )
+        .expect("update call");
+    let TestValue::Table(pairs) = result else {
+        panic!("not a table");
+    };
+    let codes: Vec<String> = pairs
+        .iter()
+        .map(|(_, value)| match value {
+            TestValue::String(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            other => panic!("not a string: {other:?}"),
+        })
+        .collect();
+    assert_eq!(codes.len(), 21);
+    let ok = codes.iter().filter(|code| code.as_str() == "ok").count();
+    assert!(ok >= 19, "{codes:?}");
+    assert_eq!(codes[20], "Timeout");
+    let started = harness.calls() - before;
+    assert!(started >= ok, "each ok started a Vfs call");
+    assert!(
+        started <= 20,
+        "at most the 2 s allowance started calls: {started}"
+    );
 }

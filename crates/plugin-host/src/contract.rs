@@ -27,7 +27,9 @@ pub(crate) struct ViewSlot {
     pub(crate) init: RegistryKey,
     pub(crate) render: RegistryKey,
     pub(crate) update: Option<RegistryKey>,
-    pub(crate) scrape: Option<RegistryKey>,
+    pub(crate) wants: Option<RegistryKey>,
+    pub(crate) run: Option<RegistryKey>,
+    pub(crate) scraper: Option<crate::scrape::spec::ScraperSpec>,
 }
 
 /// The views a successful load publishes.
@@ -35,6 +37,8 @@ pub(crate) struct ViewSlot {
 pub(crate) struct ValidatedViews {
     pub(crate) slots: Vec<ViewSlot>,
     pub(crate) infos: Vec<ViewInfo>,
+    pub(crate) updatable: Vec<ViewAddress>,
+    pub(crate) scrapers: Vec<(ViewAddress, crate::scrape::spec::ScraperSpec)>,
 }
 
 /// Validates `plugin_table.views` and keeps each accepted view's functions.
@@ -60,6 +64,8 @@ pub(crate) fn validate(
 
     let mut slots = Vec::new();
     let mut infos = Vec::new();
+    let mut updatable = Vec::new();
+    let mut scrapers = Vec::new();
     let mut seen = HashMap::new();
 
     for index in 1..=length {
@@ -103,6 +109,12 @@ pub(crate) fn validate(
                     continue;
                 }
                 seen.insert(id, index);
+                if slot.update.is_some() {
+                    updatable.push(slot.info.address.clone());
+                }
+                if let Some(spec) = slot.scraper.clone() {
+                    scrapers.push((slot.info.address.clone(), spec));
+                }
                 infos.push(slot.info.clone());
                 slots.push(slot);
             }
@@ -113,7 +125,12 @@ pub(crate) fn validate(
         }
     }
 
-    Ok(ValidatedViews { slots, infos })
+    Ok(ValidatedViews {
+        slots,
+        infos,
+        updatable,
+        scrapers,
+    })
 }
 
 fn sequence_length(views: &Table) -> Result<usize, String> {
@@ -202,7 +219,7 @@ fn validate_view(
     };
 
     let icon = match view.raw_get::<Value>("icon") {
-        Ok(Value::Nil) => None,
+        Ok(Value::Nil) => view_model::icon::IconName::Views,
         Ok(Value::String(text)) => match text.to_str() {
             Ok(text) => {
                 let count = text.chars().count();
@@ -211,7 +228,21 @@ fn validate_view(
                         "view {index} ({address}): key `icon` must be 1 to 64 characters"
                     ));
                 }
-                Some(text.to_string())
+                match view_model::icon::IconName::from_name(&text) {
+                    Some(icon) => icon,
+                    None => {
+                        record(
+                            diagnostics,
+                            plugin,
+                            Some(&view_name),
+                            Severity::Warning,
+                            format!(
+                                "view {index} ({address}): unknown icon {text:?}; using \"views\""
+                            ),
+                        );
+                        view_model::icon::IconName::Views
+                    }
+                }
             }
             Err(_) => {
                 return failure(format!(
@@ -263,16 +294,73 @@ fn validate_view(
         Ok(update) => update,
         Err(reason) => return failure(format!("view {index} ({address}): {reason}")),
     };
-    let scrape = match view.raw_get::<Value>("scrape") {
-        Ok(Value::Nil) => None,
-        Ok(Value::Table(table)) => match lua.create_registry_value(table) {
-            Ok(key) => Some(key),
-            Err(error) => {
-                return failure(format!(
-                    "view {index} ({address}): cannot keep `scrape`: {error}"
-                ));
+    let mut wants = None;
+    let mut run = None;
+    let mut scraper = None;
+    match view.raw_get::<Value>("scrape") {
+        Ok(Value::Nil) => {}
+        Ok(Value::Table(table)) => {
+            let declaration = match crate::scrape::spec::validate(&table) {
+                Ok(declaration) => declaration,
+                Err(reason) => {
+                    return failure(format!("view {index} ({address}): {reason}"));
+                }
+            };
+            for key in table.pairs::<Value, Value>().flatten() {
+                let (key, _) = key;
+                match key {
+                    Value::String(text) => {
+                        let name = text.to_string_lossy();
+                        if !crate::scrape::spec::KEYS.contains(&name.as_ref()) {
+                            record(
+                                diagnostics,
+                                plugin,
+                                Some(&view_name),
+                                Severity::Warning,
+                                format!("view {index} ({address}): unknown `scrape` key {name:?}"),
+                            );
+                        }
+                    }
+                    other => record(
+                        diagnostics,
+                        plugin,
+                        Some(&view_name),
+                        Severity::Warning,
+                        format!(
+                            "view {index} ({address}): unknown `scrape` key of type {}",
+                            other.type_name()
+                        ),
+                    ),
+                }
             }
-        },
+            let Value::Function(wants_function) = declaration.wants else {
+                return failure(format!(
+                    "view {index} ({address}): key `scrape.wants` must be a function"
+                ));
+            };
+            let Value::Function(run_function) = declaration.run else {
+                return failure(format!(
+                    "view {index} ({address}): key `scrape.run` must be a function"
+                ));
+            };
+            wants = match lua.create_registry_value(wants_function) {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    return failure(format!(
+                        "view {index} ({address}): cannot keep `scrape.wants`: {error}"
+                    ));
+                }
+            };
+            run = match lua.create_registry_value(run_function) {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    return failure(format!(
+                        "view {index} ({address}): cannot keep `scrape.run`: {error}"
+                    ));
+                }
+            };
+            scraper = Some(declaration.spec);
+        }
         Ok(other) => {
             return failure(format!(
                 "view {index} ({address}): key `scrape` must be a table, got {}",
@@ -284,7 +372,7 @@ fn validate_view(
                 "view {index} ({address}): cannot read `scrape`: {error}"
             ));
         }
-    };
+    }
 
     warn_unknown_keys(view, plugin, index, &address, diagnostics);
 
@@ -298,7 +386,9 @@ fn validate_view(
         init,
         render,
         update,
-        scrape,
+        wants,
+        run,
+        scraper,
     }))
 }
 

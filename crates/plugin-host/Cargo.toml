@@ -11,6 +11,7 @@ mlua.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, default-features = false, features = ["sync", "rt"] }
 toml.workspace = true
+view-model.workspace = true
 
 [features]
 # Installs the `__test` table and fault injection. Never enabled in normal builds.

@@ -102,8 +102,8 @@ Hard constraints this design obeys (from `tech.md`, `structure.md`, Requirement 
 |---|---|
 | P3 data bridge: session ids, entry tables, `ctx`, `data`, `fs.list` / `fs.stat` / `fs.read`, incremental entry updates | MOR-20 |
 | P4 view registry, per-view validation, `matches` scoring, view-choice policy, per-folder session memory | MOR-20 |
-| P5 `render` / `update`, `ui.*`, `action.*`, `fmt.*`, view definition → `ViewNode` conversion, action routing | MOR-21 |
-| P6 scrapers: batching, validation, in-memory cache, cancellation, render/update priority over scrape batches | MOR-21 |
+| P5 `render` / `update`, `ui.*`, `action.*`, `fmt.*`, view definition → `ViewNode` conversion, action routing — [`.kiro/specs/plugin-render-actions-scrapers/`](../plugin-render-actions-scrapers/design.md) | MOR-21 |
+| P6 scrapers: batching, validation, in-memory cache, cancellation, render/update priority over scrape batches — [`.kiro/specs/plugin-render-actions-scrapers/`](../plugin-render-actions-scrapers/design.md) | MOR-21 |
 | Templates, primitives, tokens, frame, failure card, diagnostics panel (Iced) | MOR-22, MOR-23, MOR-24 |
 | Choosing the plugin roots and wiring the Runtime into the app shell | MOR-25 |
 | Shipped plugins `default-explorer`, `notes`, `timeline` | MOR-26 |
@@ -117,8 +117,8 @@ Hard constraints this design obeys (from `tech.md`, `structure.md`, Requirement 
 | P2 | Worker thread per plugin, request protocol, sandbox, `require`, budgets, `Load` / `Reload` / `Shutdown` | MOR-19 |
 | P3 | Data bridge: session ids, entry tables, `ctx` / `data`, `fs.*`, incremental entry updates — [`.kiro/specs/plugin-data-bridge/`](../plugin-data-bridge/design.md) | MOR-20 |
 | P4 | View registry over the kept plugin table, `matches`, view-choice policy, session memory — [`.kiro/specs/plugin-data-bridge/`](../plugin-data-bridge/design.md) | MOR-20 |
-| P5 | `render` / `update`, definition → `ViewNode`, action routing, `ui.*` / `action.*` / `fmt.*` | MOR-21 |
-| P6 | Scrapers, worker-side priority scheduling of queued requests | MOR-21 |
+| P5 | `render` / `update`, definition → `ViewNode`, action routing, `ui.*` / `action.*` / `fmt.*` — [`.kiro/specs/plugin-render-actions-scrapers/`](../plugin-render-actions-scrapers/design.md) | MOR-21 |
+| P6 | Scrapers, worker-side priority scheduling of queued requests — [`.kiro/specs/plugin-render-actions-scrapers/`](../plugin-render-actions-scrapers/design.md) | MOR-21 |
 
 Each later slice adds request payloads, Lua API namespaces, and rows in the budget
 table. None of them changes the worker loop, the channel types, `Seq` numbering,

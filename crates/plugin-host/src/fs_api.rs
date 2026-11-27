@@ -129,7 +129,11 @@ fn list(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     };
     let vfs = Arc::clone(&access.vfs);
     let path = record.path.clone();
-    let result = wait(access, async move { vfs.list(&path, options).await });
+    let result = wait(
+        access,
+        context,
+        async move { vfs.list(&path, options).await },
+    );
 
     let page = match result {
         Ok(Ok(page)) => page,
@@ -185,7 +189,7 @@ fn stat(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     };
 
     let vfs = Arc::clone(&access.vfs);
-    let result = wait(access, async move { vfs.stat(&path).await });
+    let result = wait(access, context, async move { vfs.stat(&path).await });
     let entry = match result {
         Ok(Ok(entry)) => entry,
         Ok(Err(error)) => {
@@ -249,8 +253,16 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         offset: offset as u64,
         max_bytes: max_bytes as u64,
     };
+    let scraped = context.phase.get() == Some(Phase::ScrapeRun);
+    if scraped && context.call_meter.read_exceeded.get() {
+        return error_result(lua, "TooLarge", format!("fs.read({id}): TooLarge"));
+    }
     let vfs = Arc::clone(&access.vfs);
-    let result = wait(access, async move { vfs.read(&path, options).await });
+    let result = wait(
+        access,
+        context,
+        async move { vfs.read(&path, options).await },
+    );
     let result = match result {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
@@ -268,6 +280,14 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     // after it, matching `fs.list` and `fs.stat`.
     if ids(context).session() != session {
         return error_result(lua, "OutOfScope", format!("fs.read({id}): OutOfScope"));
+    }
+    if scraped {
+        let returned = result.bytes.len() as u64;
+        if context.call_meter.read_would_exceed(returned) {
+            context.call_meter.read_exceeded.set(true);
+            return error_result(lua, "TooLarge", format!("fs.read({id}): TooLarge"));
+        }
+        context.call_meter.add_read(returned);
     }
     values.push_back(Value::String(lua.create_string(&result.bytes)?));
     values.push_back(Value::Boolean(result.eof));
@@ -382,19 +402,30 @@ fn error_result(lua: &Lua, code: &str, message: String) -> mlua::Result<MultiVal
 
 fn wait<T: Send + 'static>(
     access: &FsAccess,
+    context: &SandboxContext,
     future: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, ()> {
+    let meter = &context.call_meter;
+    if meter.fs_exhausted() {
+        return Err(());
+    }
+    // A call whose own budget is exactly the remaining total may still finish:
+    // the small slack absorbs scheduling jitter without letting a later call start.
+    let timeout = CALL_TIMEOUT.min(meter.fs_remaining() + Duration::from_millis(5));
+    let started = std::time::Instant::now();
     let (sender, receiver) = std::sync::mpsc::channel();
     let task = access.handle.spawn(async move {
         let _ = sender.send(future.await);
     });
-    match receiver.recv_timeout(CALL_TIMEOUT) {
+    let result = match receiver.recv_timeout(timeout) {
         Ok(value) => Ok(value),
         Err(_) => {
             task.abort();
             Err(())
         }
-    }
+    };
+    meter.add_fs(started.elapsed().min(timeout));
+    result
 }
 
 fn timeout(context: &SandboxContext, function: &str, id: &str) {

@@ -3,8 +3,8 @@
 //! Why this file exists: every call into third-party Lua code needs one place that bounds its time, instructions and memory.
 //!
 //! `plugin.md` §13–§14 name the phases a plugin can run in and the limits that
-//! apply to each. This module holds the shared vocabulary; enforcement lives in
-//! the worker (MOR-19 task 11).
+//! apply to each. This module holds the shared vocabulary and the enforcement
+//! guard; the worker enters it around every call.
 
 use std::cell::Cell;
 use std::fmt;
@@ -18,6 +18,12 @@ pub(crate) const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// How often the instruction hook fires.
 pub(crate) const HOOK_INTERVAL: u32 = 10_000;
+
+/// The time one `update` or `scrape.run` call may spend blocked in `fs.*`.
+pub(crate) const FS_TOTAL_LIMIT: Duration = Duration::from_secs(2);
+
+/// The bytes one `run` call may read through `fs.read` in total.
+pub(crate) const READ_TOTAL_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// The plugin entry point being executed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,7 +86,7 @@ pub(crate) struct PhaseLimits {
     pub(crate) wall_clock: Option<Duration>,
 }
 
-/// Enabled phase limits. MOR-19 defines only `Load`; MOR-20/21 add rows.
+/// Enabled phase limits.
 pub(crate) const PHASE_LIMITS: &[(Phase, PhaseLimits)] = &[
     (
         Phase::Load,
@@ -96,6 +102,41 @@ pub(crate) const PHASE_LIMITS: &[(Phase, PhaseLimits)] = &[
             wall_clock: Some(Duration::from_millis(10)),
         },
     ),
+    (
+        Phase::Init,
+        PhaseLimits {
+            instructions: None,
+            wall_clock: Some(Duration::from_millis(50)),
+        },
+    ),
+    (
+        Phase::Render,
+        PhaseLimits {
+            instructions: None,
+            wall_clock: Some(Duration::from_millis(50)),
+        },
+    ),
+    (
+        Phase::Update,
+        PhaseLimits {
+            instructions: None,
+            wall_clock: Some(Duration::from_millis(50)),
+        },
+    ),
+    (
+        Phase::ScrapeWants,
+        PhaseLimits {
+            instructions: Some(100_000),
+            wall_clock: Some(Duration::from_millis(2)),
+        },
+    ),
+    (
+        Phase::ScrapeRun,
+        PhaseLimits {
+            instructions: None,
+            wall_clock: Some(Duration::from_millis(20)),
+        },
+    ),
 ];
 
 /// The limits for `phase`, or `None` when the phase is not enabled yet.
@@ -104,6 +145,59 @@ pub(crate) fn limits_for(phase: Phase) -> Option<PhaseLimits> {
         .iter()
         .find(|(enabled, _)| *enabled == phase)
         .map(|(_, limits)| *limits)
+}
+
+/// What one call spent outside its Lua execution.
+///
+/// The guard subtracts `paused` from the wall clock, `fs_api` records time
+/// blocked in the Vfs, and a `run` call records the bytes `fs.read` returned.
+#[derive(Debug, Default)]
+pub(crate) struct CallMeter {
+    pub(crate) paused: Cell<Duration>,
+    pub(crate) fs_spent: Cell<Duration>,
+    pub(crate) read_bytes: Cell<u64>,
+    pub(crate) read_exceeded: Cell<bool>,
+}
+
+impl CallMeter {
+    /// A fresh meter for one call.
+    pub(crate) fn new() -> Rc<Self> {
+        Rc::new(Self::default())
+    }
+
+    /// Clears every counter, for the next call.
+    pub(crate) fn reset(&self) {
+        self.paused.set(Duration::ZERO);
+        self.fs_spent.set(Duration::ZERO);
+        self.read_bytes.set(0);
+        self.read_exceeded.set(false);
+    }
+
+    /// Adds time blocked in `fs.*` to both the pause and the phase total.
+    pub(crate) fn add_fs(&self, blocked: Duration) {
+        self.paused.set(self.paused.get() + blocked);
+        self.fs_spent.set(self.fs_spent.get() + blocked);
+    }
+
+    /// How long a later `fs.*` call may wait before the 2 s total would be crossed.
+    pub(crate) fn fs_remaining(&self) -> Duration {
+        FS_TOTAL_LIMIT.saturating_sub(self.fs_spent.get())
+    }
+
+    /// Whether the phase has already spent its whole `fs.*` allowance.
+    pub(crate) fn fs_exhausted(&self) -> bool {
+        self.fs_spent.get() >= FS_TOTAL_LIMIT
+    }
+
+    /// Whether a read of `bytes` would cross the 4 MiB total for this call.
+    pub(crate) fn read_would_exceed(&self, bytes: u64) -> bool {
+        self.read_bytes.get().saturating_add(bytes) > READ_TOTAL_LIMIT
+    }
+
+    /// Records bytes returned by a successful `fs.read`.
+    pub(crate) fn add_read(&self, bytes: u64) {
+        self.read_bytes.set(self.read_bytes.get() + bytes);
+    }
 }
 
 /// Enforces the instruction and wall-clock limits of one call.
@@ -120,6 +214,7 @@ impl<'lua> BudgetGuard<'lua> {
         lua: &'lua Lua,
         limits: PhaseLimits,
         tripped: Rc<Cell<Option<BudgetKind>>>,
+        meter: Rc<CallMeter>,
     ) -> mlua::Result<Self> {
         tripped.set(None);
         let hook_tripped = Rc::clone(&tripped);
@@ -138,7 +233,7 @@ impl<'lua> BudgetGuard<'lua> {
                     .map(|_| BudgetKind::Instructions)
                     .or_else(|| {
                         deadline
-                            .filter(|deadline| Instant::now() >= *deadline)
+                            .filter(|deadline| Instant::now() >= *deadline + meter.paused.get())
                             .map(|_| BudgetKind::WallClock)
                     });
 
@@ -198,10 +293,68 @@ mod tests {
     }
 
     #[test]
-    fn matches_uses_the_documented_budget() {
-        let limits = limits_for(Phase::Matches).expect("matches has a row");
-        assert_eq!(limits.instructions, Some(1_000_000));
-        assert_eq!(limits.wall_clock, Some(Duration::from_millis(10)));
+    fn every_phase_has_the_documented_row() {
+        let matches = limits_for(Phase::Matches).expect("matches has a row");
+        assert_eq!(matches.instructions, Some(1_000_000));
+        assert_eq!(matches.wall_clock, Some(Duration::from_millis(10)));
+
+        for phase in [Phase::Init, Phase::Render, Phase::Update] {
+            let limits = limits_for(phase).expect("view phase has a row");
+            assert_eq!(limits.instructions, None, "{phase}");
+            assert_eq!(
+                limits.wall_clock,
+                Some(Duration::from_millis(50)),
+                "{phase}"
+            );
+        }
+
+        let wants = limits_for(Phase::ScrapeWants).expect("wants has a row");
+        assert_eq!(wants.instructions, Some(100_000));
+        assert_eq!(wants.wall_clock, Some(Duration::from_millis(2)));
+
+        let run = limits_for(Phase::ScrapeRun).expect("run has a row");
+        assert_eq!(run.instructions, None);
+        assert_eq!(run.wall_clock, Some(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn a_paused_interval_moves_the_deadline() {
+        let lua = Lua::new();
+        let tripped = Rc::new(Cell::new(None));
+        let meter = CallMeter::new();
+        // A 30 ms limit with 25 ms of paused time: the hook must not trip at 30 ms.
+        let guard = BudgetGuard::enter(
+            &lua,
+            PhaseLimits {
+                instructions: None,
+                wall_clock: Some(Duration::from_millis(30)),
+            },
+            Rc::clone(&tripped),
+            Rc::clone(&meter),
+        )
+        .expect("guard");
+        meter.add_fs(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(35));
+        let result: mlua::Result<()> = lua
+            .load("local x = 0 for i = 1, 10000 do x = x + i end")
+            .exec();
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(guard.tripped(), None);
+    }
+
+    #[test]
+    fn fs_and_read_meters_are_bounded() {
+        let meter = CallMeter::new();
+        assert!(!meter.fs_exhausted());
+        assert_eq!(meter.fs_remaining(), FS_TOTAL_LIMIT);
+        meter.add_fs(FS_TOTAL_LIMIT);
+        assert!(meter.fs_exhausted());
+        assert_eq!(meter.fs_remaining(), Duration::ZERO);
+
+        assert!(!meter.read_would_exceed(READ_TOTAL_LIMIT));
+        assert!(meter.read_would_exceed(READ_TOTAL_LIMIT + 1));
+        meter.add_read(READ_TOTAL_LIMIT);
+        assert!(meter.read_would_exceed(1));
     }
 
     #[test]

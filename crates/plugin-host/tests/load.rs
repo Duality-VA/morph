@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use plugin_host::{
     LoadStatus, PluginId, Request, Response, Responses, Runtime, RuntimeConfig, RuntimeError,
+    ScrapeBatch,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -98,7 +99,9 @@ fn unsupported_requests_answer_protocol_and_keep_the_worker_alive() {
     let mut stash = Vec::new();
     let valid = id(&runtime, "valid");
 
-    let first = runtime.send(&valid, Request::Init).expect("send init");
+    let first = runtime
+        .send(&valid, Request::Scrape(ScrapeBatch::empty()))
+        .expect("send scrape");
     let response = recv_for(&mut responses, &mut stash, "valid", first.get());
     assert!(matches!(
         response.result,

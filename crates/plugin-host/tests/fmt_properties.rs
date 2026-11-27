@@ -1,0 +1,120 @@
+//! Property 6: `fmt.*` agrees with `view_model::format` (R26.14).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use plugin_host::{Phase, PluginId, Responses, Runtime, RuntimeConfig, TestValue};
+use proptest::prelude::*;
+use view_model::format::{self, FixedOffset, ZoneOffsets};
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/phase")
+}
+
+fn start(zone: Option<Arc<dyn ZoneOffsets + Send + Sync>>) -> (Runtime, Responses, PluginId) {
+    let (runtime, responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fixture()],
+        zone,
+        test_hooks: true,
+        ..RuntimeConfig::default()
+    });
+    let plugin = runtime.plugins()[0].id.clone();
+    (runtime, responses, plugin)
+}
+
+fn value(runtime: &Runtime, plugin: &PluginId, function: &str, args: &[TestValue]) -> String {
+    let result = runtime
+        .test_call_with(plugin, Phase::Render, function, args)
+        .expect("call");
+    let TestValue::Table(pairs) = result else {
+        panic!("not a table");
+    };
+    for (key, value) in &pairs {
+        if matches!(key, TestValue::String(key) if key == b"value")
+            && let TestValue::String(bytes) = value
+        {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+    }
+    panic!("no value in {pairs:?}");
+}
+
+// Feature: plugin-render-actions-scrapers, Property 6: `fmt.*` agrees with `view_model::format`
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn size_and_count_agree(bytes in 0_u64..(i64::MAX as u64), n in 0_u64..1_000_000) {
+        let (runtime, _responses, plugin) = start(None);
+        prop_assert_eq!(
+            value(&runtime, &plugin, "fmt_size", &[TestValue::Integer(bytes as i64)]),
+            format::size(bytes)
+        );
+        prop_assert_eq!(
+            value(
+                &runtime,
+                &plugin,
+                "fmt_count",
+                &[TestValue::Integer(n as i64), TestValue::String(b"file".to_vec())]
+            ),
+            format::count(n, "file")
+        );
+    }
+
+    #[test]
+    fn date_and_relative_agree(ms in i64::MIN / 2..i64::MAX / 2, now in i64::MIN / 2..i64::MAX / 2) {
+        let (runtime, _responses, plugin) = start(None);
+        prop_assert_eq!(
+            value(&runtime, &plugin, "fmt_date", &[TestValue::Integer(ms)]),
+            format::date(ms, &FixedOffset::UTC)
+        );
+        prop_assert_eq!(
+            value(
+                &runtime,
+                &plugin,
+                "fmt_relative",
+                &[TestValue::Integer(ms), TestValue::Integer(now)]
+            ),
+            format::relative(ms, now)
+        );
+    }
+
+    #[test]
+    fn a_fixed_offset_is_used_for_dates(ms in 0_i64..4_000_000_000_000) {
+        let offset = FixedOffset::new(60);
+        let (runtime, _responses, plugin) = start(Some(Arc::new(offset)));
+        prop_assert_eq!(
+            value(&runtime, &plugin, "fmt_date", &[TestValue::Integer(ms)]),
+            format::date(ms, &offset)
+        );
+    }
+}
+
+#[test]
+fn fmt_bad_arguments_raise_with_the_parameter_name() {
+    let (runtime, _responses, plugin) = start(None);
+    for (function, args, name) in [
+        ("fmt_size", vec![TestValue::Integer(-1)], "bytes"),
+        (
+            "fmt_count",
+            vec![TestValue::Integer(-1), TestValue::String(b"x".to_vec())],
+            "n",
+        ),
+        ("fmt_relative", vec![TestValue::Integer(0)], "now"),
+    ] {
+        let result = runtime
+            .test_call_with(&plugin, Phase::Render, function, &args)
+            .expect("call");
+        let TestValue::Table(pairs) = result else {
+            panic!("not a table");
+        };
+        let raised = pairs.iter().find_map(|(key, value)| match (key, value) {
+            (TestValue::String(key), TestValue::String(value)) if key == b"raised" => {
+                Some(String::from_utf8_lossy(value).into_owned())
+            }
+            _ => None,
+        });
+        let raised = raised.unwrap_or_default();
+        assert!(raised.contains(name), "{function}: {raised}");
+    }
+}

@@ -1,0 +1,288 @@
+//! Action delivery tests (Requirement 16, R26.5).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, ProviderId, VfsPath};
+use plugin_host::{
+    Action, ActionKey, ActionOutcome, ActionValue, DropReason, LocationEvent, Responses, Runtime,
+    RuntimeConfig, SessionId, TestValue, ViewInstanceId,
+};
+use view_model::action::SessionId as ViewSessionId;
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/render/basic")
+}
+
+fn start() -> (Runtime, Responses) {
+    Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fixture()],
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        ..RuntimeConfig::default()
+    })
+}
+
+fn path(name: &str) -> VfsPath {
+    VfsPath::new(
+        ProviderId::new("fake"),
+        std::env::temp_dir().join("morph-actions").join(name),
+    )
+    .expect("absolute")
+}
+
+fn entry(name: &str) -> Entry {
+    Entry {
+        id: EntryId::new(name),
+        path: path(name),
+        display_name: name.to_owned(),
+        kind: EntryKind::File,
+        size: Some(1),
+        modified_at: None,
+        created_at: None,
+        accessed_at: None,
+        readonly: false,
+        hidden: false,
+        symlink_target: None,
+    }
+}
+
+fn open(runtime: &mut Runtime, names: &[&str]) {
+    let location = path("root");
+    runtime.open_location(location.clone());
+    runtime
+        .add_page(DirectoryPage {
+            path: location,
+            entries: names.iter().map(|name| entry(name)).collect(),
+            next_cursor: None,
+        })
+        .expect("page");
+}
+
+fn pump(runtime: &mut Runtime, responses: &mut Responses, timeout: Duration) -> Vec<LocationEvent> {
+    let deadline = Instant::now() + timeout;
+    let mut events = Vec::new();
+    while Instant::now() < deadline {
+        if let Ok(response) = responses.try_recv() {
+            events.extend(runtime.observe(&response));
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if events
+            .iter()
+            .any(|event| matches!(event, LocationEvent::Rendered(_)))
+        {
+            break;
+        }
+    }
+    events
+}
+
+fn first_rendered(events: &[LocationEvent]) -> (ViewInstanceId, plugin_host::Seq) {
+    events
+        .iter()
+        .find_map(|event| match event {
+            LocationEvent::Rendered(view) => Some((view.instance, view.render_id)),
+            _ => None,
+        })
+        .expect("a rendered view")
+}
+
+fn entry_ids(runtime: &Runtime) -> Vec<SessionId> {
+    let plugin = runtime.plugins()[0].id.clone();
+    let data = runtime.test_data(&plugin).expect("data");
+    let TestValue::Table(pairs) = data else {
+        panic!("not a table");
+    };
+    let entries = pairs
+        .iter()
+        .find_map(|(key, value)| match key {
+            TestValue::String(key) if key == b"entries" => Some(value),
+            _ => None,
+        })
+        .expect("entries");
+    let TestValue::Table(entries) = entries else {
+        panic!("not a table");
+    };
+    entries
+        .iter()
+        .filter_map(|(_, entry)| {
+            let TestValue::Table(fields) = entry else {
+                return None;
+            };
+            fields.iter().find_map(|(key, value)| match (key, value) {
+                (TestValue::String(key), TestValue::String(value)) if key == b"id" => {
+                    Some(SessionId::new(String::from_utf8_lossy(value).into_owned()))
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+fn custom(action_type: &str) -> Action {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        ActionKey::Name("type".to_owned()),
+        ActionValue::String(action_type.to_owned()),
+    );
+    Action::new(fields).expect("action")
+}
+
+fn padded(size: usize) -> Action {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        ActionKey::Name("type".to_owned()),
+        ActionValue::String("x".to_owned()),
+    );
+    // type key (4) + "x" (1) + "pad" key (3) = 8 bytes of overhead.
+    fields.insert(
+        ActionKey::Name("pad".to_owned()),
+        ActionValue::String("x".repeat(size - 8)),
+    );
+    Action::new(fields).expect("action")
+}
+
+#[test]
+fn host_open_reaches_the_caller_and_sends_no_update() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let ids = entry_ids(&runtime);
+    let delivery = runtime
+        .deliver_action(
+            instance,
+            render_id,
+            Action::open(ViewSessionId::new(ids[0].as_str())),
+        )
+        .expect("delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::Host);
+    let opened = delivery
+        .events
+        .iter()
+        .find_map(|event| match event {
+            LocationEvent::OpenRequested { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .expect("open request");
+    assert_eq!(opened, ids[0]);
+
+    let plugin = runtime.plugins()[0].id.clone();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(runtime.test_worker_stats(&plugin).expect("stats").update, 0);
+}
+
+#[test]
+fn host_select_reports_the_kept_selection_and_unknown_ids_are_dropped() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt", "b.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let ids = entry_ids(&runtime);
+    let action = Action::select([
+        ViewSessionId::new(ids[0].as_str()),
+        ViewSessionId::new("never-issued"),
+    ]);
+    let delivery = runtime
+        .deliver_action(instance, render_id, action)
+        .expect("delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::Host);
+    let selection = delivery
+        .events
+        .iter()
+        .find_map(|event| match event {
+            LocationEvent::SelectionChanged { ids, .. } => Some(ids.clone()),
+            _ => None,
+        })
+        .expect("selection");
+    assert_eq!(selection, vec![ids[0].clone()]);
+}
+
+#[test]
+fn a_custom_action_reaches_update_with_the_current_data() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let delivery = runtime
+        .deliver_action(instance, render_id, custom("notes.open"))
+        .expect("delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::QueuedForUpdate);
+
+    let plugin = runtime.plugins()[0].id.clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if runtime.test_worker_stats(&plugin).expect("stats").update == 1 {
+            return;
+        }
+        let _ = pump(&mut runtime, &mut responses, Duration::from_millis(20));
+    }
+    panic!("update never ran");
+}
+
+#[test]
+fn a_stale_instance_or_render_id_is_dropped_without_a_diagnostic() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let plugin = runtime.plugins()[0].id.clone();
+    let before = runtime.diagnostics(&plugin).expect("diagnostics").len();
+
+    runtime
+        .deliver_action(instance, render_id, custom("notes.open"))
+        .expect("first delivery");
+    // Wait for the second ViewNode, then use the old Render_Id.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut second = None;
+    while Instant::now() < deadline && second.is_none() {
+        if let Ok(response) = responses.try_recv() {
+            for event in runtime.observe(&response) {
+                if let LocationEvent::Rendered(view) = event {
+                    second = Some(view.render_id);
+                }
+            }
+        }
+    }
+    let second = second.expect("second render");
+    let delivery = runtime
+        .deliver_action(instance, render_id, custom("notes.open"))
+        .expect("stale delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::Dropped(DropReason::Stale));
+    assert!(second > render_id);
+
+    runtime.close_location();
+    let delivery = runtime
+        .deliver_action(instance, second, custom("notes.open"))
+        .expect("ended instance");
+    assert_eq!(delivery.outcome, ActionOutcome::Dropped(DropReason::Stale));
+    assert_eq!(
+        runtime.diagnostics(&plugin).expect("diagnostics").len(),
+        before,
+        "no diagnostic for a stale action"
+    );
+}
+
+#[test]
+fn the_size_limit_is_exact() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+
+    let accepted = runtime
+        .deliver_action(instance, render_id, padded(4_096))
+        .expect("delivery");
+    assert_eq!(accepted.outcome, ActionOutcome::QueuedForUpdate);
+
+    // A second action uses the same Render_Id; the first did not change it.
+    let dropped = runtime
+        .deliver_action(instance, render_id, padded(4_097))
+        .expect("delivery");
+    assert_eq!(
+        dropped.outcome,
+        ActionOutcome::Dropped(DropReason::TooLarge { size: 4_097 })
+    );
+}

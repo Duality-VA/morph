@@ -5,7 +5,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -56,12 +56,14 @@ impl std::fmt::Debug for FsAccess {
 }
 
 /// How the runtime is configured.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RuntimeConfig {
     /// Ordered plugin roots; earlier roots win on duplicate ids.
     pub plugin_roots: Vec<PathBuf>,
     /// Filesystem access for `fs.*`; `None` makes every call return `Unsupported`.
     pub fs: Option<FsAccess>,
+    /// The zone `fmt.date` formats in. `None` means UTC.
+    pub zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
     /// Installs `__test` in the sandbox. Exists only with the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub test_hooks: bool,
@@ -71,6 +73,20 @@ pub struct RuntimeConfig {
     /// Overrides the Data entry cap for tests. Only with `test-hooks`.
     #[cfg(feature = "test-hooks")]
     pub test_data_entry_cap: Option<usize>,
+    /// Overrides the 100 ms render spacing. Only with `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub test_render_spacing: Option<std::time::Duration>,
+}
+
+impl std::fmt::Debug for RuntimeConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RuntimeConfig")
+            .field("plugin_roots", &self.plugin_roots)
+            .field("fs", &self.fs)
+            .field("zone", &self.zone.is_some())
+            .finish()
+    }
 }
 
 /// A fault injected into a worker for tests. Only with `test-hooks`.
@@ -126,16 +142,43 @@ pub struct ShutdownReport {
     pub live_workers: usize,
 }
 
+/// One plugin's call counters. Only with `test-hooks`.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Debug, Default)]
+pub struct WorkerStats {
+    /// `render` calls.
+    pub render: u32,
+    /// `update` calls.
+    pub update: u32,
+    /// `scrape.wants` calls.
+    pub wants: u32,
+    /// `scrape.run` calls.
+    pub run: u32,
+    /// When each `render` started.
+    pub render_starts: Vec<std::time::Instant>,
+}
+
 pub(crate) struct Shared {
     pub(crate) status: Mutex<BTreeMap<PluginId, LoadStatus>>,
     pub(crate) status_changed: Condvar,
     pub(crate) diagnostics: Arc<Mutex<DiagnosticStore>>,
     pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
     pub(crate) views: Mutex<BTreeMap<PluginId, Vec<crate::view::ViewInfo>>>,
+    /// Which views declare a Scraper (filled by the scraper slice).
+    pub(crate) scrapers:
+        Mutex<BTreeMap<crate::view::ViewAddress, crate::scrape::spec::ScraperSpec>>,
+    /// Views that define `update`.
+    pub(crate) updatable: Mutex<std::collections::BTreeSet<crate::view::ViewAddress>>,
     pub(crate) fs: Option<FsAccess>,
+    pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
+    /// The current View_Instance id, or 0 (design S9).
+    pub(crate) live_instance: AtomicU64,
     pub(crate) shutting_down: AtomicBool,
     /// The Data entry cap: past this many visible entries, Data is withheld.
     pub(crate) data_entry_cap: usize,
+    /// Per-plugin call counters, for tests. Only with `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) stats: Mutex<BTreeMap<PluginId, WorkerStats>>,
 }
 
 /// The default Data cap: 100,000 entries, about 42 MiB of Lua state at the
@@ -157,6 +200,7 @@ pub(crate) struct TestConfig {
     pub(crate) hooks: bool,
     #[cfg(feature = "test-hooks")]
     pub(crate) fault: Option<TestFault>,
+    pub(crate) render_spacing: Option<std::time::Duration>,
 }
 
 struct PluginMeta {
@@ -177,6 +221,9 @@ pub struct Runtime {
     workers: BTreeMap<PluginId, Worker>,
     responses: UnboundedSender<Response>,
     seqs: BTreeMap<PluginId, u64>,
+    pub(crate) instances: crate::instance::InstanceIds,
+    pub(crate) pending: BTreeMap<(PluginId, Seq), crate::location::Pending>,
+    pub(crate) scrape_cache: crate::scrape::cache::ScrapeCache,
     pub(crate) location: crate::location::LocationState,
 }
 
@@ -223,9 +270,15 @@ impl Runtime {
             diagnostics: Arc::new(Mutex::new(diagnostics)),
             ids: Arc::new(Mutex::new(crate::session::IdTable::new())),
             views: Mutex::new(BTreeMap::new()),
+            scrapers: Mutex::new(BTreeMap::new()),
+            updatable: Mutex::new(std::collections::BTreeSet::new()),
             fs: config.fs.clone(),
+            zone: config.zone.clone(),
+            live_instance: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             data_entry_cap: data_entry_cap(&config),
+            #[cfg(feature = "test-hooks")]
+            stats: Mutex::new(BTreeMap::new()),
         });
         let (responses, receiver) = unbounded_channel();
         let mut workers = BTreeMap::new();
@@ -264,6 +317,9 @@ impl Runtime {
             workers,
             responses,
             seqs,
+            instances: crate::instance::InstanceIds::default(),
+            pending: BTreeMap::new(),
+            scrape_cache: crate::scrape::cache::ScrapeCache::new(),
             location: crate::location::LocationState::default(),
         };
 
@@ -462,6 +518,38 @@ impl Runtime {
         )
     }
 
+    /// Calls one plugin function in the `render` phase and converts its first
+    /// value. Only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_convert(
+        &self,
+        plugin: &PluginId,
+        function: &str,
+    ) -> Result<crate::worker::TestConversion, RuntimeError> {
+        let (reply, receiver) = std::sync::mpsc::channel();
+        self.send_message(
+            plugin,
+            Message::TestConvert(crate::worker::TestConvertCall {
+                function: function.to_owned(),
+                reply,
+            }),
+        )?;
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| protocol(plugin, "test convert timed out"))?
+    }
+
+    /// The call counters of one plugin. Only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_worker_stats(&self, plugin: &PluginId) -> Option<WorkerStats> {
+        self.shared
+            .stats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(plugin)
+            .cloned()
+    }
+
     #[cfg(feature = "test-hooks")]
     fn test_send(
         &self,
@@ -630,12 +718,16 @@ fn test_config(config: &RuntimeConfig, plugin: &PluginId) -> TestConfig {
         TestConfig {
             hooks: config.test_hooks,
             fault: config.test_faults.get(plugin.as_str()).copied(),
+            render_spacing: config.test_render_spacing,
         }
     }
     #[cfg(not(feature = "test-hooks"))]
     {
         let _ = (config, plugin);
-        TestConfig { hooks: false }
+        TestConfig {
+            hooks: false,
+            render_spacing: None,
+        }
     }
 }
 
@@ -645,6 +737,16 @@ pub(crate) fn clear_views(shared: &Shared, plugin: &PluginId) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(plugin);
+    shared
+        .updatable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|address| address.plugin() != plugin);
+    shared
+        .scrapers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|address, _| address.plugin() != plugin);
 }
 
 pub(crate) fn mark_failed(shared: &Shared, plugin: &PluginId, reason: String) {

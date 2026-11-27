@@ -30,7 +30,7 @@ pub(crate) struct DataSnapshot {
 }
 
 /// One incremental change to `data`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DataUpdate {
     /// Build `data` from scratch.
     Snapshot(Box<DataSnapshot>),
@@ -53,6 +53,12 @@ pub(crate) enum DataUpdate {
     Loading(bool),
     /// Set `data.now`.
     Now(i64),
+    /// Empty every entry's `fields` table without changing identity.
+    ClearFields,
+    /// Replace the `fields` table of each listed entry, keeping identity.
+    Fields(Vec<(SessionId, crate::scrape::ScrapedFields)>),
+    /// Set `data.scrape` from the job's progress.
+    Scrape(Option<crate::scrape::ScrapeProgress>),
     /// Release `data` from this Lua state.
     Release,
 }
@@ -148,17 +154,12 @@ impl Bridge {
             selection.raw_set(id.as_str(), true)?;
         }
 
-        let scrape = lua.create_table()?;
-        scrape.raw_set("done", 0)?;
-        scrape.raw_set("total", 0)?;
-
         let data = lua.create_table()?;
         data.raw_set("location", location_table(lua, &snapshot.location)?)?;
         data.raw_set("entries", entries)?;
         data.raw_set("children", children)?;
         data.raw_set("selection", selection)?;
         data.raw_set("loading", snapshot.loading)?;
-        data.raw_set("scrape", scrape)?;
         data.raw_set("now", snapshot.now)?;
 
         self.tables = Some(lua.create_registry_value(tables)?);
@@ -229,6 +230,42 @@ impl Bridge {
                 data.raw_set("selection", selection)?;
             }
             DataUpdate::Loading(loading) => data.raw_set("loading", loading)?,
+            DataUpdate::Fields(entries) => {
+                for (id, fields) in &entries {
+                    if let Value::Table(table) = tables.raw_get::<Value>(id.as_str())? {
+                        write_fields(lua, &table, fields)?;
+                    }
+                }
+            }
+            DataUpdate::ClearFields => {
+                let entries: Table = data.raw_get("entries")?;
+                clear_fields(&entries)?;
+                let children: Table = data.raw_get("children")?;
+                for pair in children.pairs::<Value, Value>() {
+                    let (_, list) = pair?;
+                    if let Value::Table(list) = list {
+                        clear_fields(&list)?;
+                    }
+                }
+            }
+            DataUpdate::Scrape(progress) => match progress {
+                Some(progress) => {
+                    let scrape = lua.create_table()?;
+                    scrape.raw_set("done", progress.done)?;
+                    scrape.raw_set("total", progress.total)?;
+                    match progress.stopped {
+                        Some(crate::scrape::ScrapeStop::Failures) => {
+                            scrape.raw_set("stopped", "failures")?
+                        }
+                        Some(crate::scrape::ScrapeStop::Limit) => {
+                            scrape.raw_set("stopped", "limit")?
+                        }
+                        None => {}
+                    }
+                    data.raw_set("scrape", scrape)?;
+                }
+                None => data.raw_set("scrape", Value::Nil)?,
+            },
             DataUpdate::Now(now) => data.raw_set("now", now)?,
             DataUpdate::Snapshot(_) | DataUpdate::Release => unreachable!("handled by apply"),
         }
@@ -256,6 +293,57 @@ impl Bridge {
             }
         }
     }
+}
+
+pub(crate) fn write_fields(
+    lua: &Lua,
+    table: &Table,
+    fields: &crate::scrape::ScrapedFields,
+) -> mlua::Result<()> {
+    let Value::Table(existing) = table.raw_get::<Value>("fields")? else {
+        return Ok(());
+    };
+    for pair in existing.clone().pairs::<Value, Value>() {
+        let (key, _) = pair?;
+        existing.raw_remove(key)?;
+    }
+    for (name, value) in fields {
+        existing.raw_set(name.as_str(), field_value_to_lua(lua, value)?)?;
+    }
+    Ok(())
+}
+
+fn field_value_to_lua(lua: &Lua, value: &crate::scrape::ScrapedValue) -> mlua::Result<Value> {
+    Ok(match value {
+        crate::scrape::ScrapedValue::Text(text) => Value::String(lua.create_string(text)?),
+        crate::scrape::ScrapedValue::Integer(value) | crate::scrape::ScrapedValue::Time(value) => {
+            Value::Integer(*value)
+        }
+        crate::scrape::ScrapedValue::Number(value) => Value::Number(*value),
+        crate::scrape::ScrapedValue::Bool(value) => Value::Boolean(*value),
+        crate::scrape::ScrapedValue::List(items) => {
+            let table = lua.create_table()?;
+            for (index, item) in items.iter().enumerate() {
+                table.raw_set(index + 1, lua.create_string(item)?)?;
+            }
+            Value::Table(table)
+        }
+    })
+}
+
+fn clear_fields(entries: &Table) -> mlua::Result<()> {
+    for pair in entries.pairs::<Value, Value>() {
+        let (_, entry) = pair?;
+        if let Value::Table(entry) = entry
+            && let Ok(Value::Table(fields)) = entry.raw_get::<Value>("fields")
+        {
+            for key in fields.clone().pairs::<Value, Value>() {
+                let (key, _) = key?;
+                fields.raw_remove(key)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn location_table(lua: &Lua, location: &LocationSnapshot) -> mlua::Result<Table> {

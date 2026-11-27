@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value, Variadic};
 
-use crate::budget::{BudgetKind, MEMORY_LIMIT_BYTES, Phase, budget_error};
+use crate::budget::{BudgetKind, CallMeter, MEMORY_LIMIT_BYTES, Phase, budget_error};
 use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
 use crate::manifest::{API_MAJOR, PluginId};
 
@@ -29,6 +29,8 @@ pub(crate) struct SandboxContext {
     pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
     pub(crate) fs: Option<crate::runtime::FsAccess>,
     pub(crate) tripped: Rc<Cell<Option<BudgetKind>>>,
+    pub(crate) call_meter: Rc<CallMeter>,
+    pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
     pub(crate) test_hooks: bool,
 }
 
@@ -59,6 +61,8 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
     install_print(&lua, context)?;
     install_log(&lua, context)?;
     install_host(&lua)?;
+    crate::ui_api::install(&lua, context)?;
+    crate::fmt_api::install(&lua, context)?;
     crate::fs_api::install(&lua, context)?;
     install_require(&lua, context)?;
     install_error_handlers(&lua, context)?;

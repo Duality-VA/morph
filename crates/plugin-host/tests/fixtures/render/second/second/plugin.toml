@@ -1,0 +1,5 @@
+id = "second"
+name = "second"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"

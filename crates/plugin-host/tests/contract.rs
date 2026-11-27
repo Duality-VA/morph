@@ -156,12 +156,38 @@ fn the_registry_is_sorted_by_address_and_carries_title_and_icon() {
     );
     assert_eq!(views[0].title, "Alpha");
     assert_eq!(views[1].title, "Beta");
-    assert_eq!(views[1].icon.as_deref(), Some("grid"));
+    assert_eq!(views[1].icon, view_model::icon::IconName::Folder);
+    assert_eq!(views[0].icon, view_model::icon::IconName::Views);
     assert!(
         runtime
             .views()
             .windows(2)
             .all(|pair| pair[0].address < pair[1].address)
+    );
+}
+
+#[test]
+fn an_unknown_icon_falls_back_to_views_with_one_warning() {
+    let (runtime, _responses) = start(bridge());
+    assert_eq!(status(&runtime, "unknown-icon"), LoadStatus::Loaded);
+    let views = views_for(&runtime, "unknown-icon");
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].icon, view_model::icon::IconName::Views);
+
+    let plugin = id(&runtime, "unknown-icon");
+    let messages: Vec<String> = runtime
+        .diagnostics(&plugin)
+        .expect("diagnostics")
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message.contains("not-an-icon"))
+            .count(),
+        1,
+        "{messages:?}"
     );
 }
 

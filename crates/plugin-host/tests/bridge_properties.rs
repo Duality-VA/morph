@@ -528,7 +528,7 @@ proptest! {
                 ViewInfo {
                     address: test_view_address(plugin, view).expect("valid address"),
                     title: "T".to_owned(),
-                    icon: None,
+                    icon: view_model::icon::IconName::Views,
                 }
             })
             .collect();
@@ -759,5 +759,50 @@ fn assert_selection_subset(runtime: &Runtime, plugin: &PluginId) {
                 "selected {id:?} is not in the model: {allowed:?}"
             );
         }
+    }
+}
+
+// Feature: plugin-render-actions-scrapers, Property 13: The name filter is `name_matches`
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn the_name_filter_keeps_exactly_the_name_matches(
+        name in "\\PC{0,40}",
+        query in "\\PC{0,20}",
+    ) {
+        let mut model = TestEntryModel::new();
+        let entry = entry(&name, EntryKind::File);
+        model.upsert("e1", entry);
+        let filters = Filters {
+            show_hidden: true,
+            name: query.clone(),
+        };
+        prop_assert_eq!(
+            !model.visible(&filters).is_empty(),
+            view_model::filter::name_matches(&name, &query)
+        );
+    }
+}
+
+// Feature: plugin-render-actions-scrapers, Property 14: Session id conversion is lossless
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn session_ids_convert_without_changing_the_text(text in ".*") {
+        let runtime = SessionId::new(text.clone());
+        let view: view_model::action::SessionId = runtime.clone().into();
+        prop_assert_eq!(view.as_str(), text.as_str());
+        prop_assert_eq!(SessionId::from(view), runtime);
+
+        let view = view_model::action::SessionId::new(text.clone());
+        let runtime: SessionId = view.clone().into();
+        prop_assert_eq!(runtime.as_str(), view.as_str());
+        prop_assert_eq!(
+            view_model::action::SessionId::from(runtime.clone()),
+            view
+        );
+        prop_assert_eq!(runtime.as_str(), text.as_str());
     }
 }

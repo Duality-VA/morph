@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use plugin_host::{
     JoinOutcome, Reply, Request, Response, Responses, Runtime, RuntimeConfig, RuntimeError,
+    ScrapeBatch,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -86,7 +87,7 @@ fn a_stopped_worker_rejects_later_requests() {
     assert!(matches!(response.result, Ok(Reply::Stopped)));
 
     assert!(matches!(
-        runtime.send(&valid, Request::Init),
+        runtime.send(&valid, Request::Scrape(ScrapeBatch::empty())),
         Err(RuntimeError::Protocol { .. })
     ));
 }
@@ -116,7 +117,7 @@ fn shutdown_answers_queued_requests_without_running_them() {
 
     runtime.reload(&looping).expect("start a looping reload");
     let queued = runtime
-        .send(&looping, Request::Init)
+        .send(&looping, Request::Scrape(ScrapeBatch::empty()))
         .expect("queue matches behind the reload");
 
     let report = runtime.shutdown();

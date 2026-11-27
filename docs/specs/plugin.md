@@ -276,9 +276,8 @@ The host's entry model keeps hidden entries too and applies the hidden rule
 itself, so toggling show-hidden or changing the name filter recomputes the
 visible entries without listing the folder again. The name filter is
 `view-model::filter::name_matches`: the query is trimmed, then compared as a
-per-character lowercase substring of the display name. `plugin-host` adopts this
-same rule in MOR-21; until then its local matcher follows the earlier whole-string
-rule. Entry order is page order; an entry whose id is already present
+per-character lowercase substring of the display name. `plugin-host` uses
+`view_model::filter::name_matches`. Entry order is page order; an entry whose id is already present
 replaces it in place, and a removal keeps the order of the rest. Child pages
 upsert the same way: a re-sent page replaces matching entries in place instead
 of duplicating them.
