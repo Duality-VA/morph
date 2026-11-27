@@ -75,6 +75,9 @@ fn the_fixture_view_matches_the_committed_json() {
     let node = node.expect("a rendered view");
     let actual = plugin_host::print::canonical_json(&node);
     let expected = std::fs::read_to_string(golden_path()).unwrap_or_default();
+    // Git may check the committed file out with CRLF on Windows; the printer's
+    // own bytes are still compared after normalising only that checkout detail.
+    let expected = expected.replace("\r\n", "\n");
     if actual != expected {
         let _: &Responses = &responses;
         panic!("golden JSON differs\nexpected:\n{expected}\nactual:\n{actual}");

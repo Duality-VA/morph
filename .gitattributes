@@ -1,0 +1,2 @@
+# Keep the golden ViewNode JSON byte-identical on every platform.
+crates/plugin-host/tests/golden/*.json text eol=lf
