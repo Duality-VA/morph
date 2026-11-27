@@ -118,3 +118,60 @@ fn fmt_bad_arguments_raise_with_the_parameter_name() {
         assert!(raised.contains(name), "{function}: {raised}");
     }
 }
+
+/// R17.5: a float whose integral value is exactly 2^63 lies outside the Lua
+/// integer range −2^63 ..= 2^63−1, so it counts as non-integral and raises.
+/// `i64::MAX as f64` rounds up to 2^63, which used to let it through.
+#[test]
+fn a_float_at_two_to_the_sixty_third_is_rejected() {
+    let (runtime, _responses, plugin) = start(None);
+    let two_63 = 9_223_372_036_854_775_808.0_f64;
+    for (function, args) in [
+        ("fmt_size", vec![TestValue::Number(two_63)]),
+        ("fmt_date", vec![TestValue::Number(two_63)]),
+        (
+            "fmt_relative",
+            vec![TestValue::Number(two_63), TestValue::Integer(0)],
+        ),
+        (
+            "fmt_relative",
+            vec![TestValue::Integer(0), TestValue::Number(two_63)],
+        ),
+        (
+            "fmt_count",
+            vec![TestValue::Number(two_63), TestValue::String(b"x".to_vec())],
+        ),
+    ] {
+        let result = runtime
+            .test_call_with(&plugin, Phase::Render, function, &args)
+            .expect("call");
+        let TestValue::Table(pairs) = result else {
+            panic!("not a table");
+        };
+        let raised = pairs
+            .iter()
+            .find(|(key, _)| matches!(key, TestValue::String(key) if key == b"raised"))
+            .is_some();
+        assert!(raised, "{function} accepted 2^63");
+    }
+
+    // The largest integral f64 below 2^63 is still accepted.
+    let below = two_63 - 1_024.0;
+    let result = runtime
+        .test_call_with(
+            &plugin,
+            Phase::Render,
+            "fmt_date",
+            &[TestValue::Number(below)],
+        )
+        .expect("call");
+    let TestValue::Table(pairs) = result else {
+        panic!("not a table");
+    };
+    assert!(
+        !pairs
+            .iter()
+            .any(|(key, _)| matches!(key, TestValue::String(key) if key == b"raised")),
+        "the largest valid float was rejected: {pairs:?}"
+    );
+}

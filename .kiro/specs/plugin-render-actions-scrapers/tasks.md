@@ -410,6 +410,21 @@ matches, and a failed `send_update` cannot be produced through the public API
 in a test (no route ends a single live worker), so its refusal path is
 covered by review only.
 
+### Second round (comment 912275607)
+
+- [x] The flaky `wants_and_run_budget_breaches_are_scrape_failures` is fixed at
+      the cause: the test-visible `wants` and `run` counters now tick after the
+      call is answered, next to the warning write, so the counter means "the
+      call ran and was answered"; the test also polls for the warning itself
+      with the deadline instead of breaking on the counter. A green suite no
+      longer depends on scheduling.
+- [x] `fmt.date`, `fmt.relative`, `fmt.size` and `fmt.count` reject a float of
+      exactly 2^63: `i64::MAX as f64` rounds up to 2^63, so the upper bound is
+      now exclusive against the Lua integer range of R17.5. Test:
+      `fmt_properties::a_float_at_two_to_the_sixty_third_is_rejected`.
+- [x] One `ACTION_SIZE_LIMIT` constant: `delivery.rs` imports the one in
+      `convert/action.rs` instead of defining a second.
+
 ## Notes
 
 - Every task is required, including all fourteen property tests.

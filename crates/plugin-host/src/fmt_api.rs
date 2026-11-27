@@ -106,11 +106,15 @@ fn integer_arg(
 ) -> mlua::Result<i64> {
     match args.get(index) {
         Some(Value::Integer(value)) => Ok(*value),
+        // R17.5: a float whose integral value lies outside −2^63 ..= 2^63−1
+        // counts as non-integral. `i64::MAX as f64` rounds up to exactly
+        // 2^63, so the upper bound must be exclusive or 2^63 slips through
+        // and saturates.
         Some(Value::Number(value))
             if value.is_finite()
                 && value.fract() == 0.0
                 && *value >= i64::MIN as f64
-                && *value <= i64::MAX as f64 =>
+                && *value < i64::MAX as f64 =>
         {
             Ok(*value as i64)
         }
@@ -128,11 +132,12 @@ fn unsigned_arg(
 ) -> mlua::Result<u64> {
     match args.get(index) {
         Some(Value::Integer(value)) if *value >= 0 => Ok(*value as u64),
+        // The same Lua integer range as `integer_arg` (R17.5).
         Some(Value::Number(value))
             if value.is_finite()
                 && value.fract() == 0.0
                 && *value >= 0.0
-                && *value <= u64::MAX as f64 =>
+                && *value < i64::MAX as f64 =>
         {
             Ok(*value as u64)
         }

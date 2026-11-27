@@ -1014,31 +1014,38 @@ fn wants_and_run_budget_breaches_are_scrape_failures() {
     }
     assert!(rendered, "the wants-budget view never rendered");
     let wants_budget = id(&runtime, "wants-budget");
+    // Wait for the warning itself, not only the call counter: the two are
+    // written a few instructions apart, and polling the counter alone raced
+    // the warning write under load (review nit on this test).
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut warnings: Vec<String>;
     loop {
         if let Ok(response) = responses.try_recv() {
             let _ = runtime.observe(&response);
         }
-        let stats = runtime.test_worker_stats(&wants_budget).expect("stats");
-        if stats.wants >= 1 {
-            assert_eq!(stats.run, 0, "`run` was called after `wants` breached");
+        warnings = runtime
+            .diagnostics(&wants_budget)
+            .expect("diagnostics")
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == plugin_host::Severity::Warning)
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        if warnings
+            .iter()
+            .any(|message| message.contains("`wants` failed, breached its budget"))
+        {
             break;
         }
-        assert!(Instant::now() < deadline, "`wants` was never called");
+        assert!(
+            Instant::now() < deadline,
+            "`wants` never warned: {warnings:?}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let warnings: Vec<String> = runtime
-        .diagnostics(&wants_budget)
-        .expect("diagnostics")
-        .into_iter()
-        .filter(|diagnostic| diagnostic.severity == plugin_host::Severity::Warning)
-        .map(|diagnostic| diagnostic.message)
-        .collect();
-    assert!(
-        warnings
-            .iter()
-            .any(|message| message.contains("`wants` failed, breached its budget")),
-        "{warnings:?}"
+    assert_eq!(
+        runtime.test_worker_stats(&wants_budget).expect("stats").run,
+        0,
+        "`run` was called after `wants` breached"
     );
 }
 

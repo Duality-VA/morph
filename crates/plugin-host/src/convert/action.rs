@@ -10,7 +10,8 @@ use super::source::{KeyShape, Shape, Source};
 /// The deepest nesting an Action_Table may have, counting the table itself as 1.
 pub(crate) const ACTION_DEPTH: usize = 8;
 
-/// The largest Action_Size a property may have (`plugin.md` §14).
+/// The largest Action_Size, for a definition property and for a delivered
+/// action alike (`plugin.md` §14).
 pub(crate) const ACTION_SIZE_LIMIT: usize = 4_096;
 
 /// Why an Action_Table could not be converted.

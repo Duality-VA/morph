@@ -1315,14 +1315,6 @@ fn call_wants(
     let Some(limits) = limits_for(Phase::ScrapeWants) else {
         return WantsAnswer::NotWanted;
     };
-    #[cfg(feature = "test-hooks")]
-    {
-        let mut stats = shared
-            .stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        stats.entry(plugin.clone()).or_default().wants += 1;
-    }
     let previous = phase.replace(Some(Phase::ScrapeWants));
     meter.reset();
     let guard = match BudgetGuard::enter(lua, limits, Rc::clone(tripped), Rc::clone(meter)) {
@@ -1336,7 +1328,7 @@ fn call_wants(
     let tripped = guard.tripped();
     drop(guard);
     phase.set(previous);
-    match result {
+    let answer = match result {
         Ok(Value::Boolean(value)) if tripped.is_none() => WantsAnswer::Wanted(value),
         _ => {
             record_scrape_warning(
@@ -1346,7 +1338,19 @@ fn call_wants(
             );
             WantsAnswer::NotWanted
         }
+    };
+    // The counter means "the call ran and was answered", so a test that polls
+    // it sees any warning this call recorded (review nit: it used to tick
+    // before the call, racing the warning write).
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.entry(plugin.clone()).or_default().wants += 1;
     }
+    answer
 }
 
 enum RunAnswer {
@@ -1371,14 +1375,6 @@ fn call_run(
     let Some(limits) = limits_for(Phase::ScrapeRun) else {
         return RunAnswer::Failed;
     };
-    #[cfg(feature = "test-hooks")]
-    {
-        let mut stats = shared
-            .stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        stats.entry(plugin.clone()).or_default().run += 1;
-    }
     let previous = phase.replace(Some(Phase::ScrapeRun));
     meter.reset();
     let guard = match BudgetGuard::enter(lua, limits, Rc::clone(tripped_state), Rc::clone(meter)) {
@@ -1393,6 +1389,16 @@ fn call_run(
     let read_exceeded = meter.read_exceeded.get();
     drop(guard);
     phase.set(previous);
+    // The counter means "the call ran and was answered", so a test that polls
+    // it sees any warning this call recorded.
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.entry(plugin.clone()).or_default().run += 1;
+    }
 
     if tripped.is_some() || read_exceeded {
         record_scrape_warning(

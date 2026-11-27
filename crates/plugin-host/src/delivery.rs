@@ -6,6 +6,7 @@
 
 use view_model::action::{Action, ActionRoute, HostAction};
 
+use crate::convert::action::ACTION_SIZE_LIMIT;
 use crate::diagnostics::Severity;
 use crate::error::RuntimeError;
 use crate::instance::ViewInstanceId;
@@ -13,9 +14,6 @@ use crate::location::LocationEvent;
 use crate::protocol::Seq;
 use crate::runtime::{Runtime, protocol};
 use crate::session::SessionId;
-
-/// The largest Action_Size the Runtime accepts (`plugin.md` §14).
-pub(crate) const ACTION_SIZE_LIMIT: usize = 4_096;
 
 /// What `deliver_action` did, plus the events it caused.
 #[derive(Debug)]
