@@ -285,14 +285,23 @@ mod tests {
             text in proptest::collection::vec(any::<u8>(), 0..2_000),
             number in any::<f64>(),
             key in "\\PC{0,30}",
+            items in proptest::collection::vec(
+                proptest::collection::vec(any::<u8>(), 0..1_100),
+                0..34,
+            ),
         ) {
+            let tags = OwnedSource::table();
+            for (index, item) in items.into_iter().enumerate() {
+                tags.set_index(index as i64 + 1, OwnedSource::bytes(item));
+            }
             let table = OwnedSource::table()
                 .with("title", OwnedSource::bytes(text))
                 .with("count", OwnedSource::number(number))
+                .with("tags", tags)
                 .with(&key, OwnedSource::boolean(true));
             let validated = validate(&table, &spec());
             let drops = validated.drops.len();
-            prop_assert!(drops <= 3);
+            prop_assert!(drops <= 4);
             for (_, reason) in &validated.drops {
                 prop_assert!(!reason.as_str().is_empty());
             }

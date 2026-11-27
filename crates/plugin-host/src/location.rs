@@ -681,7 +681,14 @@ impl Runtime {
     #[doc(hidden)]
     pub fn test_resend_snapshot(&mut self) {
         if let Some(session) = self.location.session.as_ref() {
-            let snapshot = session.snapshot(&self.location.filters, &self.location.selection);
+            let mut snapshot = session.snapshot(&self.location.filters, &self.location.selection);
+            if let Some(instance) = self.location.instance.as_ref() {
+                snapshot.fields = instance
+                    .fields
+                    .iter()
+                    .map(|(id, fields)| (id.clone(), fields.clone()))
+                    .collect();
+            }
             self.send_data(DataUpdate::Snapshot(Box::new(snapshot)));
         }
     }

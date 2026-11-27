@@ -1066,6 +1066,7 @@ proptest! {
             ("[a-z]{1,4}", any::<i64>(), any::<bool>()),
             0..4,
         ),
+        wrappers in 0_usize..8,
     ) {
         let mut fields = std::collections::BTreeMap::new();
         fields.insert(
@@ -1076,6 +1077,13 @@ proptest! {
             fields.insert(ActionKey::Name(name.clone()), ActionValue::Integer(*number));
             fields.insert(ActionKey::Index(index as i64 + 1), ActionValue::Bool(*flag));
         }
+        let mut nested = ActionValue::Number(0.5);
+        for _ in 0..wrappers {
+            let mut table = std::collections::BTreeMap::new();
+            table.insert(ActionKey::Index(1), nested);
+            nested = ActionValue::Table(table);
+        }
+        fields.insert(ActionKey::Name("nested".to_owned()), nested);
         let action = Action::new(fields).expect("valid action");
         let definition = table("button")
             .with("label", string("Go"))
