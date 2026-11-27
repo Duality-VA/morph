@@ -201,9 +201,39 @@ fn dependency_rules_hold() {
         name == "plugin-host" || is_mlua(name)
     });
 
+    let plugin_host_direct = metadata["resolve"]["nodes"]
+        .as_array()
+        .expect("resolve nodes")
+        .iter()
+        .find(|node| node["id"].as_str() == Some(plugin_host.as_str()))
+        .expect("plugin-host node")["deps"]
+        .as_array()
+        .expect("plugin-host deps")
+        .iter()
+        .filter(|dep| is_normal(dep))
+        .filter_map(|dep| dep["pkg"].as_str().and_then(|id| names.get(id)))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        plugin_host_direct,
+        BTreeSet::from([
+            "engine-core".to_owned(),
+            "mlua".to_owned(),
+            "thiserror".to_owned(),
+            "toml".to_owned(),
+            "tokio".to_owned(),
+            "view-model".to_owned(),
+        ])
+    );
+
     let plugin_host = closure(&plugin_host, &metadata, &names);
     assert_absent("plugin-host", &plugin_host, |name| {
-        name == "view-host" || is_iced(name)
+        name == "view-host"
+            || is_iced(name)
+            || name == "app"
+            || name == "engine-fs-local"
+            || name == "engine-platform-linux"
+            || name == "engine-platform-windows"
     });
 
     let engine_core = closure(&engine_core, &metadata, &names);

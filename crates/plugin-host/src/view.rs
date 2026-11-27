@@ -99,8 +99,8 @@ pub struct ViewInfo {
     pub address: ViewAddress,
     /// The label for the view switcher.
     pub title: String,
-    /// The optional host icon name.
-    pub icon: Option<String>,
+    /// The host icon name.
+    pub icon: view_model::icon::IconName,
 }
 
 /// One View that scored above zero for the open Location_Session.

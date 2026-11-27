@@ -21,7 +21,7 @@ inclusion: always
 
 - `engine-core` has **no** dependency on UI, plugin runtime, platform crates, or filesystem implementations. It defines contracts and types only.
 - Platform code lives in `engine-platform-linux` / `engine-platform-windows` behind the `PlatformFs` SPI defined in `engine-fs-local`.
-- Dependencies point inward: `app` → `view-host` / `plugin-host`; `view-host` depends on `view-model` and `engine-core`; `plugin-host` depends on `engine-core` and may depend on `view-model` once MOR-21 adds that edge. The engine crates point `engine-fs-local` → `engine-core`. Never the reverse.
+- Dependencies point inward: `app` → `view-host` / `plugin-host`; `view-host` depends on `view-model` and `engine-core`; `plugin-host` depends on `engine-core` and `view-model`. The engine crates point `engine-fs-local` → `engine-core`. Never the reverse.
 - `view-model` depends on no workspace crate, no Iced, no Lua and no `tokio`. `view-host` and `plugin-host` do not depend on each other. `crates/view-model/tests/dependency_direction.rs` enforces these rules for the host platform.
 - No raw platform handles, open file descriptors, or `mlua::Lua` types cross a crate boundary. Cross with engine DTOs.
 - Lua state is not `Send`: exactly one thread owns it, and all interaction goes through channels.

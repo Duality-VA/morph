@@ -182,9 +182,12 @@ fn start_cannot_hang_when_a_worker_dies_before_the_loop() {
     let config = RuntimeConfig {
         plugin_roots: vec![root],
         fs: None,
+        zone: None,
         test_hooks: true,
         test_faults: faults,
         test_data_entry_cap: None,
+        test_scrape_run_limit: None,
+        test_render_spacing: None,
     };
 
     let (sender, receiver) = std::sync::mpsc::channel();

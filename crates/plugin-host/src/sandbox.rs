@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value, Variadic};
 
-use crate::budget::{BudgetKind, MEMORY_LIMIT_BYTES, Phase, budget_error};
+use crate::budget::{BudgetKind, CallMeter, MEMORY_LIMIT_BYTES, Phase, budget_error};
 use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
 use crate::manifest::{API_MAJOR, PluginId};
 
@@ -29,6 +29,8 @@ pub(crate) struct SandboxContext {
     pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
     pub(crate) fs: Option<crate::runtime::FsAccess>,
     pub(crate) tripped: Rc<Cell<Option<BudgetKind>>>,
+    pub(crate) call_meter: Rc<CallMeter>,
+    pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
     pub(crate) test_hooks: bool,
 }
 
@@ -59,6 +61,8 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
     install_print(&lua, context)?;
     install_log(&lua, context)?;
     install_host(&lua)?;
+    crate::ui_api::install(&lua, context)?;
+    crate::fmt_api::install(&lua, context)?;
     crate::fs_api::install(&lua, context)?;
     install_require(&lua, context)?;
     install_error_handlers(&lua, context)?;
@@ -195,28 +199,7 @@ fn install_log(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
         })?,
     )?;
 
-    let metatable = lua.create_table()?;
-    metatable.set(
-        "__index",
-        lua.create_function(|_, (_table, key): (Value, String)| -> mlua::Result<Value> {
-            Err(mlua::Error::RuntimeError(format!(
-                "log.{key} is not defined"
-            )))
-        })?,
-    )?;
-    metatable.set(
-        "__newindex",
-        lua.create_function(
-            |_, (_table, key, _value): (Value, String, Value)| -> mlua::Result<()> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "log.{key} cannot be assigned"
-                )))
-            },
-        )?,
-    )?;
-    metatable.set("__metatable", "locked")?;
-    log.set_metatable(Some(metatable))?;
-
+    let log = crate::ui_api::lock(lua, &log, "log")?;
     lua.globals().set("log", log)
 }
 
@@ -225,28 +208,7 @@ fn install_host(lua: &Lua) -> mlua::Result<()> {
     host.set("api_version", API_MAJOR)?;
     host.set("platform", std::env::consts::OS)?;
 
-    let metatable = lua.create_table()?;
-    metatable.set(
-        "__index",
-        lua.create_function(|_, (_table, key): (Value, String)| -> mlua::Result<Value> {
-            Err(mlua::Error::RuntimeError(format!(
-                "host.{key} is not defined"
-            )))
-        })?,
-    )?;
-    metatable.set(
-        "__newindex",
-        lua.create_function(
-            |_, (_table, key, _value): (Value, String, Value)| -> mlua::Result<()> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "host.{key} cannot be assigned"
-                )))
-            },
-        )?,
-    )?;
-    metatable.set("__metatable", "locked")?;
-    host.set_metatable(Some(metatable))?;
-
+    let host = crate::ui_api::lock(lua, &host, "host")?;
     lua.globals().set("host", host)
 }
 

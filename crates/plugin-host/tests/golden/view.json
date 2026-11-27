@@ -1,0 +1,98 @@
+{
+  "1": {
+    "size": "lg",
+    "tone": "default",
+    "type": "text",
+    "value": "Golden",
+    "weight": "bold",
+    "wrap": true
+  },
+  "10": {
+    "1": {
+      "grow": false,
+      "type": "spacer"
+    },
+    "border": false,
+    "tone": "none",
+    "type": "container"
+  },
+  "2": {
+    "type": "divider"
+  },
+  "3": {
+    "columns": [
+      {
+        "align": "start",
+        "field": "name",
+        "label": "Name",
+        "width": 3
+      },
+      {
+        "align": "end",
+        "field": "size",
+        "width": 1
+      }
+    ],
+    "folders_first": true,
+    "type": "table"
+  },
+  "4": {
+    "1": {
+      "name": "folder",
+      "size": "md",
+      "tone": "default",
+      "type": "icon"
+    },
+    "2": {
+      "label": "3",
+      "tone": "warning",
+      "type": "badge"
+    },
+    "align": "center",
+    "type": "row"
+  },
+  "5": {
+    "tone": "accent",
+    "type": "progress",
+    "value": 0.25
+  },
+  "6": {
+    "label": "Open",
+    "on_press": {
+      "id": "e1",
+      "type": "notes.open"
+    },
+    "style": "primary",
+    "type": "button"
+  },
+  "7": {
+    "id": "sort",
+    "options": [
+      {
+        "label": "name",
+        "value": "name"
+      },
+      {
+        "label": "Size",
+        "value": "size"
+      }
+    ],
+    "type": "select",
+    "value": "name"
+  },
+  "8": {
+    "id": "search",
+    "placeholder": "Type",
+    "type": "input",
+    "value": ""
+  },
+  "9": {
+    "id": "hidden",
+    "label": "Show hidden",
+    "type": "toggle",
+    "value": false
+  },
+  "align": "start",
+  "gap": "sm",
+  "type": "column"
+}

@@ -3,7 +3,7 @@
 //! Why this file exists: Lua state is not Send, so exactly one thread must own each plugin state and serialise its requests.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use mlua::{Function, Lua, RegistryKey, Value};
 #[cfg(feature = "test-hooks")]
@@ -18,14 +19,18 @@ use mlua::{MultiValue, Table};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bridge::{Bridge, CtxRequest};
-use crate::budget::{BudgetGuard, BudgetKind, Phase, limits_for};
+use crate::budget::{BudgetGuard, BudgetKind, CallMeter, Phase, limits_for};
 use crate::choice::{Normalised, ScoreInput, normalise};
 use crate::contract::{self, ViewSlot};
+use crate::convert;
+use crate::convert::elements::WarningReason;
 use crate::diagnostics::{Diagnostic, Severity};
 use crate::error::RuntimeError;
+use crate::instance::ViewInstanceId;
 use crate::manifest::PluginId;
 use crate::protocol::{
     Envelope, MatchesRequest, Message, Queued, Reply, Request, RequestClass, Response, ScoreReport,
+    SkipReason, StateChange,
 };
 use crate::runtime::{
     LoadStatus, Shared, TestConfig, clear_views, mark_failed, panic_message, protocol, record,
@@ -55,7 +60,20 @@ struct WorkerState {
     bridge: Bridge,
     phase: Rc<Cell<Option<Phase>>>,
     tripped: Rc<Cell<Option<BudgetKind>>>,
+    call_meter: Rc<CallMeter>,
+    instance: Option<WorkerInstance>,
     test_hooks: bool,
+}
+
+/// One live View_Instance on the worker.
+struct WorkerInstance {
+    id: ViewInstanceId,
+    view: usize,
+    /// The View_State; a nil state is still a registry value.
+    state: Option<RegistryKey>,
+    /// Conversion warnings already recorded for this instance (C-10).
+    warned: HashSet<(String, String, String)>,
+    last_render_start: Option<Instant>,
 }
 
 /// An owned snapshot of one Lua value. Only with `test-hooks`.
@@ -81,6 +99,26 @@ pub enum TestValue {
 pub(crate) struct TestCall {
     pub(crate) op: TestOp,
     pub(crate) reply: Sender<Result<TestValue, RuntimeError>>,
+}
+
+/// The result of converting a Definition through the real Lua path.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Debug)]
+pub enum TestConversion {
+    /// The converted tree.
+    Node(view_model::node::ViewNode),
+    /// The Converter rejected the Definition.
+    Rejected {
+        /// The rejection, naming the Element_Path.
+        message: String,
+    },
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Debug)]
+pub(crate) struct TestConvertCall {
+    pub(crate) function: String,
+    pub(crate) reply: Sender<Result<TestConversion, RuntimeError>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -134,13 +172,17 @@ fn run(
         bridge: Bridge::default(),
         phase: Rc::new(Cell::new(None)),
         tripped: Rc::new(Cell::new(None)),
+        call_meter: CallMeter::new(),
+        instance: None,
         test_hooks: test.hooks,
     };
     let mut queue: VecDeque<Queued> = VecDeque::new();
     let mut arrival = 0_u64;
+    let spacing = crate::schedule::spacing(test.render_spacing);
+    let mut parked: Option<(Instant, Queued)> = None;
 
     loop {
-        if queue.is_empty() {
+        if queue.is_empty() && parked.is_none() {
             match receiver.recv() {
                 Ok(message) => accept(
                     message,
@@ -163,10 +205,116 @@ fn run(
                 &mut arrival,
             );
         }
-        let Some(queued) = next_request(&mut queue) else {
+
+        // R6.6: several queued Renders for one View_Instance collapse into the
+        // newest; each older one is answered superseded without running Lua.
+        for superseded in crate::schedule::collapse_renders(&mut queue) {
+            let _ = responses.send(Response {
+                plugin: plugin.clone(),
+                seq: superseded.envelope.seq,
+                result: Ok(Reply::Skipped {
+                    reason: SkipReason::Superseded,
+                }),
+            });
+        }
+
+        let instance_id = |queued: &Queued| match &queued.envelope.request {
+            Request::Render(request) => Some(request.instance),
+            _ => None,
+        };
+        // A newer Render for the parked instance supersedes the parked one.
+        if let Some((_, parked_request)) = parked.as_ref()
+            && let Some(instance) = instance_id(parked_request)
+            && queue
+                .iter()
+                .any(|queued| instance_id(queued) == Some(instance))
+            && let Some((_, superseded)) = parked.take()
+        {
+            let _ = responses.send(Response {
+                plugin: plugin.clone(),
+                seq: superseded.envelope.seq,
+                result: Ok(Reply::Skipped {
+                    reason: SkipReason::Superseded,
+                }),
+            });
+        }
+
+        let mut current: Option<Queued> = None;
+        if let Some((due, parked_request)) = parked.take() {
+            if Instant::now() >= due {
+                // A due Render joins the merged FIFO at its original arrival.
+                queue.push_back(parked_request);
+            } else {
+                parked = Some((due, parked_request));
+            }
+        }
+        if let Some(queued) = crate::schedule::next_request(&mut queue) {
+            let mut park = None;
+            if let Some(instance) = instance_id(&queued) {
+                let last_start = state
+                    .instance
+                    .as_ref()
+                    .filter(|live| live.id == instance)
+                    .and_then(|live| live.last_render_start);
+                let now = Instant::now();
+                if !crate::schedule::is_due(last_start, spacing, now) {
+                    let due = crate::schedule::due_at(last_start, spacing, now);
+                    park = Some((due, queued.clone()));
+                }
+            }
+            if let Some((due, queued)) = park {
+                if let Some((_, superseded)) = parked.take() {
+                    let _ = responses.send(Response {
+                        plugin: plugin.clone(),
+                        seq: superseded.envelope.seq,
+                        result: Ok(Reply::Skipped {
+                            reason: SkipReason::Superseded,
+                        }),
+                    });
+                }
+                parked = Some((due, queued));
+            } else {
+                current = Some(queued);
+            }
+        }
+
+        let Some(queued) = current else {
+            if let Some((due, _)) = parked {
+                let wait = due.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    continue;
+                }
+                match receiver.recv_timeout(wait) {
+                    Ok(message) => accept(
+                        message,
+                        &mut state,
+                        &plugin,
+                        &shared,
+                        &mut queue,
+                        &mut arrival,
+                    ),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
             continue;
         };
         let Envelope { seq, request } = queued.envelope;
+
+        // A picked Shutdown answers every other queued request first (R23.5).
+        if matches!(request, Request::Shutdown) {
+            let mut remaining: Vec<Queued> = queue.drain(..).collect();
+            if let Some((_, parked_request)) = parked.take() {
+                remaining.push(parked_request);
+            }
+            for remaining in remaining {
+                let _ = responses.send(Response {
+                    plugin: plugin.clone(),
+                    seq: remaining.envelope.seq,
+                    result: Err(protocol(&plugin, "runtime is shutting down")),
+                });
+            }
+        }
 
         if shared.shutting_down.load(Ordering::SeqCst) && !matches!(request, Request::Shutdown) {
             let result = Err(protocol(&plugin, "runtime is shutting down"));
@@ -248,7 +396,93 @@ fn accept(
             state.lua = lua;
         }
         #[cfg(feature = "test-hooks")]
+        Message::TestConvert(call) => handle_convert(state, plugin, call),
+        Message::EndInstance(id) => {
+            let lua = state.lua.take();
+            end_instance(state, lua.as_ref(), id);
+            state.lua = lua;
+        }
+        #[cfg(feature = "test-hooks")]
         Message::Test(call) => handle_test(state, plugin, call),
+    }
+}
+
+/// Releases the View_State of `id` when it is the current instance (R5.4).
+fn end_instance(state: &mut WorkerState, lua: Option<&Lua>, id: ViewInstanceId) {
+    let Some(instance) = state.instance.as_ref() else {
+        return;
+    };
+    if instance.id != id {
+        return;
+    }
+    if let (Some(lua), Some(instance)) = (lua, state.instance.take())
+        && let Some(key) = instance.state
+    {
+        let _ = lua.remove_registry_value(key);
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+fn handle_convert(state: &mut WorkerState, plugin: &PluginId, call: TestConvertCall) {
+    let Some(lua) = state.lua.take() else {
+        let _ = call
+            .reply
+            .send(Err(protocol(plugin, "plugin is not loaded")));
+        return;
+    };
+    let result = convert_inner(state, &lua, plugin, call.function);
+    state.lua = Some(lua);
+    let _ = call.reply.send(result);
+}
+
+#[cfg(feature = "test-hooks")]
+fn convert_inner(
+    state: &mut WorkerState,
+    lua: &Lua,
+    plugin: &PluginId,
+    function: String,
+) -> Result<TestConversion, RuntimeError> {
+    let table: Table = match state.plugin_table.as_ref() {
+        Some(key) => lua
+            .registry_value(key)
+            .map_err(|error| protocol(plugin, error.to_string()))?,
+        None => return Err(protocol(plugin, "plugin is not loaded")),
+    };
+    let value: Value = table
+        .raw_get(function.as_str())
+        .map_err(|error| protocol(plugin, error.to_string()))?;
+    let Value::Function(function_value) = value else {
+        return Err(protocol(plugin, format!("{function} is not a function")));
+    };
+    let Some(limits) = limits_for(Phase::Render) else {
+        return Err(protocol(plugin, "Render has no budget row"));
+    };
+    let previous = state.phase.replace(Some(Phase::Render));
+    state.call_meter.reset();
+    let guard = match BudgetGuard::enter(
+        lua,
+        limits,
+        Rc::clone(&state.tripped),
+        Rc::clone(&state.call_meter),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            state.phase.set(previous);
+            return Err(protocol(plugin, error.to_string()));
+        }
+    };
+    let result = function_value.call::<Value>(());
+    let tripped = guard.tripped();
+    drop(guard);
+    state.phase.set(previous);
+    match result {
+        Ok(value) => match convert::convert(&crate::convert::source::MluaSource::new(value)) {
+            Ok(converted) => Ok(TestConversion::Node(converted.node)),
+            Err(rejection) => Ok(TestConversion::Rejected {
+                message: rejection.message,
+            }),
+        },
+        Err(error) => Err(call_failure(plugin, Phase::Render, error, tripped)),
     }
 }
 
@@ -294,7 +528,13 @@ fn test_inner(
                 return Err(protocol(plugin, format!("{phase} has no budget row")));
             };
             let previous = state.phase.replace(Some(phase));
-            let guard = match BudgetGuard::enter(lua, limits, Rc::clone(&state.tripped)) {
+            state.call_meter.reset();
+            let guard = match BudgetGuard::enter(
+                lua,
+                limits,
+                Rc::clone(&state.tripped),
+                Rc::clone(&state.call_meter),
+            ) {
                 Ok(guard) => guard,
                 Err(error) => {
                     state.phase.set(previous);
@@ -441,15 +681,6 @@ fn test_cmp(left: &TestValue, right: &TestValue) -> std::cmp::Ordering {
     }
 }
 
-fn next_request(queue: &mut VecDeque<Queued>) -> Option<Queued> {
-    let index = queue
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, queued)| (queued.class.priority(), queued.arrival))
-        .map(|(index, _)| index)?;
-    queue.remove(index)
-}
-
 fn handle(
     state: &mut WorkerState,
     plugin: &PluginId,
@@ -462,18 +693,882 @@ fn handle(
         Request::Load => load(state, plugin, dir, entry, shared),
         Request::Reload => reload(state, plugin, dir, entry, shared),
         Request::Matches(request) => matches(state, plugin, shared, request),
+        Request::Init(request) => init(state, plugin, shared, request),
+        Request::Render(request) => render(state, plugin, shared, request),
+        Request::Update(request) => update(state, plugin, shared, request),
+        Request::Scrape(batch) => scrape(state, plugin, shared, batch),
         Request::Shutdown => {
+            state.instance = None;
             state.plugin_table = None;
             state.views.clear();
             state.lua = None;
             set_status(shared, plugin, LoadStatus::Stopped);
             Ok(Reply::Stopped)
         }
-        other => Err(protocol(
-            plugin,
-            format!("{} is not supported yet", other.kind()),
-        )),
     }
+}
+
+/// The worker's answer to `init`.
+fn init(
+    state: &mut WorkerState,
+    plugin: &PluginId,
+    shared: &Arc<Shared>,
+    request: crate::protocol::InitRequest,
+) -> Result<Reply, RuntimeError> {
+    // R6.8: an `Init` whose View_Instance has ended is answered cancelled
+    // without running Lua. The Runtime stores the live id before it sends
+    // `Init`, so a mismatch can only name an ended instance.
+    if shared.live_instance.load(Ordering::SeqCst) != request.instance.get() {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    }
+    if let Some(lua) = state.lua.take() {
+        end_current(state, &lua);
+        state.lua = Some(lua);
+    }
+    let Some(lua) = state.lua.as_ref() else {
+        return Err(protocol(plugin, "plugin is not loaded"));
+    };
+    let Some(view) = state
+        .views
+        .iter()
+        .position(|slot| slot.info.address == request.address)
+    else {
+        return Err(protocol(plugin, "the view is not registered"));
+    };
+    let address = state.views[view].info.address.clone();
+    let function: Function = lua
+        .registry_value(&state.views[view].init)
+        .map_err(|error| protocol(plugin, error.to_string()))?;
+
+    let ctx = Bridge::build_ctx(
+        lua,
+        CtxRequest {
+            location: &request.location,
+            sample: &request.sample,
+        },
+    )
+    .map_err(|error| protocol(plugin, format!("cannot build ctx: {error}")))?;
+
+    let Some(limits) = limits_for(Phase::Init) else {
+        return Err(protocol(plugin, "Init has no budget row"));
+    };
+    let previous = state.phase.replace(Some(Phase::Init));
+    state.call_meter.reset();
+    let guard = match BudgetGuard::enter(
+        lua,
+        limits,
+        Rc::clone(&state.tripped),
+        Rc::clone(&state.call_meter),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            state.phase.set(previous);
+            return Err(protocol(plugin, error.to_string()));
+        }
+    };
+    let result = function.call::<Value>(ctx);
+    let tripped = guard.tripped();
+    drop(guard);
+    state.phase.set(previous);
+
+    match result {
+        Ok(value) => {
+            let key = lua
+                .create_registry_value(value)
+                .map_err(|error| protocol(plugin, error.to_string()))?;
+            state.instance = Some(WorkerInstance {
+                id: request.instance,
+                view,
+                state: Some(key),
+                warned: HashSet::new(),
+                last_render_start: None,
+            });
+            Ok(Reply::Initialised {
+                instance: request.instance,
+            })
+        }
+        Err(error) => {
+            let traceback = traceback_of(&error);
+            let runtime_error = call_failure(plugin, Phase::Init, error, tripped);
+            // The one error Diagnostic of the Failed_Instance (R8.2), recorded
+            // where the Lua traceback is known; the Runtime records none.
+            record_view(
+                shared,
+                plugin,
+                &address,
+                Phase::Init,
+                Severity::Error,
+                first_line(&runtime_error.to_string()),
+                traceback,
+            );
+            Err(runtime_error)
+        }
+    }
+}
+
+/// The worker's answer to `render`.
+fn render(
+    state: &mut WorkerState,
+    plugin: &PluginId,
+    shared: &Arc<Shared>,
+    request: crate::protocol::RenderRequest,
+) -> Result<Reply, RuntimeError> {
+    let Some(lua) = state.lua.as_ref() else {
+        return Err(protocol(plugin, "plugin is not loaded"));
+    };
+    let Some(instance) = state.instance.as_ref() else {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    };
+    if instance.id != request.instance {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    }
+    let view = instance.view;
+    let address = state.views[view].info.address.clone();
+    let function: Function = lua
+        .registry_value(&state.views[view].render)
+        .map_err(|error| protocol(plugin, error.to_string()))?;
+    let state_value = view_state(state, lua);
+    let data_value = data_value(state, lua);
+
+    let Some(limits) = limits_for(Phase::Render) else {
+        return Err(protocol(plugin, "Render has no budget row"));
+    };
+    let now = now_ms();
+    if let Some(instance) = state.instance.as_ref() {
+        let _ = instance;
+    }
+    set_now(state, lua, now);
+    if let Some(instance) = state.instance.as_mut() {
+        instance.last_render_start = Some(Instant::now());
+    }
+
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stats = stats.entry(plugin.clone()).or_default();
+        stats.render += 1;
+        stats.render_starts.push(Instant::now());
+    }
+    let previous = state.phase.replace(Some(Phase::Render));
+    state.call_meter.reset();
+    let guard = match BudgetGuard::enter(
+        lua,
+        limits,
+        Rc::clone(&state.tripped),
+        Rc::clone(&state.call_meter),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            state.phase.set(previous);
+            return Err(protocol(plugin, error.to_string()));
+        }
+    };
+    let result = function.call::<Value>((state_value, data_value));
+    let tripped = guard.tripped();
+    drop(guard);
+    state.phase.set(previous);
+
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let traceback = traceback_of(&error);
+            let runtime_error = call_failure(plugin, Phase::Render, error, tripped);
+            // The one error Diagnostic of the Failed_Instance (R8.2), recorded
+            // where the Lua traceback is known; the Runtime records none.
+            record_view(
+                shared,
+                plugin,
+                &address,
+                Phase::Render,
+                Severity::Error,
+                first_line(&runtime_error.to_string()),
+                traceback,
+            );
+            return Err(runtime_error);
+        }
+    };
+    let converted = match convert::convert(&crate::convert::source::MluaSource::new(value)) {
+        Ok(converted) => converted,
+        Err(rejection) => {
+            record_view(
+                shared,
+                plugin,
+                &address,
+                Phase::Render,
+                Severity::Error,
+                rejection.message.clone(),
+                None,
+            );
+            return Err(protocol(plugin, rejection.message));
+        }
+    };
+    if let Some(instance) = state.instance.as_mut() {
+        for warning in &converted.warnings {
+            let reason = warning_reason(&warning.reason);
+            let key = (warning.path.render(), warning.key.clone(), reason.clone());
+            if instance.warned.insert(key) {
+                let detail = warning
+                    .detail
+                    .as_deref()
+                    .map(|detail| format!(" ({detail})"))
+                    .unwrap_or_default();
+                record_view(
+                    shared,
+                    plugin,
+                    &address,
+                    Phase::Render,
+                    Severity::Warning,
+                    format!(
+                        "{}: `{}`: {reason}{detail}",
+                        warning.path.render(),
+                        warning.key
+                    ),
+                    None,
+                );
+            }
+        }
+    }
+    Ok(Reply::Rendered {
+        instance: request.instance,
+        node: converted.node,
+    })
+}
+
+/// The worker's answer to `update`.
+fn update(
+    state: &mut WorkerState,
+    plugin: &PluginId,
+    shared: &Arc<Shared>,
+    request: crate::protocol::UpdateRequest,
+) -> Result<Reply, RuntimeError> {
+    let Some(lua) = state.lua.as_ref() else {
+        return Err(protocol(plugin, "plugin is not loaded"));
+    };
+    let Some(instance) = state.instance.as_ref() else {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    };
+    if instance.id != request.instance {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    }
+    let view = instance.view;
+    let Some(update_key) = state.views[view].update.as_ref() else {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::NoUpdate,
+        });
+    };
+    let function: Function = lua
+        .registry_value(update_key)
+        .map_err(|error| protocol(plugin, error.to_string()))?;
+    let address = state.views[view].info.address.clone();
+    let state_value = view_state(state, lua);
+    let data_value = data_value(state, lua);
+    let action = crate::convert::action::action_to_lua(lua, &request.action)
+        .map_err(|error| protocol(plugin, error.to_string()))?;
+
+    let Some(limits) = limits_for(Phase::Update) else {
+        return Err(protocol(plugin, "Update has no budget row"));
+    };
+    set_now(state, lua, now_ms());
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.entry(plugin.clone()).or_default().update += 1;
+    }
+    let previous = state.phase.replace(Some(Phase::Update));
+    state.call_meter.reset();
+    let guard = match BudgetGuard::enter(
+        lua,
+        limits,
+        Rc::clone(&state.tripped),
+        Rc::clone(&state.call_meter),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            state.phase.set(previous);
+            return Err(protocol(plugin, error.to_string()));
+        }
+    };
+    let result = function.call::<Value>((state_value, action, data_value));
+    let tripped = guard.tripped();
+    drop(guard);
+    state.phase.set(previous);
+
+    match result {
+        Ok(Value::Nil) => Ok(Reply::Updated {
+            instance: request.instance,
+            state: StateChange::Kept,
+        }),
+        Ok(value) => {
+            let key = lua
+                .create_registry_value(value)
+                .map_err(|error| protocol(plugin, error.to_string()))?;
+            if let Some(instance) = state.instance.as_mut()
+                && let Some(old) = instance.state.replace(key)
+            {
+                let _ = lua.remove_registry_value(old);
+            }
+            Ok(Reply::Updated {
+                instance: request.instance,
+                state: StateChange::Replaced,
+            })
+        }
+        Err(error) => {
+            // A memory breach is a Budget failure like any other (R3.6): the
+            // View_Instance fails instead of staying Ready with a `Raised`.
+            let kind = tripped
+                .or_else(|| crate::sandbox::is_memory_error(&error).then_some(BudgetKind::Memory));
+            if let Some(kind) = kind {
+                record_view(
+                    shared,
+                    plugin,
+                    &address,
+                    Phase::Update,
+                    Severity::Error,
+                    format!("update exceeded its {kind} budget"),
+                    traceback_of(&error),
+                );
+                return Err(RuntimeError::Budget {
+                    plugin: plugin.clone(),
+                    phase: Phase::Update,
+                    kind,
+                });
+            }
+            record_view(
+                shared,
+                plugin,
+                &address,
+                Phase::Update,
+                Severity::Error,
+                format!("update failed: {}", first_line(&error.to_string())),
+                traceback_of(&error),
+            );
+            Ok(Reply::Updated {
+                instance: request.instance,
+                state: StateChange::Raised,
+            })
+        }
+    }
+}
+
+/// Runs one Scrape_Batch (Requirement 19.4, 20, 21).
+fn scrape(
+    state: &mut WorkerState,
+    plugin: &PluginId,
+    shared: &Arc<Shared>,
+    batch: crate::protocol::ScrapeBatch,
+) -> Result<Reply, RuntimeError> {
+    if batch.items.is_empty() {
+        return Err(protocol(plugin, "no View_Instance to scrape"));
+    }
+    let Some(lua) = state.lua.as_ref() else {
+        return Err(protocol(plugin, "plugin is not loaded"));
+    };
+    let (view, address) = match state.instance.as_ref() {
+        Some(instance) if instance.id == batch.instance => (
+            instance.view,
+            state.views[instance.view].info.address.clone(),
+        ),
+        _ => {
+            return Ok(Reply::Skipped {
+                reason: SkipReason::Cancelled,
+            });
+        }
+    };
+    let Some(wants_key) = state.views[view].wants.as_ref() else {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stats = stats.entry(plugin.clone()).or_default();
+        stats.scrapes += 1;
+        if stats.render == 0 {
+            stats.scrape_before_render = true;
+        }
+    }
+    let run_key = state.views[view].run.as_ref();
+    let wants_function: Function = lua
+        .registry_value(wants_key)
+        .map_err(|error| protocol(plugin, error.to_string()))?;
+    let run_function: Option<Function> = match run_key {
+        Some(key) => Some(
+            lua.registry_value(key)
+                .map_err(|error| protocol(plugin, error.to_string()))?,
+        ),
+        None => None,
+    };
+    let Some(spec) = state.views[view].scraper.clone() else {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    };
+    let phase = Rc::clone(&state.phase);
+    let tripped = Rc::clone(&state.tripped);
+    let meter = Rc::clone(&state.call_meter);
+    let mut warned = state.instance.as_mut().map(|instance| &mut instance.warned);
+
+    let tables: Option<mlua::Table> = match &state.bridge.tables {
+        Some(key) => lua.registry_value(key).ok(),
+        None => None,
+    };
+    let mut results = Vec::with_capacity(batch.items.len());
+    let mut consecutive = batch.consecutive_failures;
+    let mut runs = 0_u32;
+    let mut runs_left = batch.runs_left;
+    let mut stopped = None;
+    let warned = &mut warned;
+    for item in &batch.items {
+        if shared.live_instance.load(Ordering::SeqCst) != batch.instance.get() {
+            break;
+        }
+        let entry: mlua::Table = match tables.as_ref().and_then(|tables| {
+            tables
+                .raw_get::<Value>(item.id.as_str())
+                .ok()
+                .and_then(|value| match value {
+                    Value::Table(table) => Some(table),
+                    _ => None,
+                })
+        }) {
+            Some(table) => table,
+            None => match crate::bridge::entry_table(lua, &item.record, None) {
+                Ok(table) => table,
+                Err(error) => {
+                    return Err(protocol(plugin, error.to_string()));
+                }
+            },
+        };
+        let in_data = tables.as_ref().is_some_and(|tables| {
+            matches!(
+                tables.raw_get::<Value>(item.id.as_str()),
+                Ok(Value::Table(_))
+            )
+        });
+
+        let wants = match item.wants {
+            Some(wants) => wants,
+            None => match call_wants(
+                lua,
+                &phase,
+                &tripped,
+                &meter,
+                plugin,
+                shared,
+                &wants_function,
+                &entry,
+            ) {
+                WantsAnswer::Wanted(wanted) => wanted,
+                WantsAnswer::NotWanted => {
+                    results.push(crate::scrape::ScrapeResult {
+                        id: item.id.clone(),
+                        record: item.record.clone(),
+                        outcome: crate::scrape::ScrapeOutcome::NotWanted,
+                        wants: Some(false),
+                        in_data,
+                        cached: false,
+                    });
+                    continue;
+                }
+            },
+        };
+        if !wants {
+            results.push(crate::scrape::ScrapeResult {
+                id: item.id.clone(),
+                record: item.record.clone(),
+                outcome: crate::scrape::ScrapeOutcome::NotWanted,
+                wants: Some(false),
+                in_data,
+                cached: false,
+            });
+            continue;
+        }
+
+        if let Some(cached) = &item.cached {
+            if in_data {
+                let _ = crate::bridge::write_fields(lua, &entry, cached);
+            }
+            results.push(crate::scrape::ScrapeResult {
+                id: item.id.clone(),
+                record: item.record.clone(),
+                outcome: crate::scrape::ScrapeOutcome::Settled(cached.clone()),
+                wants: Some(true),
+                in_data,
+                cached: true,
+            });
+            continue;
+        }
+
+        let Some(run_function) = run_function.as_ref() else {
+            results.push(crate::scrape::ScrapeResult {
+                id: item.id.clone(),
+                record: item.record.clone(),
+                outcome: crate::scrape::ScrapeOutcome::Failed,
+                wants: Some(true),
+                in_data,
+                cached: false,
+            });
+            continue;
+        };
+        runs_left = runs_left.saturating_sub(1);
+        runs += 1;
+        let outcome = call_run(
+            lua,
+            &phase,
+            &tripped,
+            &meter,
+            plugin,
+            shared,
+            run_function,
+            &entry,
+            &spec,
+            &address,
+            warned.as_mut().map(|inner| &mut **inner),
+        );
+        let failed = matches!(outcome, RunAnswer::Failed);
+        if failed && in_data {
+            // A Scrape_Failure gives the entry no fields (R21.2, R22.7).
+            let _ = crate::bridge::write_fields(lua, &entry, &crate::scrape::ScrapedFields::new());
+        }
+        if let RunAnswer::Settled(fields) = &outcome {
+            if in_data {
+                let _ = crate::bridge::write_fields(lua, &entry, fields);
+            }
+            results.push(crate::scrape::ScrapeResult {
+                id: item.id.clone(),
+                record: item.record.clone(),
+                outcome: crate::scrape::ScrapeOutcome::Settled(fields.clone()),
+                wants: Some(true),
+                in_data,
+                cached: false,
+            });
+        } else {
+            results.push(crate::scrape::ScrapeResult {
+                id: item.id.clone(),
+                record: item.record.clone(),
+                outcome: crate::scrape::ScrapeOutcome::Failed,
+                wants: Some(true),
+                in_data,
+                cached: false,
+            });
+        }
+        if failed {
+            consecutive = consecutive.saturating_add(1);
+        } else {
+            consecutive = 0;
+        }
+        if consecutive >= crate::scrape::job::FAILURE_LIMIT {
+            stopped = Some(crate::scrape::ScrapeStop::Failures);
+            break;
+        }
+        if runs_left == 0 {
+            stopped = Some(crate::scrape::ScrapeStop::Limit);
+            break;
+        }
+    }
+
+    Ok(Reply::Scraped(crate::scrape::ScrapeReport {
+        instance: batch.instance,
+        results,
+        stopped,
+        consecutive_failures: consecutive,
+        runs,
+    }))
+}
+
+enum WantsAnswer {
+    Wanted(bool),
+    NotWanted,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_wants(
+    lua: &Lua,
+    phase: &Rc<Cell<Option<Phase>>>,
+    tripped: &Rc<Cell<Option<BudgetKind>>>,
+    meter: &Rc<CallMeter>,
+    plugin: &PluginId,
+    shared: &Arc<Shared>,
+    function: &Function,
+    entry: &mlua::Table,
+) -> WantsAnswer {
+    let Some(limits) = limits_for(Phase::ScrapeWants) else {
+        return WantsAnswer::NotWanted;
+    };
+    let previous = phase.replace(Some(Phase::ScrapeWants));
+    meter.reset();
+    let guard = match BudgetGuard::enter(lua, limits, Rc::clone(tripped), Rc::clone(meter)) {
+        Ok(guard) => guard,
+        Err(_) => {
+            phase.set(previous);
+            return WantsAnswer::NotWanted;
+        }
+    };
+    let result = function.call::<Value>(entry.clone());
+    let tripped = guard.tripped();
+    drop(guard);
+    phase.set(previous);
+    let answer = match result {
+        Ok(Value::Boolean(value)) if tripped.is_none() => WantsAnswer::Wanted(value),
+        _ => {
+            record_scrape_warning(
+                shared,
+                plugin,
+                "`wants` failed, breached its budget or returned a non-boolean; treated as not wanted",
+            );
+            WantsAnswer::NotWanted
+        }
+    };
+    // The counter means "the call ran and was answered", so a test that polls
+    // it sees any warning this call recorded (review nit: it used to tick
+    // before the call, racing the warning write).
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.entry(plugin.clone()).or_default().wants += 1;
+    }
+    answer
+}
+
+enum RunAnswer {
+    Settled(crate::scrape::ScrapedFields),
+    Failed,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_run(
+    lua: &Lua,
+    phase: &Rc<Cell<Option<Phase>>>,
+    tripped_state: &Rc<Cell<Option<BudgetKind>>>,
+    meter: &Rc<CallMeter>,
+    plugin: &PluginId,
+    shared: &Arc<Shared>,
+    function: &Function,
+    entry: &mlua::Table,
+    spec: &crate::scrape::spec::ScraperSpec,
+    address: &crate::view::ViewAddress,
+    mut warned: Option<&mut HashSet<(String, String, String)>>,
+) -> RunAnswer {
+    let Some(limits) = limits_for(Phase::ScrapeRun) else {
+        return RunAnswer::Failed;
+    };
+    let previous = phase.replace(Some(Phase::ScrapeRun));
+    meter.reset();
+    let guard = match BudgetGuard::enter(lua, limits, Rc::clone(tripped_state), Rc::clone(meter)) {
+        Ok(guard) => guard,
+        Err(_) => {
+            phase.set(previous);
+            return RunAnswer::Failed;
+        }
+    };
+    let result = function.call::<Value>(entry.clone());
+    let tripped = guard.tripped();
+    let read_exceeded = meter.read_exceeded.get();
+    drop(guard);
+    phase.set(previous);
+    // The counter means "the call ran and was answered", so a test that polls
+    // it sees any warning this call recorded.
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.entry(plugin.clone()).or_default().run += 1;
+    }
+
+    if tripped.is_some() || read_exceeded {
+        record_scrape_warning(
+            shared,
+            plugin,
+            if read_exceeded {
+                "`run` read more than 4 MiB; the entry was not scraped"
+            } else {
+                "`run` exceeded its budget; the entry was not scraped"
+            },
+        );
+        return RunAnswer::Failed;
+    }
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => {
+            record_scrape_warning(
+                shared,
+                plugin,
+                &format!("`run` failed: {}", first_line(&error.to_string())),
+            );
+            return RunAnswer::Failed;
+        }
+    };
+    match value {
+        Value::Nil => RunAnswer::Settled(crate::scrape::ScrapedFields::new()),
+        Value::Table(_) => {
+            let source = crate::convert::source::MluaSource::new(value);
+            let validated = crate::scrape::fields::validate(&source, spec);
+            for (field, reason) in &validated.drops {
+                let key = (
+                    "scrape".to_owned(),
+                    field.clone(),
+                    reason.as_str().to_owned(),
+                );
+                let fresh = warned
+                    .as_deref_mut()
+                    .map(|warned| warned.insert(key))
+                    .unwrap_or(false);
+                if fresh {
+                    record_view(
+                        shared,
+                        plugin,
+                        address,
+                        Phase::ScrapeRun,
+                        Severity::Warning,
+                        format!("field {field:?} dropped: {}", reason.as_str()),
+                        None,
+                    );
+                }
+            }
+            RunAnswer::Settled(validated.fields)
+        }
+        other => {
+            record_scrape_warning(
+                shared,
+                plugin,
+                &format!("`run` returned {}, not nil or a table", other.type_name()),
+            );
+            RunAnswer::Failed
+        }
+    }
+}
+
+fn record_scrape_warning(shared: &Shared, plugin: &PluginId, message: &str) {
+    crate::runtime::record(shared, plugin, Severity::Warning, message);
+}
+
+fn end_current(state: &mut WorkerState, lua: &Lua) {
+    if let Some(instance) = state.instance.take()
+        && let Some(key) = instance.state
+    {
+        let _ = lua.remove_registry_value(key);
+    }
+}
+
+fn view_state(state: &WorkerState, lua: &Lua) -> Value {
+    let Some(instance) = state.instance.as_ref() else {
+        return Value::Nil;
+    };
+    match &instance.state {
+        Some(key) => lua.registry_value::<Value>(key).unwrap_or(Value::Nil),
+        None => Value::Nil,
+    }
+}
+
+fn data_value(state: &WorkerState, lua: &Lua) -> Value {
+    match &state.bridge.data {
+        Some(key) => lua.registry_value::<Value>(key).unwrap_or(Value::Nil),
+        None => Value::Nil,
+    }
+}
+
+fn set_now(state: &WorkerState, lua: &Lua, now: i64) {
+    if let Some(key) = state.bridge.data.as_ref()
+        && let Ok(data) = lua.registry_value::<mlua::Table>(key)
+    {
+        let _ = data.raw_set("now", now);
+    }
+}
+
+fn call_failure(
+    plugin: &PluginId,
+    phase: Phase,
+    error: mlua::Error,
+    tripped: Option<BudgetKind>,
+) -> RuntimeError {
+    let kind =
+        tripped.or_else(|| crate::sandbox::is_memory_error(&error).then_some(BudgetKind::Memory));
+    if let Some(kind) = kind {
+        return RuntimeError::Budget {
+            plugin: plugin.clone(),
+            phase,
+            kind,
+        };
+    }
+    protocol(plugin, first_line(&error.to_string()))
+}
+
+fn warning_reason(reason: &WarningReason) -> String {
+    match reason {
+        WarningReason::UnknownKey => "unknown property".to_owned(),
+        WarningReason::NonStringKey(name) => format!("non-string key of type {name}"),
+        WarningReason::InvalidUtf8 => "invalid UTF-8 was replaced".to_owned(),
+        WarningReason::ValueCleared => "the value matches no option and was cleared".to_owned(),
+        WarningReason::SequenceIgnored => "values in the sequence part were ignored".to_owned(),
+        WarningReason::ActionTooLarge => {
+            "the action is over the 4,096-byte limit and was dropped".to_owned()
+        }
+        WarningReason::NameColumnMoved => "the `name` column was moved first".to_owned(),
+        WarningReason::NameColumnInserted => "a `name` column was inserted first".to_owned(),
+    }
+}
+
+fn record_view(
+    shared: &Shared,
+    plugin: &PluginId,
+    address: &crate::view::ViewAddress,
+    phase: Phase,
+    severity: Severity,
+    message: String,
+    traceback: Option<String>,
+) {
+    let diagnostic = Diagnostic::for_plugin(plugin, Some(phase), severity, message)
+        .with_view(address.view().as_str())
+        .with_traceback(traceback);
+    shared
+        .diagnostics
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .record(plugin, diagnostic);
+}
+
+fn first_line(message: &str) -> String {
+    let line = message.lines().next().unwrap_or("");
+    let mut limited = String::new();
+    for character in line.chars() {
+        if limited.len() + character.len_utf8() > 256 {
+            break;
+        }
+        limited.push(character);
+    }
+    limited
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn matches(
@@ -518,7 +1613,13 @@ fn matches(
         };
 
         phase.set(Some(Phase::Matches));
-        let guard = match BudgetGuard::enter(lua, limits, Rc::clone(&tripped)) {
+        state.call_meter.reset();
+        let guard = match BudgetGuard::enter(
+            lua,
+            limits,
+            Rc::clone(&tripped),
+            Rc::clone(&state.call_meter),
+        ) {
             Ok(guard) => guard,
             Err(error) => {
                 phase.set(None);
@@ -641,6 +1742,10 @@ fn reload(
     state.plugin_table = None;
     state.views.clear();
     state.lua = None;
+    // The old View_Instance's `view` index points into the old view list and
+    // its View_State belongs to the dropped Lua state; a late Render, Update
+    // or Scrape for it must be answered cancelled, never run (R5.4).
+    state.instance = None;
     // The bridge holds RegistryKeys of the Lua state being dropped; a Data
     // patch that lands before the next Snapshot would fail against them.
     state.bridge = Bridge::default();
@@ -665,6 +1770,8 @@ fn load_fresh(
         ids: Arc::clone(&shared.ids),
         fs: shared.fs.clone(),
         tripped: Rc::clone(&state.tripped),
+        call_meter: Rc::clone(&state.call_meter),
+        zone: shared.zone.clone(),
         test_hooks: state.test_hooks,
     };
 
@@ -693,7 +1800,13 @@ fn load_fresh(
     };
 
     state.phase.set(Some(Phase::Load));
-    let guard = match BudgetGuard::enter(&lua, limits, Rc::clone(&state.tripped)) {
+    state.call_meter.reset();
+    let guard = match BudgetGuard::enter(
+        &lua,
+        limits,
+        Rc::clone(&state.tripped),
+        Rc::clone(&state.call_meter),
+    ) {
         Ok(guard) => guard,
         Err(error) => {
             state.phase.set(None);
@@ -738,6 +1851,22 @@ fn load_fresh(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(plugin.clone(), validated.infos);
+            {
+                let mut updatable = shared
+                    .updatable
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                updatable.retain(|address| address.plugin() != plugin);
+                updatable.extend(validated.updatable);
+            }
+            {
+                let mut scrapers = shared
+                    .scrapers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scrapers.retain(|address, _| address.plugin() != plugin);
+                scrapers.extend(validated.scrapers);
+            }
             state.lua = Some(lua);
             set_status(shared, plugin, LoadStatus::Loaded);
             Ok(())

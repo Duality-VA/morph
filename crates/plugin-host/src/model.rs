@@ -18,20 +18,20 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// A [`FilterMatcher`] that lowercases the filter once, for bulk use.
+    /// A [`FilterMatcher`] that keeps the query unchanged for `name_matches`.
     pub(crate) fn matcher(&self) -> FilterMatcher {
         FilterMatcher {
             show_hidden: self.show_hidden,
-            needle: (!self.name.is_empty()).then(|| self.name.to_lowercase()),
+            query: self.name.clone(),
         }
     }
 }
 
-/// [`Filters`] with the name filter lowercased once, for iterating many entries.
+/// [`Filters`] with the name query kept as the Caller sent it.
 #[derive(Clone, Debug)]
 pub(crate) struct FilterMatcher {
     show_hidden: bool,
-    needle: Option<String>,
+    query: String,
 }
 
 impl FilterMatcher {
@@ -40,10 +40,7 @@ impl FilterMatcher {
         if entry.hidden && !self.show_hidden {
             return false;
         }
-        match self.needle.as_deref() {
-            None => true,
-            Some(needle) => entry.display_name.to_lowercase().contains(needle),
-        }
+        view_model::filter::name_matches(&entry.display_name, &self.query)
     }
 }
 
@@ -324,14 +321,22 @@ impl TestEntryModel {
     pub fn is_empty(&self) -> bool {
         self.model.len() == 0
     }
+    /// The visible Session_Ids under `filters`.
+    pub fn visible(&self, filters: &Filters) -> Vec<String> {
+        self.model
+            .visible(&filters.matcher())
+            .into_iter()
+            .map(|id| id.as_str().to_owned())
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use engine_core::{ProviderId, Timestamp, VfsPath};
     use proptest::prelude::*;
 
     use super::*;
+    use engine_core::{ProviderId, VfsPath};
 
     fn path(name: &str) -> VfsPath {
         VfsPath::new(
@@ -509,6 +514,34 @@ mod tests {
     }
 
     #[test]
+    fn the_name_filter_trims_the_query() {
+        let mut model = EntryModel::new();
+        model.upsert(id("e1"), entry("Readme.md", EntryKind::File));
+        let filters = Filters {
+            name: " read ".to_owned(),
+            ..Filters::default()
+        };
+        assert_eq!(model.visible(&filters.matcher()), vec![id("e1")]);
+
+        let spaces = Filters {
+            name: " \t\n".to_owned(),
+            ..Filters::default()
+        };
+        assert_eq!(model.visible(&spaces.matcher()), vec![id("e1")]);
+    }
+
+    #[test]
+    fn the_name_filter_matches_per_character_lowercase() {
+        let mut model = EntryModel::new();
+        model.upsert(id("e1"), entry("ΑΣ", EntryKind::File));
+        let filters = Filters {
+            name: "Σ".to_owned(),
+            ..Filters::default()
+        };
+        assert_eq!(model.visible(&filters.matcher()), vec![id("e1")]);
+    }
+
+    #[test]
     fn an_empty_name_filter_matches_everything() {
         let mut model = EntryModel::new();
         model.upsert(id("e1"), entry("a", EntryKind::File));
@@ -657,10 +690,5 @@ mod tests {
             };
             prop_assert_eq!(record.ext, expected);
         }
-    }
-
-    #[allow(dead_code)]
-    fn timestamp(millis: i64) -> Timestamp {
-        Timestamp::from_millis(millis)
     }
 }

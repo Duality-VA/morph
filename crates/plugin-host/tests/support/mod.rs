@@ -41,6 +41,27 @@ impl Harness {
         }
     }
 
+    /// A Vfs that delays every call by `delay` before delegating to `platform`.
+    pub fn delaying(platform: FakePlatform, delay: std::time::Duration) -> Self {
+        let platform = Arc::new(platform);
+        let provider = ProviderId::new("fake");
+        let local: Arc<LocalFs<FakePlatform>> = Arc::new(LocalFs::new(provider.clone(), platform));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let vfs: Arc<dyn Vfs> = Arc::new(DelayingVfs {
+            inner: local,
+            calls: Arc::clone(&calls),
+            delay,
+        });
+        let runtime = runtime();
+        let handle = runtime.handle().clone();
+        Self {
+            access: FsAccess { vfs, handle },
+            _runtime: runtime,
+            provider,
+            calls,
+        }
+    }
+
     /// A Vfs that stalls its first call and then delegates to `platform`.
     pub fn stalling_once(platform: FakePlatform) -> Self {
         let platform = Arc::new(platform);
@@ -120,6 +141,57 @@ struct StallingOnceVfs {
     inner: Arc<dyn Vfs>,
     calls: Arc<AtomicUsize>,
     stalled: AtomicBool,
+}
+
+struct DelayingVfs {
+    inner: Arc<dyn Vfs>,
+    calls: Arc<AtomicUsize>,
+    delay: std::time::Duration,
+}
+
+impl DelayingVfs {
+    fn count(&self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn slow(&self) {
+        tokio::time::sleep(self.delay).await;
+    }
+}
+
+#[async_trait]
+impl Vfs for DelayingVfs {
+    fn provider_id(&self) -> &ProviderId {
+        self.inner.provider_id()
+    }
+
+    async fn roots(&self) -> Result<Vec<Root>> {
+        self.count();
+        self.slow().await;
+        self.inner.roots().await
+    }
+
+    async fn list(&self, path: &VfsPath, options: ListOptions) -> Result<DirectoryPage> {
+        self.count();
+        self.slow().await;
+        self.inner.list(path, options).await
+    }
+
+    async fn stat(&self, path: &VfsPath) -> Result<Entry> {
+        self.count();
+        self.slow().await;
+        self.inner.stat(path).await
+    }
+
+    async fn read(&self, path: &VfsPath, options: ReadOptions) -> Result<FileReadResult> {
+        self.count();
+        self.slow().await;
+        self.inner.read(path, options).await
+    }
+
+    async fn watch(&self, path: &VfsPath, options: WatchOptions) -> Result<WatchHandle> {
+        self.inner.watch(path, options).await
+    }
 }
 
 impl StallingOnceVfs {

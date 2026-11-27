@@ -242,7 +242,7 @@ mod tests {
         ViewInfo {
             address,
             title: "T".to_owned(),
-            icon: None,
+            icon: view_model::icon::IconName::Views,
         }
     }
 

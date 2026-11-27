@@ -1,0 +1,15 @@
+//! The Converter: a Lua Definition or scraper result into owned values.
+//!
+//! The module reads Lua through the [`source::Source`] trait, so the same rules
+//! run over a real `mlua` value or an owned tree. Action tables live in
+//! [`action`]; the Element walk lives in [`elements`].
+
+pub(crate) mod action;
+pub(crate) mod elements;
+pub(crate) mod path;
+pub(crate) mod source;
+
+pub(crate) use elements::convert;
+
+#[cfg(test)]
+mod tests;
