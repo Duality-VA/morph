@@ -403,12 +403,25 @@ Observed on this Linux host, re-run after the PR #12 review fixes:
   across the workspace. `view-host` ran 141 unit tests, 4 asset tests, 6 headless
   tests, 11 overlay tests and 7 primitive tests; the performance test is `ignored`
   by design.
-- Windows: the pre-review run passed through the developer's Windows machine, run
-  from Linux with `node tests/windows/windows-test.mjs test` on commit `c538441`.
-  Job `20261127-123711-test`: **967 passed, 3 ignored, exit 0** (the reviewer's host
-  reported **975** at the same commit; see the count-reconciliation note below).
-  The post-review rerun is pending — the machine was busy with another agent — and
-  must be recorded here once it has run.
+- Windows: post-review, run from Linux through the developer's Windows machine in
+  the MOR-24 worktree (`hc` session `windows/t5`, `D:\Projects\morph\worktrees\MOR-24`)
+  at `ddd916a`:
+  - `cargo test --workspace --no-fail-fast`: **995 passed, 0 failed, 3 ignored,
+    exit 0** (summed from the per-target `test result` lines in job
+    `20261127-135257-run`). `view-host` ran 141 unit, 4 asset, 6 headless,
+    11 overlay and 7 primitive tests — the same split as Linux.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0 (job
+    `20261127-135833-run`). The only output is the `crates/app` manifest's
+    pre-existing "unused dependency" warnings, which are cargo warnings and not
+    lint errors.
+  - The Recycle Bin group was not run, as required.
+- Windows pre-review, for the record: job `20261127-123711-test` on `c538441`
+  summarised **967 passed, 3 ignored, exit 0**; the reviewer's own host reported
+  **975** at the same commit. The 8-test gap is the runner summary's known
+  counting difference (the same as MOR-22's 878 vs 886): the per-target summary
+  undercounts by eight while the raw `test result` lines add up to 975. After the
+  review fixes the raw sum is 995 = 967 + 20 new `view-host` tests + the same 8,
+  so both numbers are consistent.
 - Accepted deviation (Requirement 1.3): `crates/view-host/Cargo.toml` enables
   the existing `iced` `advanced` feature, which the OverflowGuard's `Widget`
   impl needs. It adds no dependency or workspace member, so Requirement 1.3
@@ -493,11 +506,12 @@ Review verdict was **request changes**; every finding is addressed:
   12.4 (reducer totality with overlays) now has its dedicated property. The separate
   `.kiro/specs/view-primitives/` directory is an accepted deviation: it avoids
   colliding with MOR-23's spec work.
-- **Windows count reconciliation:** the reviewer's host reports **975 passed** at
-  `c538441` where the Windows runner's summary records **967** — the same harness
-  counting difference seen in MOR-22 (878 vs 886). The runner summarises per-target
-  suites, so the record keeps the runner's number and this note the reviewer's. The
-  post-fix Windows rerun (pending, the machine was busy) will record both numbers.
+- **Windows count reconciliation:** the pre-review Windows run summarises **967**
+  where the reviewer's host reports **975** at the same commit (`c538441`) — the
+  runner's per-target summary undercounts by eight, the same difference seen in
+  MOR-22 (878 vs 886). The post-review raw `test result` sum, 995, is exactly
+  967 + the 20 added `view-host` tests + that same eight, so the record above
+  carries both the runner summary and the raw sum.
 
 ## Notes
 
