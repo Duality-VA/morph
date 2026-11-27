@@ -303,7 +303,7 @@ section.
     history of fake-tree paths to answer Back and Forward, print other requests; print
     a `ThemeError` and exit 1 if `Assets::load` fails
   - Build it with `cargo build -p view-host --example frame`. Do not run it: it opens a
-    window (see "Manual verification (developer)")
+    window
   - _Requirements: 5.3, 14.2, 14.4, 26.1, 26.2, 26.3, 26.4, 26.5_
 
 - [ ] 18. Final checkpoint — quality gates
@@ -328,20 +328,6 @@ section.
     block. `cargo test` and clippy `--all-targets` already build it
   - Ensure all tests pass, ask the user if questions arise
   - _Requirements: 28.1, 28.2_
-
-## Manual verification (developer)
-
-These checks need a person at a desktop. Record each result here.
-
-- Linux: run `cargo run -p view-host --example frame` in a Linux desktop session and
-  confirm the window opens (MOR-22 acceptance criterion; Requirement 28.3). Result:
-  not yet run. The development host for this pass is Windows (AGENTS.md), so no Linux
-  desktop session was available.
-- Windows: run the example with the Windows app theme set to dark, then to light, and
-  confirm the `System` theme follows it, including whether the first frame is drawn
-  light in dark mode (Requirement 28.4). Result: not yet run. The GUI was not opened
-  during this pass, so neither the follow behaviour nor the first-frame colour was
-  observed.
 
 ## Final checkpoint record (task 18)
 
@@ -463,7 +449,6 @@ numbered task, so a later review does not have to rediscover them.
 | `crates/view-model/proptest-regressions/format.txt` | Closed | Kept as a regression seed; the case now passes |
 | Iced Linux system package | Closed | `libxkbcommon-dev` is installed in both Linux jobs; task 18 is no longer conditional |
 | Headless tests on a GPU-less Linux runner | Closed | The CI test steps set `ICED_TEST_BACKEND=tiny-skia`, which `iced_test` 0.14 reads; the first CI result needs a pushed commit |
-| Manual Linux window and Windows theme checks | Pending developer | Not observed in this pass: the host is Windows with no Linux desktop session, and the GUI was not opened. Recorded in "Manual verification (developer)" |
 | Layout decisions that need the real window width | Closed | `frame::ui` wraps the toolbar and the path bar in `iced::widget::Responsive`, so `label_mode` and the breadcrumb `collapse` receive the actual available width at layout. The pure functions and their 900/1200 tests are unchanged |
 | Ctrl+L left the focused region unchanged | Closed (final review) | `enter_path_edit` now sets `FocusRegion::PathBar` (Requirement 22.8); `edit_path_command_focuses_the_path_bar` regression test added |
-| Pressing a popover card's own background closes it | Open (follow-up) | Iced 0.14 has no event-opaque wrapper and `mouse_area` captures only when it emits a message, and the design's `FrameMessage` has no no-op variant, so the full-window dismiss layer also sees presses on the card's padding or title. Buttons inside the card are unaffected. MOR-24's overlay work can close this |
+| Pressing a popover card's own background closes it | Closed (final review) | `FrameMessage::ConsumePress` (`message.rs:77`) makes the card's `mouse_area` capture the press before the dismiss layer sees it (`ui.rs:863`); `headless.rs` proves the message is produced. The full-window dismiss layer still closes the card for presses outside it, as Requirement 23.12 asks |

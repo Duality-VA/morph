@@ -31,7 +31,7 @@ use crate::frame::message::{Effect, FieldSlot, FrameMessage};
 use crate::frame::metrics;
 use crate::frame::places::{current_place, sections};
 use crate::frame::state::{
-    FocusRegion, FrameState, OperationStatus, PlaceKind, Popover, ViewChoice,
+    FocusRegion, FrameState, OperationStatus, PlaceKind, Popover, ViewChoice, WatchState,
 };
 use crate::frame::status;
 use crate::frame::toolbar::{self, LabelMode, ToolbarControl, ToolbarGroup};
@@ -396,8 +396,12 @@ fn crumb_row<'a>(
         .iter()
         .enumerate()
         .filter(|(index, _)| collapsed.hidden.contains(index))
-        .map(|(_, crumb)| HiddenCrumb {
+        .map(|(index, crumb)| HiddenCrumb {
             label: crumb.label.clone(),
+            parent: index
+                .checked_sub(1)
+                .and_then(|parent| crumbs.get(parent))
+                .map(|parent| parent.label.clone()),
             depth: crumb.depth,
         })
         .collect::<Vec<_>>();
@@ -485,16 +489,21 @@ fn crumb_separator<'a>(assets: &'a Assets, palette: Palette) -> Element<'a, Fram
 ///
 /// The depth travels with the label so two folders that share a name stay
 /// distinguishable: resolving the choice by label alone would send the first
-/// match and navigate to the wrong folder.
+/// match and navigate to the wrong folder. The parent name is shown so the menu
+/// never presents two identical rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HiddenCrumb {
     label: String,
+    parent: Option<String>,
     depth: usize,
 }
 
 impl fmt::Display for HiddenCrumb {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.label)
+        match &self.parent {
+            Some(parent) => write!(formatter, "{} — in {parent}", self.label),
+            None => formatter.write_str(&self.label),
+        }
     }
 }
 
@@ -751,7 +760,7 @@ fn status_view<'a>(
     }
 
     if let Some((label, reason)) = status::watch_indicator(&state.pane.watch) {
-        if label == "Live" {
+        if matches!(state.pane.watch, WatchState::Live) {
             right.push(status_dot(col(palette, ColorToken::Success)));
             right.push(text(label).size(size).color(muted).into());
         } else {
@@ -832,15 +841,7 @@ fn status_dot<'a>(color: Color) -> Element<'a, FrameMessage> {
 }
 
 fn operation_progress(operation: &OperationStatus) -> f32 {
-    let value = if operation.bytes_total > 0 {
-        operation.bytes_done as f32 * 100.0 / operation.bytes_total as f32
-    } else if operation.items_total > 0 {
-        operation.items_done as f32 * 100.0 / operation.items_total as f32
-    } else {
-        0.0
-    };
-
-    value.clamp(0.0, 100.0)
+    status::operation_percentage(operation).map_or(0.0, |percentage| percentage as f32)
 }
 
 fn popover_view<'a>(
@@ -1265,17 +1266,30 @@ mod tests {
     fn hidden_crumbs_with_equal_labels_keep_their_own_depth() {
         let shallow = HiddenCrumb {
             label: "x".to_owned(),
+            parent: Some("docs".to_owned()),
             depth: 2,
         };
         let deep = HiddenCrumb {
             label: "x".to_owned(),
+            parent: Some("archive".to_owned()),
             depth: 3,
         };
 
-        assert_eq!(shallow.to_string(), "x");
-        assert_eq!(deep.to_string(), "x");
+        assert_eq!(shallow.to_string(), "x — in docs");
+        assert_eq!(deep.to_string(), "x — in archive");
         assert_ne!(shallow, deep);
         assert_eq!(shallow.message(), FrameMessage::CrumbPressed { depth: 2 });
         assert_eq!(deep.message(), FrameMessage::CrumbPressed { depth: 3 });
+    }
+
+    #[test]
+    fn a_hidden_first_crumb_shows_no_parent() {
+        let crumb = HiddenCrumb {
+            label: "Home".to_owned(),
+            parent: None,
+            depth: 0,
+        };
+
+        assert_eq!(crumb.to_string(), "Home");
     }
 }

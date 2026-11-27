@@ -3,10 +3,10 @@
 use iced::border::Border;
 use iced::theme::Palette as IcedPalette;
 use iced::widget::rule::{self, FillMode};
-use iced::widget::{button, container, progress_bar, svg, text_input};
+use iced::widget::{button, container, progress_bar, text_input};
 use iced::{Background, Color, Shadow, Theme, Vector};
 use view_model::palette::{Palette, ThemeMode};
-use view_model::tokens::{ColorToken, Radius, Rgb, Tone, radius_px};
+use view_model::tokens::{ColorToken, Radius, Rgb, radius_px};
 
 /// Converts a view-model colour to an Iced colour.
 pub fn color(rgb: Rgb) -> Color {
@@ -267,23 +267,5 @@ pub fn divider(palette: Palette, dragging: bool) -> impl Fn(&Theme) -> rule::Sty
         radius: 0.0.into(),
         fill_mode: FillMode::Full,
         snap: true,
-    }
-}
-
-/// The style of a focused region ring.
-pub fn region_focus_ring(palette: Palette) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        text_color: None,
-        background: None,
-        border: rounded(color(palette.get(ColorToken::Accent)), 2.0, Radius::Sm),
-        shadow: Shadow::default(),
-        snap: true,
-    }
-}
-
-/// The style of an icon.
-pub fn icon(palette: Palette, tone: Tone) -> svg::Style {
-    svg::Style {
-        color: Some(color(palette.get(tone.color()))),
     }
 }

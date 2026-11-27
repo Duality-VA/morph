@@ -48,7 +48,8 @@ pub fn operation_text(operation: &OperationStatus, queued: u32) -> String {
     text
 }
 
-fn operation_percentage(operation: &OperationStatus) -> Option<u32> {
+/// The operation's percentage, from bytes when known and items otherwise.
+pub(crate) fn operation_percentage(operation: &OperationStatus) -> Option<u32> {
     let percentage = if operation.bytes_total > 0 {
         u128::from(operation.bytes_done) * 100 / u128::from(operation.bytes_total)
     } else if operation.items_total > 0 {
