@@ -2,13 +2,17 @@
 //!
 //! Why this file exists: it is the crate's only public surface; everything else stays private so no mlua type, platform handle or file descriptor can leak out.
 //!
-//! `plugin-host` discovers Lua view plugins, validates their manifests, and — in
-//! later slices — runs each plugin on its own thread inside a sandbox. No `mlua`
-//! type, raw platform handle, or open file descriptor appears in this crate's
-//! public API (`plugin.md` §13, `tech.md`).
+//! `plugin-host` discovers Lua view plugins, validates their manifests, and
+//! runs each plugin on its own thread inside a sandbox: scoring, Data, view
+//! instances, rendering, actions and scrapers all cross the typed request
+//! boundary this crate owns. No `mlua` type, raw platform handle, or open
+//! file descriptor appears in this crate's public API (`plugin.md` §13,
+//! `tech.md`).
 //!
-//! The architecture is `docs/specs/plugin.md`; the implementation plan is
-//! `.kiro/specs/plugin-runtime/tasks.md`.
+//! The architecture is `docs/specs/plugin.md`; the implementation plans are
+//! the specs under `.kiro/specs/` — `plugin-runtime` (MOR-19),
+//! `plugin-data-bridge` (MOR-20) and `plugin-render-actions-scrapers`
+//! (MOR-21).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

@@ -100,6 +100,9 @@ pub(crate) struct ScrapeResult {
     pub(crate) wants: Option<bool>,
     /// Whether the entry still has an Entry_Table in Data.
     pub(crate) in_data: bool,
+    /// Whether the fields came from the Scrape_Cache instead of a `run` call
+    /// (R21.3: a hit neither adds to nor resets the failure count).
+    pub(crate) cached: bool,
 }
 
 /// The worker's answer to one Scrape_Batch.

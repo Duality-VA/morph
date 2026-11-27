@@ -277,10 +277,20 @@ impl Runtime {
                     outcome: ActionOutcome::QueuedForUpdate,
                     events: Vec::new(),
                 }),
-                None => Ok(Delivery {
-                    outcome: ActionOutcome::Dropped(DropReason::Stale),
-                    events: Vec::new(),
-                }),
+                None => {
+                    // The checks accepted the action, but the Update Request
+                    // could not be sent, so the action was lost. None of the
+                    // documented drop reasons covers a lost action, so the
+                    // call refuses with `RuntimeError::Protocol` instead of
+                    // reporting a drop (R25.3's outcome list stays exact).
+                    Err(protocol(
+                        &crate::manifest::PluginId::from_validated("runtime".to_owned()),
+                        format!(
+                            "the Update Request for view instance {} could not be sent; the action was lost",
+                            instance.get()
+                        ),
+                    ))
+                }
             },
         }
     }
@@ -395,7 +405,7 @@ mod tests {
         #[test]
         fn every_delivery_gets_exactly_one_decision(
             host in any::<bool>(),
-            action_type in "[a-z.]{0,10}",
+            action_type in "[a-z.]{1,10}",
             instance_valid in any::<bool>(),
             render_matches in any::<bool>(),
             size in 0_usize..8_000,
@@ -403,14 +413,17 @@ mod tests {
             has_update in any::<bool>(),
             withheld in any::<bool>(),
         ) {
+            // The generated type decides the route: a `host.` name that is
+            // neither `host.open` with an id nor `host.select` with ids is
+            // rejected, and anything else is a plugin action.
             let route = if host {
                 ActionRoute::Host(HostAction::Open {
                     id: view_model::action::SessionId::new("e1"),
                 })
             } else {
-                let _ = &action_type;
-                action("plugin.action").route()
+                action(&action_type).route()
             };
+            let is_host_table = matches!(route, ActionRoute::Host(_));
             let decision = decide(&input(
                 &route,
                 instance_valid,
@@ -425,11 +438,29 @@ mod tests {
             if size > ACTION_SIZE_LIMIT && instance_valid && render_matches {
                 prop_assert_eq!(decision, Decision::TooLarge);
             }
-            if let ActionRoute::Host(_) = route {
+            // A Host_Action never reaches `update`; only a Plugin action does.
+            prop_assert!(
+                decision != Decision::Update || matches!(route, ActionRoute::Plugin),
+                "a host or rejected action reached update"
+            );
+            if is_host_table {
                 prop_assert_ne!(decision, Decision::Update);
             }
-            if !host && !action_type.starts_with("host.") {
-                prop_assert!(!matches!(decision, Decision::HostOpen | Decision::HostSelect | Decision::UnknownEntry));
+            if !host {
+                if action_type.starts_with("host.") {
+                    // An unknown or incomplete host action is rejected.
+                    if instance_valid && render_matches && size <= ACTION_SIZE_LIMIT {
+                        prop_assert_eq!(decision, Decision::Rejected);
+                    }
+                } else if instance_valid
+                    && render_matches
+                    && size <= ACTION_SIZE_LIMIT
+                    && has_update
+                    && !withheld
+                {
+                    // A plugin action with every check passed is queued.
+                    prop_assert_eq!(decision, Decision::Update);
+                }
             }
         }
     }

@@ -53,28 +53,7 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
         })?,
     )?;
 
-    let metatable = lua.create_table()?;
-    metatable.set(
-        "__index",
-        lua.create_function(|_, (_table, key): (Value, String)| -> mlua::Result<Value> {
-            Err(mlua::Error::RuntimeError(format!(
-                "fs.{key} is not defined"
-            )))
-        })?,
-    )?;
-    metatable.set(
-        "__newindex",
-        lua.create_function(
-            |_, (_table, key, _value): (Value, String, Value)| -> mlua::Result<()> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "fs.{key} cannot be assigned"
-                )))
-            },
-        )?,
-    )?;
-    metatable.set("__metatable", "locked")?;
-    fs.set_metatable(Some(metatable))?;
-
+    let fs = crate::ui_api::lock(lua, &fs, "fs")?;
     lua.globals().set("fs", fs)
 }
 

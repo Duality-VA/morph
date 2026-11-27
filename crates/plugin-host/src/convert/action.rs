@@ -101,56 +101,60 @@ fn convert_value<S: Source>(source: &S, depth: usize) -> Result<ActionValue, Act
 
 /// Action_Size: string bytes, 8 per integer or number, 1 per boolean,
 /// summed over every key and value (Addition C-15).
+///
+/// Iterative by design: the Caller builds the delivered Action, so its
+/// nesting depth is untrusted; the size of any Action is measured without a
+/// recursion that could overflow the stack.
 pub(crate) fn action_size(action: &Action) -> usize {
-    size_of_fields(action.fields())
-}
-
-fn size_of_fields(fields: &BTreeMap<ActionKey, ActionValue>) -> usize {
     let mut size = 0;
-    for (key, value) in fields {
-        size += match key {
-            ActionKey::Name(name) => name.len(),
-            ActionKey::Index(_) => 8,
-        };
-        size += size_of_value(value);
+    let mut stack = vec![action.fields()];
+    while let Some(fields) = stack.pop() {
+        for (key, value) in fields {
+            size += match key {
+                ActionKey::Name(name) => name.len(),
+                ActionKey::Index(_) => 8,
+            };
+            match value {
+                ActionValue::Bool(_) => size += 1,
+                ActionValue::Integer(_) | ActionValue::Number(_) => size += 8,
+                ActionValue::String(text) => size += text.len(),
+                ActionValue::Table(table) => stack.push(table),
+            }
+        }
     }
     size
 }
 
-fn size_of_value(value: &ActionValue) -> usize {
-    match value {
-        ActionValue::Bool(_) => 1,
-        ActionValue::Integer(_) | ActionValue::Number(_) => 8,
-        ActionValue::String(text) => text.len(),
-        ActionValue::Table(table) => size_of_fields(table),
-    }
-}
-
 /// Builds a fresh Lua table for `update`, the inverse of [`convert`].
+///
+/// Iterative like [`action_size`]: each nested table is created empty, set on
+/// its parent, and filled when the work list reaches it, so no recursion
+/// depth exists at all.
 pub(crate) fn action_to_lua(lua: &Lua, action: &Action) -> mlua::Result<Table> {
-    fields_to_lua(lua, action.fields())
-}
-
-fn fields_to_lua(lua: &Lua, fields: &BTreeMap<ActionKey, ActionValue>) -> mlua::Result<Table> {
-    let table = lua.create_table()?;
-    for (key, value) in fields {
-        let key = match key {
-            ActionKey::Name(name) => Value::String(lua.create_string(name)?),
-            ActionKey::Index(index) => Value::Integer(*index),
-        };
-        table.raw_set(key, value_to_lua(lua, value)?)?;
+    let root = lua.create_table()?;
+    let mut stack: Vec<(&BTreeMap<ActionKey, ActionValue>, Table)> =
+        vec![(action.fields(), root.clone())];
+    while let Some((fields, table)) = stack.pop() {
+        for (key, value) in fields {
+            let lua_key = match key {
+                ActionKey::Name(name) => Value::String(lua.create_string(name)?),
+                ActionKey::Index(index) => Value::Integer(*index),
+            };
+            let lua_value = match value {
+                ActionValue::Bool(value) => Value::Boolean(*value),
+                ActionValue::Integer(value) => Value::Integer(*value),
+                ActionValue::Number(value) => Value::Number(*value),
+                ActionValue::String(text) => Value::String(lua.create_string(text)?),
+                ActionValue::Table(nested) => {
+                    let nested_table = lua.create_table()?;
+                    stack.push((nested, nested_table.clone()));
+                    Value::Table(nested_table)
+                }
+            };
+            table.raw_set(lua_key, lua_value)?;
+        }
     }
-    Ok(table)
-}
-
-fn value_to_lua(lua: &Lua, value: &ActionValue) -> mlua::Result<Value> {
-    Ok(match value {
-        ActionValue::Bool(value) => Value::Boolean(*value),
-        ActionValue::Integer(value) => Value::Integer(*value),
-        ActionValue::Number(value) => Value::Number(*value),
-        ActionValue::String(text) => Value::String(lua.create_string(text)?),
-        ActionValue::Table(table) => Value::Table(fields_to_lua(lua, table)?),
-    })
+    Ok(root)
 }
 
 #[cfg(test)]

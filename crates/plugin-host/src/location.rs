@@ -184,6 +184,8 @@ struct Session {
     sample: Vec<EntryRecord>,
     /// Whether the visible entries exceed the Data cap, so Data is withheld.
     data_capped: bool,
+    /// `run` calls made by every Scrape_Job of this Location_Session (R21.4).
+    scrape_runs: u32,
 }
 
 impl Session {
@@ -199,6 +201,7 @@ impl Session {
             loading: true,
             sample: Vec::new(),
             data_capped: false,
+            scrape_runs: 0,
         }
     }
 
@@ -350,6 +353,10 @@ impl Runtime {
         self.location.filters.name.clear();
         self.location.board = None;
         self.location.matches.clear();
+        // A fresh Location_Session starts with Data available, whatever the
+        // previous session's cap state was (B4).
+        self.location.withheld = false;
+        self.location.withheld_reported = false;
 
         let (id, location_id) = {
             let mut ids = self
@@ -373,6 +380,8 @@ impl Runtime {
         self.location.selection.clear();
         self.location.board = None;
         self.location.matches.clear();
+        self.location.withheld = false;
+        self.location.withheld_reported = false;
         self.location.session = None;
         self.shared
             .ids
@@ -417,6 +426,8 @@ impl Runtime {
         if !loading {
             self.send_data(DataUpdate::Loading(false));
         }
+        // R6.2: a page applied is a Data change.
+        self.request_render(false);
         Ok(events)
     }
 
@@ -455,6 +466,8 @@ impl Runtime {
             self.send_data(DataUpdate::ResetVisible(Vec::new()));
             self.send_data(DataUpdate::Selection(Vec::new()));
             self.send_data(DataUpdate::Loading(true));
+            // R6.2: the rescan cleared Data, which is a Data change.
+            self.request_render(false);
             return Ok(Vec::new());
         }
 
@@ -488,6 +501,8 @@ impl Runtime {
         self.prune_selection();
         let events = self.refresh_visible();
         self.sync_scrape();
+        // R6.2: a watch event applied is a Data change.
+        self.request_render(false);
         Ok(events)
     }
 
@@ -540,6 +555,8 @@ impl Runtime {
 
         self.refresh_children(dir);
         self.sync_scrape();
+        // R6.2: a child page applied is a Data change.
+        self.request_render(false);
         Ok(Vec::new())
     }
 
@@ -565,6 +582,8 @@ impl Runtime {
         self.drop_expanded(dir);
         self.prune_selection();
         self.sync_scrape();
+        // R6.2: a collapse changes Data.
+        self.request_render(false);
         Ok(Vec::new())
     }
 
@@ -641,7 +660,7 @@ impl Runtime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_show_hidden(self.location.filters.show_hidden);
-        let _ = self.refresh_visible();
+        let mut events = self.refresh_visible();
         // R6.7: the hidden rule and name filter apply to child entries too.
         let expanded: Vec<SessionId> = self
             .location
@@ -653,7 +672,9 @@ impl Runtime {
             self.refresh_children(&dir);
         }
         self.sync_scrape();
-        Ok(Vec::new())
+        // R6.2: a filter change is a Data change.
+        self.request_render(false);
+        Ok(std::mem::take(&mut events))
     }
 
     /// What a Session_Id names, for `host.open` and the frame.
@@ -747,6 +768,25 @@ impl Runtime {
                 .is_none_or(|instance| instance.id != pending.instance)
         {
             // The instance ended; its answer is discarded silently (R6.8).
+            return Vec::new();
+        }
+
+        // R8.3: once the instance is a Failed_Instance, every in-flight
+        // success answer is discarded — reported, applied and cached never.
+        if pending.is_some()
+            && self
+                .location
+                .instance
+                .as_ref()
+                .is_some_and(|instance| instance.is_failed())
+            && matches!(
+                response.result,
+                Ok(Reply::Rendered { .. })
+                    | Ok(Reply::Updated { .. })
+                    | Ok(Reply::Initialised { .. })
+                    | Ok(Reply::Scraped(_))
+            )
+        {
             return Vec::new();
         }
 
@@ -1124,9 +1164,11 @@ impl Runtime {
                     });
                 }
             }
-            if let Some(instance) = self.location.instance.as_mut() {
-                instance.phase = InstancePhase::Waiting;
-            }
+            // The phase is left alone (B5): a Failed instance stays failed, so
+            // a later restore cannot resurrect it, and a Ready instance keeps
+            // its completed init, so R25.8 restores it with `Render` only.
+            // Every request path already refuses to run while
+            // `self.location.withheld` holds, so no `Waiting` phase is needed.
             if let Some(plugin) = self.location.active_plugin.clone() {
                 record(
                     &self.shared,
@@ -1345,7 +1387,6 @@ impl Runtime {
         let request = InitRequest {
             instance: id,
             address,
-            session: session.id,
             location: session.location(),
             sample: session.sample.clone(),
         };
@@ -1407,16 +1448,9 @@ impl Runtime {
         let id = instance.id;
         let address = instance.address.clone();
         let session = instance.session;
-        if let Some(plugin) = self.location.active_plugin.clone() {
-            let diagnostic =
-                Diagnostic::for_plugin(&plugin, Some(phase), Severity::Error, reason.clone())
-                    .with_view(address.view().as_str());
-            self.shared
-                .diagnostics
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record(&plugin, diagnostic);
-        }
+        // R8.2 records exactly one error Diagnostic for the failure, and the
+        // Worker records it — with the Lua traceback — when it answers the
+        // failing Request. The Runtime must not record a second one.
         vec![LocationEvent::ViewFailed(FailedView {
             session,
             instance: id,
@@ -1428,76 +1462,134 @@ impl Runtime {
 
     /// Writes one scrape batch's results back.
     fn apply_scrape_report(&mut self, report: &crate::scrape::ScrapeReport) -> Vec<LocationEvent> {
-        let Some(instance) = self.location.instance.as_mut() else {
-            return Vec::new();
+        let (session, id, was_stopped) = {
+            let Some(instance) = self.location.instance.as_ref() else {
+                return Vec::new();
+            };
+            if instance.id != report.instance || instance.is_failed() {
+                return Vec::new();
+            }
+            let was_stopped = instance.scrape.as_ref().and_then(|job| job.stopped());
+            (instance.session, instance.id, was_stopped)
         };
-        if instance.id != report.instance || instance.is_failed() {
-            return Vec::new();
-        }
-        let view = instance.address.clone();
-        let Some(job) = instance.scrape.as_mut() else {
-            return Vec::new();
-        };
-        job.apply(&report.results, report.runs, report.stopped);
-        let progress = job.progress();
-        let stopped = job.stopped();
-        let _ = stopped;
-
+        let runs = report.runs;
+        let report_stopped = report.stopped;
         let mut fields_update = Vec::new();
         let mut reported = Vec::new();
         let spec = self
-            .shared
-            .scrapers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&view)
-            .cloned();
-        for result in &report.results {
-            match &result.outcome {
-                crate::scrape::ScrapeOutcome::Settled(fields) if result.in_data => {
-                    instance.fields.insert(result.id.clone(), fields.clone());
-                }
-                crate::scrape::ScrapeOutcome::Failed => {
-                    instance.fields.remove(&result.id);
-                }
-                _ => {}
-            }
-            let settled = match &result.outcome {
-                crate::scrape::ScrapeOutcome::Settled(fields) => Some(fields),
-                _ => None,
+            .location
+            .instance
+            .as_ref()
+            .map(|instance| instance.address.clone())
+            .and_then(|view| {
+                self.shared
+                    .scrapers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&view)
+                    .cloned()
+            });
+        let view = self
+            .location
+            .instance
+            .as_ref()
+            .map(|instance| instance.address.clone());
+        {
+            let Some(instance) = self.location.instance.as_mut() else {
+                return Vec::new();
             };
-            if let Some(fields) = settled {
-                if let Some(spec) = spec.as_ref() {
-                    let engine = self
-                        .shared
-                        .ids
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .engine_id(&result.id)
-                        .cloned();
-                    if let Some(engine) = engine {
-                        let key = crate::scrape::cache::CacheKey::new(
-                            view.clone(),
-                            engine,
-                            result.record.size,
-                            result.record.modified,
-                            spec,
-                        );
-                        self.scrape_cache.store(key, fields.clone());
+            if instance.id != report.instance || instance.is_failed() {
+                return Vec::new();
+            }
+            let Some(job) = instance.scrape.as_mut() else {
+                return Vec::new();
+            };
+            job.apply(&report.results, runs, report_stopped);
+            for result in &report.results {
+                match &result.outcome {
+                    crate::scrape::ScrapeOutcome::Settled(fields) => {
+                        // Kept for every settled entry, in Data or not, so the
+                        // next Snapshot carries them (R20.9, design S12).
+                        instance.fields.insert(result.id.clone(), fields.clone());
                     }
+                    crate::scrape::ScrapeOutcome::Failed => {
+                        instance.fields.remove(&result.id);
+                    }
+                    _ => {}
                 }
-                if result.in_data {
-                    fields_update.push((result.id.clone(), fields.clone()));
-                    let mut owned = view_model::value::FieldSet::new();
-                    for (name, value) in fields {
-                        owned.insert(name.clone(), value.to_field_value());
+                let settled = match &result.outcome {
+                    crate::scrape::ScrapeOutcome::Settled(fields) => Some(fields),
+                    _ => None,
+                };
+                if let Some(fields) = settled {
+                    if let (Some(spec), Some(view)) = (spec.as_ref(), view.as_ref()) {
+                        let engine = self
+                            .shared
+                            .ids
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .engine_id(&result.id)
+                            .cloned();
+                        if let Some(engine) = engine {
+                            let key = crate::scrape::cache::CacheKey::new(
+                                view.clone(),
+                                engine,
+                                result.record.size,
+                                result.record.modified,
+                                spec,
+                            );
+                            self.scrape_cache.store(key, fields.clone());
+                        }
                     }
-                    reported.push((result.id.clone(), owned));
+                    if result.in_data {
+                        fields_update.push((result.id.clone(), fields.clone()));
+                        let mut owned = view_model::value::FieldSet::new();
+                        for (name, value) in fields {
+                            owned.insert(name.clone(), value.to_field_value());
+                        }
+                        reported.push((result.id.clone(), owned));
+                    }
                 }
             }
         }
-        let session = instance.session;
-        let id = instance.id;
+        // R21.4: the 5,000-`run` cap counts every Scrape_Job of this
+        // Location_Session, not just the current View_Instance.
+        let runs_left = {
+            let Some(session) = self.location.session.as_mut() else {
+                return Vec::new();
+            };
+            session.scrape_runs = session
+                .scrape_runs
+                .saturating_add(runs)
+                .min(self.shared.scrape_run_limit);
+            self.shared
+                .scrape_run_limit
+                .saturating_sub(session.scrape_runs)
+        };
+        // A session whose budget is exhausted stops this job too, before the
+        // progress below is read, so the stop reaches `data.scrape` (R21.5).
+        if runs_left == 0
+            && let Some(job) = self.live_job()
+            && job.stopped().is_none()
+        {
+            job.stop(crate::scrape::ScrapeStop::Limit);
+        }
+        let progress = self
+            .location
+            .instance
+            .as_ref()
+            .and_then(|instance| instance.scrape.as_ref())
+            .map(crate::scrape::ScrapeJob::progress);
+        let Some(progress) = progress else {
+            return Vec::new();
+        };
+        // A newly stopped job records its stop exactly once (R21.3, R21.4).
+        let now_stopped = progress.stopped;
+        if was_stopped.is_none()
+            && let Some(reason) = now_stopped
+        {
+            self.record_scrape_stop(reason);
+        }
         let mut events = Vec::new();
         if !fields_update.is_empty() {
             self.send_data(DataUpdate::Fields(fields_update));
@@ -1516,6 +1608,52 @@ impl Runtime {
         events.extend(self.request_render(false));
         self.pump_scrape();
         events
+    }
+
+    /// The scrape job of the live instance, mutably.
+    fn live_job(&mut self) -> Option<&mut crate::scrape::ScrapeJob> {
+        self.location.instance.as_mut()?.scrape.as_mut()
+    }
+
+    /// Records the one stop diagnostic of a Scrape_Job (R21.3 error, R21.4
+    /// warning), naming the View_Address.
+    fn record_scrape_stop(&mut self, reason: crate::scrape::ScrapeStop) {
+        let Some(plugin) = self.location.active_plugin.clone() else {
+            return;
+        };
+        let Some(view) = self
+            .location
+            .instance
+            .as_ref()
+            .map(|instance| instance.address.clone())
+        else {
+            return;
+        };
+        let (severity, message) = match reason {
+            crate::scrape::ScrapeStop::Failures => (
+                Severity::Error,
+                "the scrape job stopped after 20 consecutive `run` failures".to_owned(),
+            ),
+            crate::scrape::ScrapeStop::Limit => (
+                Severity::Warning,
+                format!(
+                    "the scrape job stopped after {} `run` calls in this Location_Session",
+                    self.shared.scrape_run_limit
+                ),
+            ),
+        };
+        let diagnostic = Diagnostic::for_plugin(
+            &plugin,
+            Some(crate::budget::Phase::ScrapeRun),
+            severity,
+            message,
+        )
+        .with_view(view.view().as_str());
+        self.shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(&plugin, diagnostic);
     }
 
     /// Starts scraping for one instance after its first ViewNode (R19.1).
@@ -1571,6 +1709,33 @@ impl Runtime {
         if self.location.withheld {
             return;
         }
+        // R21.4: the run cap counts every Scrape_Job of this
+        // Location_Session; a job that starts after the cap is exhausted
+        // stops at once.
+        let session_runs = self
+            .location
+            .session
+            .as_ref()
+            .map(|session| session.scrape_runs);
+        if let Some(runs) = session_runs
+            && runs >= self.shared.scrape_run_limit
+            && let Some(job) = self.live_job()
+            && job.stopped().is_none()
+        {
+            job.stop(crate::scrape::ScrapeStop::Limit);
+            self.record_scrape_stop(crate::scrape::ScrapeStop::Limit);
+            // The stop must reach `data.scrape` even though no batch ran
+            // (R21.5).
+            if let Some(progress) = self
+                .location
+                .instance
+                .as_ref()
+                .and_then(|instance| instance.scrape.as_ref())
+                .map(crate::scrape::ScrapeJob::progress)
+            {
+                self.send_data(DataUpdate::Scrape(Some(progress)));
+            }
+        }
         let prepared = {
             let Some(instance) = self.location.instance.as_mut() else {
                 return;
@@ -1588,6 +1753,13 @@ impl Runtime {
             let Some(session) = self.location.session.as_ref() else {
                 return;
             };
+            // The runs left in the whole Location_Session (R21.4), never more
+            // than the job's own backstop.
+            let runs_left = self
+                .shared
+                .scrape_run_limit
+                .saturating_sub(session.scrape_runs)
+                .min(job.runs_left());
             let mut records: std::collections::HashMap<SessionId, EntryRecord> =
                 std::collections::HashMap::new();
             for (id, record) in session.visible_records(&self.location.filters).into_iter() {
@@ -1628,7 +1800,7 @@ impl Runtime {
                     cache.get(&key)
                 },
             );
-            (id, job.consecutive_failures(), job.runs_left(), items)
+            (id, job.consecutive_failures(), runs_left, items)
         };
         let (id, consecutive_failures, runs_left, items) = prepared;
         let Some(items) = items else {

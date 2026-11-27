@@ -184,12 +184,13 @@ Terms specific to this spec:
 2. WHEN Data changes for a View_Instance, or an `update` completes without failure, THEN THE Runtime SHALL schedule a `Render` Request for that View_Instance. A Data change is any of these: a page of entries or children applied, a watch event applied, a filter change, a selection change (including one made by `host.select`), validated scraped fields applied, a `data.scrape` change, or a `data.loading` change.
 3. WHEN a Worker processes `Render` THEN THE Worker SHALL read the system wall clock once, immediately before the call, set `data.now` to that time as an integer in Unix epoch milliseconds, and call `render(state, data)` with the View_State (nil included) and the Plugin's Data, under the 50 ms `render` Budget. Every read of `data.now` during that call SHALL return the same value.
 4. WHEN `render` returns THEN THE Worker SHALL pass the first returned value to the Converter as the Definition and ignore every further returned value. THE Worker SHALL then reply with either the ViewNode or a `RuntimeError::Protocol` that names the Element_Path and the rule broken (Requirements 10–14). A rejection makes the View_Instance a Failed_Instance under Requirement 8.1.
-5. THE Runtime SHALL send consecutive `Render` Requests for one View_Instance at least 100 ms apart, measured between the times it sends them. THE Runtime SHALL cover every change of criterion 2 that is scheduled during that wait with a single `Render` Request, so that a View_Instance receives at most 10 `Render` Requests per second (`plugin.md` §4 step 9).
+    Where the wording below says the Runtime or the Worker "starts" a `Render` Request, the measured time is the moment the Worker starts the `render` Lua call: the Runtime sends each `Render` at once, and the Worker parks one that is not yet due (design S1), so send time and start time differ by the parking wait.
+5. THE Worker SHALL start consecutive `render` calls for one View_Instance at least 100 ms apart, measured between the times it starts them. THE Worker SHALL cover every change of criterion 2 that is scheduled during that wait with a single `render` call, so that a View_Instance receives at most 10 `render` calls per second (`plugin.md` §4 step 9).
 6. WHEN several `Render` Requests for the same View_Instance are queued on a Worker THEN THE Worker SHALL execute only the one with the highest Sequence_Number. THE Worker SHALL answer each older one as superseded without running Lua, reporting no ViewNode and recording no Diagnostic for it, and SHALL keep the MOR-19 rule of one Response per Request.
 7. THE Runtime SHALL report each ViewNode to the Caller tagged with its View_Instance_Id and Render_Id. IF a ViewNode's Render_Id is not greater than that of the last ViewNode reported for the same View_Instance THEN THE Runtime SHALL discard it without reporting it and without recording a Diagnostic.
 8. THE Runtime SHALL discard, without reporting and without a Diagnostic, every `Init`, `Render`, `Update` or `Scrape` result whose View_Instance has ended. A Worker that dequeues an `Init`, `Render` or `Update` for an ended View_Instance SHALL answer it as cancelled without running Lua. **(Addition C-29)**
 9. WHILE the current Phase is `render`, THE Sandbox SHALL make every `fs.*` call return nil and `{ code = "NotAvailable", message = ... }` without contacting the Vfs, and SHALL offer no clock other than `data.now`. These are the parts of the `plugin.md` §10.1 purity contract that the Sandbox can enforce.
-10. WHEN a change of criterion 2 is scheduled for a View_Instance, including while an earlier `Render` for it is queued or running, THEN THE Runtime SHALL send a `Render` Request for it no later than the later of two times: the time the change was scheduled, and 100 ms after the previous `Render` Request for it was sent. This makes the final Data always rendered (`plugin.md` §4 step 9). The rule does not apply once the View_Instance has ended, while it is a Failed_Instance (Requirement 8.3), or while Data_Withheld holds (Requirement 25.4).
+10. WHEN a change of criterion 2 is scheduled for a View_Instance, including while an earlier `render` call for it is queued or running, THEN THE Worker SHALL start a `render` call for it no later than the later of two times: the time the change was scheduled, and 100 ms after the previous `render` call for it started. This makes the final Data always rendered (`plugin.md` §4 step 9). The rule does not apply once the View_Instance has ended, while it is a Failed_Instance (Requirement 8.3), or while Data_Withheld holds (Requirement 25.4).
 11. IF `render` raises an error or exceeds its 50 ms Budget THEN THE Worker SHALL reply without a ViewNode, THE Runtime SHALL handle the View_Instance as in Requirement 8.1, and THE Runtime SHALL leave the last reported ViewNode and its Render_Id unchanged.
 
 ### Requirement 7: update
@@ -491,13 +492,13 @@ Table 11.1: element properties. "—" means no default. A property is required w
 1. WHEN `run` returns nil or a table for a Wanted_Entry THEN THE Runtime SHALL store that entry's validated Field_Values in the Scrape_Cache under (View_Address, engine `EntryId`, size, modified time, Scraper `version`), storing an empty set of Field_Values when `run` returned nil or when Requirement 20.2 dropped every key. **(Addition C-23 for the engine `EntryId`)**
 2. WHEN a Wanted_Entry has a Scrape_Cache hit THEN THE Runtime SHALL apply the cached Field_Values without calling `run`, through the same Data update (Requirement 20.5) and Caller report (Requirement 20.6) as a `run` result; a hit SHALL require all five key components to be equal, and an absent size or modified time SHALL equal only another absent value.
 3. WHILE the Scrape_Job of the Active_View's View_Instance is running, WHEN a watch event changes an entry's size or modified time THEN THE Runtime SHALL rescrape that entry only, calling `wants` and, for a Wanted_Entry, `run` once for that entry, and SHALL call `run` for no other entry and keep the Field_Values of every other entry unchanged.
-4. THE Runtime SHALL create the Scrape_Cache empty when the Runtime starts and discard it when the Runtime shuts down, and SHALL keep it when a Location_Session ends, a View_Instance ends, or a Plugin reloads. It SHALL hold at most 50,000 entries. WHEN an entry is stored while the Scrape_Cache holds 50,000 entries THEN THE Runtime SHALL first evict the entry whose last store or hit is the oldest. **(Addition C-24)**
+4. THE Runtime SHALL create the Scrape_Cache empty when the Runtime starts and discard it when the Runtime shuts down, and SHALL keep it when a Location_Session ends, a View_Instance ends, or a Plugin reloads. It SHALL hold at most 50,000 entries. WHEN an entry is stored while the Scrape_Cache holds 50,000 entries THEN THE Runtime SHALL first evict the entry whose last store or hit is the oldest. THE Scrape_Cache SHALL also hold at most 64 MiB of scraped bytes: WHEN a store takes the cache over the byte cap THEN THE Runtime SHALL evict entries by the same least-recently-used rule until it is back under the cap or only the entry just stored remains, and the entry just stored SHALL never be evicted by its own store. **(Addition C-55)**
 5. THE Runtime SHALL write no part of the Scrape_Cache to disk.
 6. IF a `run` call is a Scrape_Failure THEN THE Runtime SHALL store nothing in the Scrape_Cache for that call, so that a later View_Instance calls `run` for that entry again. **(Addition C-52)**
 7. WHILE a rescrape under criterion 3 is queued or running for an entry, THE Runtime SHALL keep that entry's previous Field_Values in Data until the rescrape's validated Field_Values replace them, or until Requirement 21.2 removes them because of a Scrape_Failure. **(Addition C-53)**
 8. FOR ALL sequences of Scrape_Cache stores and lookups, THE Scrape_Cache SHALL hold at most 50,000 entries, a lookup SHALL hit only on a key stored earlier and not yet evicted, and the cache SHALL NOT panic.
 
-### Requirement 23: Request priority on the worker (§9.2 rule 3, §13) — needs approval
+### Requirement 23: Request priority on the worker (§9.2 rule 3, §13)
 
 **User Story:** As a user, I want a click to be answered while a large folder is still being scraped.
 
@@ -640,8 +641,10 @@ same types. MOR-21 changes no existing `view-model` item (Requirement 2.8).
 2. **`scrape.wants` budget values (C-1).** 100,000 instructions and 2 ms per
    entry are a proposal; `plugin.md` §14 has no row. Review against the
    `notes` plugin in MOR-26.
-3. **Scrape_Cache size (C-24).** 50,000 entries is a proposal sized for a few
-   large folders; the per-entry cost is not measured yet.
+3. **Scrape_Cache size (C-24, C-55).** 50,000 entries and 64 MiB of
+   scraped bytes are proposals sized for a few large folders; the per-entry
+   cost is not measured yet. The byte cap of C-55 was added after the PR-13
+   review, because the entry cap alone can hold tens of GiB.
 4. **Fs_Api time and phase clocks (C-2, C-26).** This closes plugin-data-bridge
    open question 2 by excluding blocked Fs_Api time from the phase clock and
    capping it at 2 s per phase call, abandoning a call that is still blocked when
@@ -657,6 +660,13 @@ same types. MOR-21 changes no existing `view-model` item (Requirement 2.8).
    watch events cannot cause unbounded work. Counting distinct entries instead
    would let one entry be rescraped without limit. Confirm the reading, or
    correct `plugin.md` §14 to say "`run` calls per location".
+7. **`FieldValue` is public and unvalidated (K-1).** Every `FieldValue` the
+   Runtime produces is validated before construction by Requirement 20.2 and
+   20.3, so plugin-produced values meet the documented limits. The enum stays
+   open for the Caller (MOR-25) to build test values from; enforcing the
+   limits on construction would mean changing existing `view-model` items,
+   which Requirement 2.8 forbids for MOR-21. A validating constructor can be
+   added to `view-model` later if the shell needs one.
 
 ## Traceability
 
@@ -752,3 +762,4 @@ same types. MOR-21 changes no existing `view-model` item (Requirement 2.8).
 | C-52 | A scrape failure stores nothing in the scrape cache (Requirement 22.6) | §9.2 rule 5 does not say whether failed results are cached |
 | C-53 | An entry's previous fields stay in data while its rescrape is queued or running (Requirement 22.7) | §9.2 rule 5 does not say whether stale fields stay visible during a rescrape |
 | C-54 | A view without `icon` is registered with the icon `views`, with no diagnostic (Requirement 24.5) | The View_Registry needs a value for an absent `icon`, because `ViewChoice.icon` in `view-host` is a non-optional `IconName`; this amends the optional icon of plugin-data-bridge R3.2 (Open question 5) |
+| C-55 | The scrape cache is also bounded by 64 MiB of scraped bytes, evicting least recently used, never the entry just stored (Requirement 22.4) | C-24 bounds the cache by entries only; 16 fields of 1 KiB text each can hold tens of GiB across 50,000 entries, which is an unbounded host memory cost a plugin can cause |

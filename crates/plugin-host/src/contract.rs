@@ -20,7 +20,6 @@ const OPTIONAL: [&str; 3] = ["icon", "update", "scrape"];
 
 /// One validated view whose Lua functions the worker keeps alive.
 #[derive(Debug)]
-#[allow(dead_code)] // `matches` is used in task 11; the rest belong to MOR-21.
 pub(crate) struct ViewSlot {
     pub(crate) info: ViewInfo,
     pub(crate) matches: RegistryKey,

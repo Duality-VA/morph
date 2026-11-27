@@ -116,6 +116,39 @@ local defs = {
     end,
     text_4096 = function() return ui.text({ value = string.rep("a", 4096) }) end,
     text_4097 = function() return ui.text({ value = string.rep("a", 4097) }) end,
+
+    -- PR-13 review probes: nested-entry messages, the inserted name column,
+    -- integral-float widths and oversized `type` strings.
+    name_column_inserted = function()
+        return ui.table({ columns = { { field = "size" } } })
+    end,
+    width_float_huge = function()
+        return ui.table({ columns = { { field = "size", width = 1e300 } } })
+    end,
+    width_string = function()
+        return ui.table({ columns = { { field = "size", width = "3" } } })
+    end,
+    width_nonintegral = function()
+        return ui.table({ columns = { { field = "size", width = 1.5 } } })
+    end,
+    option_value_wrong_type = function()
+        return ui.select({ id = "s", options = { { value = "a" }, { value = 5 } } })
+    end,
+    column_label_wrong_type = function()
+        return ui.table({ columns = { { field = "name", label = 5 } } })
+    end,
+    group_title_wrong_type = function()
+        return ui.table({ groups = { { id = "g", title = 5, ids = {} } } })
+    end,
+    sort_by_wrong_type = function()
+        return ui.table({ sort = { by = 5 } })
+    end,
+    huge_type = function()
+        return { type = string.rep("x", 5000) }
+    end,
+    huge_child_type = function()
+        return { type = "column", [1] = { type = string.rep("y", 5000) } }
+    end,
 }
 
 local exported = {

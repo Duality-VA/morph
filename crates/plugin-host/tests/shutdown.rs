@@ -136,3 +136,67 @@ fn shutdown_answers_queued_requests_without_running_them() {
         }
     }
 }
+
+/// R23.5, in arrival order: every request sent before the Shutdown is
+/// answered exactly once — the in-flight one to its budget's end, the
+/// queued ones with a shutting-down Protocol error — and the `Stopped`
+/// reply is the worker's last word.
+#[test]
+fn shutdown_answers_every_queued_request_before_its_own_reply() {
+    let (mut runtime, mut responses) = Runtime::start(config("budget"));
+    let looping = id(&runtime, "infinite-loop");
+
+    // The startup Load already failed on its budget, so the worker is idle.
+    // Queue a reload that would loop, two requests behind it, then the
+    // Shutdown.
+    runtime.reload(&looping).expect("queue a looping reload");
+    let _scrape = runtime
+        .send(&looping, Request::Scrape(ScrapeBatch::empty()))
+        .expect("queue a scrape");
+    let _load = runtime.send(&looping, Request::Load).expect("queue a load");
+
+    let report = runtime.shutdown();
+    assert_eq!(report.live_workers, 0);
+
+    // Every worker has exited, so the channel now holds the whole exchange
+    // in the order the worker sent it.
+    let mut seen: Vec<Response> = Vec::new();
+    while let Ok(response) = responses.try_recv() {
+        seen.push(response);
+    }
+    let replies: Vec<&Response> = seen.iter().filter(|r| r.plugin == looping).collect();
+    // Load, Reload, Scrape, Load, Shutdown: exactly one Response per
+    // Request, R5.8 preserved under shutdown.
+    assert_eq!(replies.len(), 5, "one Response per Request");
+    let mut seqs: Vec<u64> = replies.iter().map(|response| response.seq.get()).collect();
+    seqs.sort_unstable();
+    assert_eq!(
+        seqs,
+        vec![1, 2, 3, 4, 5],
+        "every Sequence_Number answered once"
+    );
+
+    let (stopped, before) = replies.split_last().expect("five replies");
+    assert!(
+        matches!(stopped.result, Ok(Reply::Stopped)),
+        "the last reply is Stopped: {:?}",
+        stopped.result
+    );
+    let mut protocols = 0;
+    for response in before {
+        match &response.result {
+            Err(RuntimeError::Protocol { message, .. }) => {
+                assert!(message.contains("shutting down"), "{message}");
+                protocols += 1;
+            }
+            // The call ran to its budget's end before the Shutdown was
+            // picked; its reply still comes first.
+            Err(RuntimeError::Budget { .. }) => {}
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+    assert!(
+        protocols >= 2,
+        "the queued scrape and load were answered without running Lua"
+    );
+}

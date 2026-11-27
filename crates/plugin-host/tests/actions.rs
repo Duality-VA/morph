@@ -286,3 +286,152 @@ fn the_size_limit_is_exact() {
         ActionOutcome::Dropped(DropReason::TooLarge { size: 4_097 })
     );
 }
+
+/// R16.3: an over-sized action is dropped with one warning Diagnostic naming
+/// the action type and the size.
+#[test]
+fn an_oversized_action_records_a_warning_diagnostic() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let plugin = runtime.plugins()[0].id.clone();
+
+    let before = runtime
+        .diagnostics(&plugin)
+        .expect("diagnostics")
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == plugin_host::Severity::Warning)
+        .count();
+    let dropped = runtime
+        .deliver_action(instance, render_id, padded(4_097))
+        .expect("delivery");
+    assert!(matches!(
+        dropped.outcome,
+        ActionOutcome::Dropped(DropReason::TooLarge { size: 4_097 })
+    ));
+    let warnings: Vec<_> = runtime
+        .diagnostics(&plugin)
+        .expect("diagnostics")
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == plugin_host::Severity::Warning)
+        .collect();
+    assert_eq!(warnings.len(), before + 1, "{warnings:?}");
+    assert!(
+        warnings[before].message.contains("4097"),
+        "the size is named: {}",
+        warnings[before].message
+    );
+}
+
+/// R16.6: an action `Action::route` rejects is dropped with a warning.
+#[test]
+fn a_rejected_host_action_is_dropped_with_a_warning() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+
+    let delivery = runtime
+        .deliver_action(instance, render_id, custom("host.refresh"))
+        .expect("delivery");
+    match &delivery.outcome {
+        ActionOutcome::Dropped(DropReason::Rejected { reason }) => {
+            assert!(reason.contains("host.refresh"), "{reason}");
+        }
+        other => panic!("the action was not rejected: {other:?}"),
+    }
+    let plugin = runtime.plugins()[0].id.clone();
+    assert!(
+        runtime
+            .diagnostics(&plugin)
+            .expect("diagnostics")
+            .iter()
+            .any(
+                |diagnostic| diagnostic.severity == plugin_host::Severity::Warning
+                    && diagnostic.message.contains("host.refresh")
+            ),
+        "the rejection warned"
+    );
+}
+
+/// R16.6: a `host.open` that names no entry of the Location_Session is
+/// dropped as UnknownEntry with one warning.
+#[test]
+fn a_host_open_for_an_unknown_entry_is_dropped() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+
+    let delivery = runtime
+        .deliver_action(
+            instance,
+            render_id,
+            Action::open(ViewSessionId::new("never-issued")),
+        )
+        .expect("delivery");
+    assert_eq!(
+        delivery.outcome,
+        ActionOutcome::Dropped(DropReason::UnknownEntry)
+    );
+}
+
+/// R7.6: a view without `update` drops plugin actions with the NoUpdate
+/// reason and records exactly one info Diagnostic per View_Instance.
+#[test]
+fn a_view_without_update_drops_plugin_actions_with_one_info_diagnostic() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/render/second");
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![root],
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        ..RuntimeConfig::default()
+    });
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let plugin = runtime.plugins()[0].id.clone();
+
+    let first = runtime
+        .deliver_action(instance, render_id, custom("notes.open"))
+        .expect("delivery");
+    assert_eq!(
+        first.outcome,
+        ActionOutcome::Dropped(DropReason::NoUpdate),
+        "{:?}",
+        first.outcome
+    );
+    let second = runtime
+        .deliver_action(instance, render_id, custom("notes.other"))
+        .expect("delivery");
+    assert_eq!(second.outcome, ActionOutcome::Dropped(DropReason::NoUpdate));
+
+    let infos: Vec<_> = runtime
+        .diagnostics(&plugin)
+        .expect("diagnostics")
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == plugin_host::Severity::Info)
+        .collect();
+    assert_eq!(infos.len(), 1, "exactly one info Diagnostic (C-5)");
+    assert!(
+        infos[0].message.contains("notes.open"),
+        "the first dropped action is named: {}",
+        infos[0].message
+    );
+}
+
+/// R16.2: a Render_Id newer than the last reported one is stale too, not
+/// just an older one.
+#[test]
+fn a_render_id_from_the_future_is_stale() {
+    let (mut runtime, mut responses) = start();
+    open(&mut runtime, &["a.txt"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let future = render_id.test_after().test_after();
+    let delivery = runtime
+        .deliver_action(instance, future, custom("notes.open"))
+        .expect("delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::Dropped(DropReason::Stale));
+}

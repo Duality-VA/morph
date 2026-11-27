@@ -186,6 +186,7 @@ fn start_cannot_hang_when_a_worker_dies_before_the_loop() {
         test_hooks: true,
         test_faults: faults,
         test_data_entry_cap: None,
+        test_scrape_run_limit: None,
         test_render_spacing: None,
     };
 

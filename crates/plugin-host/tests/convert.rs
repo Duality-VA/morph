@@ -146,6 +146,87 @@ fn an_unknown_type_and_property_are_reported_through_lua() {
     assert!(matches!(node, ViewNode::Text { .. }));
 }
 
+/// The PR-13 review findings in the Converter: nested-entry messages carry
+/// the entry's position and key, the inserted `name` column has width 3,
+/// an integral float outside the range is reported as written, and an
+/// oversized `type` never reaches a path or a message.
+#[test]
+fn nested_faults_name_their_entry_and_the_type_limit_holds() {
+    let (runtime, plugin) = start();
+
+    // The inserted `name` column is the default one: width 3 (R12.4).
+    let node = convert(&runtime, &plugin, "name_column_inserted");
+    let ViewNode::Table(spec) = &node else {
+        panic!("not a table: {node:?}");
+    };
+    let name = &spec.columns[0];
+    assert!(matches!(name.field, view_model::field::FieldRef::Name));
+    assert_eq!(name.width.get(), 3, "the inserted column is width 3");
+    assert!(name.label.is_none());
+    assert!(matches!(
+        name.align,
+        view_model::template::ColumnAlign::Start
+    ));
+
+    for (function, needles) in [
+        (
+            "width_float_huge",
+            &["columns[1].width", "outside 1 to 65,535"][..],
+        ),
+        (
+            "width_string",
+            &["`columns[1].width` must be an integer, found string"],
+        ),
+        (
+            "width_nonintegral",
+            &["`columns[1].width` must be an integer, found the number 1.5"],
+        ),
+        (
+            "option_value_wrong_type",
+            &["property `options[2].value` must be a string, found integer"],
+        ),
+        (
+            "column_label_wrong_type",
+            &["property `columns[1].label` must be a string, found integer"],
+        ),
+        (
+            "group_title_wrong_type",
+            &["property `groups[1].title` must be a string, found integer"],
+        ),
+        (
+            "sort_by_wrong_type",
+            &["property `sort.by` must be a string, found integer"],
+        ),
+    ] {
+        let message = rejected(&runtime, &plugin, function);
+        for needle in needles {
+            assert!(message.contains(needle), "{function}: {message}");
+        }
+    }
+
+    // An integral float such as 1e300 is reported as written, never as the
+    // saturated integer it would cast to.
+    let message = rejected(&runtime, &plugin, "width_float_huge");
+    assert!(
+        !message.contains("9223372036854775807"),
+        "the saturated value was reported instead of the found one: {message}"
+    );
+
+    // An oversized `type` is rejected before it can reach a path or a
+    // message, so the rejection stays short.
+    for function in ["huge_type", "huge_child_type"] {
+        let message = rejected(&runtime, &plugin, function);
+        assert!(
+            message.contains("property `type` is longer than 4096 bytes"),
+            "{function}: {message}"
+        );
+        assert!(
+            message.len() < 300,
+            "{function}: the oversized type leaked into the message"
+        );
+    }
+}
+
 #[test]
 fn the_definition_budgets_are_rejected_through_lua() {
     let (runtime, plugin) = start();

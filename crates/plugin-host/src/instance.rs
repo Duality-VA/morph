@@ -20,6 +20,12 @@ impl ViewInstanceId {
     pub fn get(self) -> u64 {
         self.0
     }
+
+    /// Builds an id from its number, for tests inside the crate.
+    #[cfg(test)]
+    pub(crate) fn test_id(value: u64) -> Self {
+        Self(value)
+    }
 }
 
 /// Issues fresh View_Instance_Ids.
@@ -124,7 +130,7 @@ pub(crate) struct InstanceState {
     pub(crate) session: LocationSessionId,
     pub(crate) phase: InstancePhase,
     pub(crate) render: RenderState,
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether the one no-`update` info Diagnostic was recorded (C-5).
     pub(crate) no_update_logged: bool,
     pub(crate) updates_outstanding: u32,
     /// Each entry's settled fields, so a Snapshot keeps them (design S12).

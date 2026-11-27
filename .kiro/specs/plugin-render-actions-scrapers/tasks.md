@@ -322,6 +322,94 @@ no app wiring, no shipped plugins, no disk cache.
   - Tick the MOR-21 story's acceptance criteria that were observed, and link the spec from the story
   - _Requirements: 1.2, 26.15, 26.17, 27.1, 27.2, 27.3, 27.4, 27.5, 27.6_
 
+## PR-13 review round (2026-11-27)
+
+The PR-13 review (comment 911941781, verdict request changes) found eight
+blocking defects and a should-fix list. Every item was fixed in this round;
+the tasks above are untouched, and this section records the deltas.
+
+- [x] B1: `request_render` after every Data change — `add_page`,
+      `apply_event` (both arms), `add_child_page`, `collapse`, `set_filters`
+      (`location.rs`). Test: `pr13_findings::a_data_change_schedules_a_render`,
+      `a_filter_change_schedules_a_render`.
+- [x] B2: `ui.spacer` and `ui.divider` copy a table argument (R9.2), nil and
+      missing stay empty (R9.3), no raise for wrong types (R9.8). Test:
+      `pr13_findings::spacer_grows_and_divider_accepts_a_table`.
+- [x] B3: `action.select` checks its keys by collecting and sorting them, never
+      by walking a plugin-chosen index range (R15.4). Test:
+      `pr13_findings::action_select_keys_are_checked_without_walking_the_range`.
+- [x] B4: `withheld` and `withheld_reported` reset in `open_location` and
+      `close_location`. Test: `withheld::a_session_that_starts_over_the_cap_waits_and_the_next_session_is_clean`.
+- [x] B5: capping no longer overwrites the instance phase; a Failed_Instance
+      stays failed across withheld and restore (R25.8, R8.3). Test:
+      `withheld::a_failed_instance_stays_failed_across_withheld_and_restore`.
+- [x] B6: `set_filters` returns the `refresh_visible` events (R25.1). Test:
+      `withheld::set_filters_reports_withheld_and_restored_events`.
+- [x] B7: `ScrapeJob` gained a started state set at the first ViewNode;
+      `sync`, `add`, `remove` and `rescrape` no-op before it. Test:
+      `scrape::no_scrape_request_before_the_first_view_node_under_a_data_change`
+      (verified to fail against the pre-fix code).
+- [x] B8: `reload` clears the worker's `WorkerInstance`. Test:
+      `pr13_findings::a_late_scrape_for_a_reloaded_instance_is_answered_cancelled`.
+- [x] Converter: the inserted `name` column is width 3 (R12.4); nested faults
+      name `columns[i]`, `options[i]`, `groups[i]` and `sort.by` exactly
+      (R10.6, R12.2); `Vec::with_capacity` is capped by the Element budget;
+      `type` obeys the 4,096-byte limit before reaching any path or message;
+      an integral float such as `1e300` is reported as written; warning
+      reasons are stable identifiers with the variable part in a `detail`
+      field, so C-10 deduplication holds between renders. Test:
+      `convert::nested_faults_name_their_entry_and_the_type_limit_holds`.
+- [x] Actions: `action_size` and `action_to_lua` are iterative, so a
+      Caller-built Action of any nesting depth cannot overflow the worker
+      stack; a failed `send_update` refuses with `RuntimeError::Protocol`
+      instead of reporting a Stale drop; the routing property uses the
+      generated action type and asserts no host or rejected action reaches
+      `update` (`delivery.rs`). Tests: `delivery`, `actions` (Rejected,
+      UnknownEntry, NoUpdate, failed-instance refusal, newer Render_Id,
+      4,097-byte warning).
+- [x] Instances: exactly one error Diagnostic per Failed_Instance — the
+      Worker records it with the traceback where it answers the failing
+      request, `fail_instance` records none; late success answers for a failed
+      instance are discarded (R8.2, R8.3); a stale `Init` answers cancelled
+      without running Lua (R6.8, `live_instance` check); queued Renders
+      collapse to the newest per instance (R6.6, `schedule::collapse_renders`);
+      a memory breach inside `update` is `Budget { Memory }` (R3.6). Tests:
+      `render`, `schedule::only_the_newest_queued_render_survives_per_instance`,
+      `pr13_findings::an_init_budget_breach_fails_the_instance`.
+- [x] Scrapers: a cache hit neither adds to nor resets the consecutive-failure
+      count (R21.3, `ScrapeResult::cached`); `done` and `total` come from the
+      same sets an entry leaves with, so `done ≤ total` always (R21.5, R21.8);
+      a repeat rescrape cannot queue a candidate twice (R19.10); fields
+      settled for an entry without an Entry_Table are kept for the next
+      Snapshot (R20.9); the 5,000-`run` cap counts the whole
+      Location_Session (R21.4, C-50), test-overridable for `test-hooks`; the
+      cache is also bounded by 64 MiB of scraped bytes (C-55). Tests:
+      `scrape::fields_settled_while_withheld_reach_the_restored_snapshot`,
+      `the_run_limit_counts_the_whole_location_session`, job and cache unit
+      tests.
+- [x] Tests that were missing: worker parking with the real 100 ms spacing
+      (`render::the_worker_parks_a_render_until_the_spacing_passes`); shutdown
+      ordering, one Response per Request with `Stopped` last
+      (`shutdown::shutdown_answers_every_queued_request_before_its_own_reply`);
+      scraper declaration validation with a malformed fixture
+      (`scrape::broken_scrape_declarations_skip_only_their_view`); `wants`
+      and `run` budget breaches end to end
+      (`scrape::wants_and_run_budget_breaches_are_scrape_failures`); the R21.3
+      and R21.4 stop diagnostics
+      (`scrape::the_failure_stop_is_recorded_once`, `five_thousand_run_calls_stop_with_the_limit`).
+- [x] Record: R23's heading no longer says "needs approval" (approved
+      2026-11-27); R6.5 and R6.10 say the Worker "starts" `render` calls;
+      the stale `InitRequest.session` field, the false `MatchesRequest` doc
+      claim, the stale `lib.rs` and `ViewSlot` doc comments, and four unused
+      `allow(dead_code)`s are gone; `FieldValue`'s openness is recorded as
+      Open question 7.
+
+Two should-fix items were checked and left as they are: the `Notes` table
+wording of C-50 already says "per location session", which the code now
+matches, and a failed `send_update` cannot be produced through the public API
+in a test (no route ends a single live worker), so its refusal path is
+covered by review only.
+
 ## Notes
 
 - Every task is required, including all fourteen property tests.

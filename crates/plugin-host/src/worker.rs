@@ -206,6 +206,18 @@ fn run(
             );
         }
 
+        // R6.6: several queued Renders for one View_Instance collapse into the
+        // newest; each older one is answered superseded without running Lua.
+        for superseded in crate::schedule::collapse_renders(&mut queue) {
+            let _ = responses.send(Response {
+                plugin: plugin.clone(),
+                seq: superseded.envelope.seq,
+                result: Ok(Reply::Skipped {
+                    reason: SkipReason::Superseded,
+                }),
+            });
+        }
+
         let instance_id = |queued: &Queued| match &queued.envelope.request {
             Request::Render(request) => Some(request.instance),
             _ => None,
@@ -681,7 +693,7 @@ fn handle(
         Request::Load => load(state, plugin, dir, entry, shared),
         Request::Reload => reload(state, plugin, dir, entry, shared),
         Request::Matches(request) => matches(state, plugin, shared, request),
-        Request::Init(request) => init(state, plugin, request),
+        Request::Init(request) => init(state, plugin, shared, request),
         Request::Render(request) => render(state, plugin, shared, request),
         Request::Update(request) => update(state, plugin, shared, request),
         Request::Scrape(batch) => scrape(state, plugin, shared, batch),
@@ -700,8 +712,17 @@ fn handle(
 fn init(
     state: &mut WorkerState,
     plugin: &PluginId,
+    shared: &Arc<Shared>,
     request: crate::protocol::InitRequest,
 ) -> Result<Reply, RuntimeError> {
+    // R6.8: an `Init` whose View_Instance has ended is answered cancelled
+    // without running Lua. The Runtime stores the live id before it sends
+    // `Init`, so a mismatch can only name an ended instance.
+    if shared.live_instance.load(Ordering::SeqCst) != request.instance.get() {
+        return Ok(Reply::Skipped {
+            reason: SkipReason::Cancelled,
+        });
+    }
     if let Some(lua) = state.lua.take() {
         end_current(state, &lua);
         state.lua = Some(lua);
@@ -769,8 +790,20 @@ fn init(
             })
         }
         Err(error) => {
-            let _ = address;
-            Err(call_failure(plugin, Phase::Init, error, tripped))
+            let traceback = traceback_of(&error);
+            let runtime_error = call_failure(plugin, Phase::Init, error, tripped);
+            // The one error Diagnostic of the Failed_Instance (R8.2), recorded
+            // where the Lua traceback is known; the Runtime records none.
+            record_view(
+                shared,
+                plugin,
+                &address,
+                Phase::Init,
+                Severity::Error,
+                first_line(&runtime_error.to_string()),
+                traceback,
+            );
+            Err(runtime_error)
         }
     }
 }
@@ -846,7 +879,22 @@ fn render(
 
     let value = match result {
         Ok(value) => value,
-        Err(error) => return Err(call_failure(plugin, Phase::Render, error, tripped)),
+        Err(error) => {
+            let traceback = traceback_of(&error);
+            let runtime_error = call_failure(plugin, Phase::Render, error, tripped);
+            // The one error Diagnostic of the Failed_Instance (R8.2), recorded
+            // where the Lua traceback is known; the Runtime records none.
+            record_view(
+                shared,
+                plugin,
+                &address,
+                Phase::Render,
+                Severity::Error,
+                first_line(&runtime_error.to_string()),
+                traceback,
+            );
+            return Err(runtime_error);
+        }
     };
     let converted = match convert::convert(&crate::convert::source::MluaSource::new(value)) {
         Ok(converted) => converted,
@@ -868,13 +916,22 @@ fn render(
             let reason = warning_reason(&warning.reason);
             let key = (warning.path.render(), warning.key.clone(), reason.clone());
             if instance.warned.insert(key) {
+                let detail = warning
+                    .detail
+                    .as_deref()
+                    .map(|detail| format!(" ({detail})"))
+                    .unwrap_or_default();
                 record_view(
                     shared,
                     plugin,
                     &address,
                     Phase::Render,
                     Severity::Warning,
-                    format!("{}: `{}`: {reason}", warning.path.render(), warning.key),
+                    format!(
+                        "{}: `{}`: {reason}{detail}",
+                        warning.path.render(),
+                        warning.key
+                    ),
                     None,
                 );
             }
@@ -972,7 +1029,11 @@ fn update(
             })
         }
         Err(error) => {
-            if let Some(kind) = tripped {
+            // A memory breach is a Budget failure like any other (R3.6): the
+            // View_Instance fails instead of staying Ready with a `Raised`.
+            let kind = tripped
+                .or_else(|| crate::sandbox::is_memory_error(&error).then_some(BudgetKind::Memory));
+            if let Some(kind) = kind {
                 record_view(
                     shared,
                     plugin,
@@ -1125,6 +1186,7 @@ fn scrape(
                         outcome: crate::scrape::ScrapeOutcome::NotWanted,
                         wants: Some(false),
                         in_data,
+                        cached: false,
                     });
                     continue;
                 }
@@ -1137,6 +1199,7 @@ fn scrape(
                 outcome: crate::scrape::ScrapeOutcome::NotWanted,
                 wants: Some(false),
                 in_data,
+                cached: false,
             });
             continue;
         }
@@ -1151,6 +1214,7 @@ fn scrape(
                 outcome: crate::scrape::ScrapeOutcome::Settled(cached.clone()),
                 wants: Some(true),
                 in_data,
+                cached: true,
             });
             continue;
         }
@@ -1162,6 +1226,7 @@ fn scrape(
                 outcome: crate::scrape::ScrapeOutcome::Failed,
                 wants: Some(true),
                 in_data,
+                cached: false,
             });
             continue;
         };
@@ -1195,6 +1260,7 @@ fn scrape(
                 outcome: crate::scrape::ScrapeOutcome::Settled(fields.clone()),
                 wants: Some(true),
                 in_data,
+                cached: false,
             });
         } else {
             results.push(crate::scrape::ScrapeResult {
@@ -1203,6 +1269,7 @@ fn scrape(
                 outcome: crate::scrape::ScrapeOutcome::Failed,
                 wants: Some(true),
                 in_data,
+                cached: false,
             });
         }
         if failed {
@@ -1450,7 +1517,13 @@ fn warning_reason(reason: &WarningReason) -> String {
         WarningReason::UnknownKey => "unknown property".to_owned(),
         WarningReason::NonStringKey(name) => format!("non-string key of type {name}"),
         WarningReason::InvalidUtf8 => "invalid UTF-8 was replaced".to_owned(),
-        WarningReason::Warning(text) => text.clone(),
+        WarningReason::ValueCleared => "the value matches no option and was cleared".to_owned(),
+        WarningReason::SequenceIgnored => "values in the sequence part were ignored".to_owned(),
+        WarningReason::ActionTooLarge => {
+            "the action is over the 4,096-byte limit and was dropped".to_owned()
+        }
+        WarningReason::NameColumnMoved => "the `name` column was moved first".to_owned(),
+        WarningReason::NameColumnInserted => "a `name` column was inserted first".to_owned(),
     }
 }
 
@@ -1663,6 +1736,10 @@ fn reload(
     state.plugin_table = None;
     state.views.clear();
     state.lua = None;
+    // The old View_Instance's `view` index points into the old view list and
+    // its View_State belongs to the dropped Lua state; a late Render, Update
+    // or Scrape for it must be answered cancelled, never run (R5.4).
+    state.instance = None;
     // The bridge holds RegistryKeys of the Lua state being dropped; a Data
     // patch that lands before the next Snapshot would fail against them.
     state.bridge = Bridge::default();

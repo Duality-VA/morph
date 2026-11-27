@@ -73,6 +73,10 @@ pub struct RuntimeConfig {
     /// Overrides the Data entry cap for tests. Only with `test-hooks`.
     #[cfg(feature = "test-hooks")]
     pub test_data_entry_cap: Option<usize>,
+    /// Overrides the 5,000 `run` calls one Location_Session may make. Only
+    /// with `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub test_scrape_run_limit: Option<u32>,
     /// Overrides the 100 ms render spacing. Only with `test-hooks`.
     #[cfg(feature = "test-hooks")]
     pub test_render_spacing: Option<std::time::Duration>,
@@ -180,6 +184,8 @@ pub(crate) struct Shared {
     pub(crate) shutting_down: AtomicBool,
     /// The Data entry cap: past this many visible entries, Data is withheld.
     pub(crate) data_entry_cap: usize,
+    /// The `run` calls one Location_Session may make (Requirement 21.4).
+    pub(crate) scrape_run_limit: u32,
     /// Per-plugin call counters, for tests. Only with `test-hooks`.
     #[cfg(feature = "test-hooks")]
     pub(crate) stats: Mutex<BTreeMap<PluginId, WorkerStats>>,
@@ -197,6 +203,17 @@ fn data_entry_cap(config: &RuntimeConfig) -> usize {
     }
     let _ = config;
     DATA_ENTRY_CAP
+}
+
+/// The configured per-session scrape run limit (Requirement 21.4),
+/// test-overridable with `test-hooks`.
+fn scrape_run_limit(config: &RuntimeConfig) -> u32 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(limit) = config.test_scrape_run_limit {
+        return limit;
+    }
+    let _ = config;
+    crate::scrape::job::RUN_LIMIT
 }
 
 #[derive(Clone, Copy, Default)]
@@ -283,6 +300,7 @@ impl Runtime {
             live_instance: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             data_entry_cap: data_entry_cap(&config),
+            scrape_run_limit: scrape_run_limit(&config),
             #[cfg(feature = "test-hooks")]
             stats: Mutex::new(BTreeMap::new()),
         });

@@ -32,6 +32,13 @@ impl Seq {
     pub(crate) fn new(value: u64) -> Self {
         Self(value)
     }
+
+    /// A Sequence_Number one past this one, for tests that need a newer id.
+    /// Only with `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_after(self) -> Self {
+        Self(self.0 + 1)
+    }
 }
 
 impl fmt::Display for Seq {
@@ -62,6 +69,48 @@ impl ScrapeBatch {
             runs_left: 5_000,
         }
     }
+
+    /// An empty batch for one View_Instance, for protocol tests. Only with
+    /// `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub fn for_instance(instance: ViewInstanceId) -> Self {
+        Self {
+            instance,
+            items: Vec::new(),
+            consecutive_failures: 0,
+            runs_left: 5_000,
+        }
+    }
+
+    /// A one-entry batch for one View_Instance, for protocol tests that probe
+    /// what the Worker does with a request for a stale instance. Only with
+    /// `test-hooks`.
+    #[cfg(feature = "test-hooks")]
+    pub fn probe(instance: ViewInstanceId, entry_id: &str) -> Self {
+        let record = crate::projection::EntryRecord {
+            id: crate::session::SessionId::new(entry_id),
+            name: entry_id.to_owned(),
+            kind: "file",
+            ext: String::new(),
+            size: Some(1),
+            modified: None,
+            created: None,
+            hidden: false,
+            readonly: false,
+            link_target: None,
+        };
+        Self {
+            instance,
+            items: vec![crate::scrape::ScrapeItem {
+                id: crate::session::SessionId::new(entry_id),
+                record,
+                wants: Some(true),
+                cached: None,
+            }],
+            consecutive_failures: 0,
+            runs_left: 5_000,
+        }
+    }
 }
 
 /// The payload of [`Request::Init`].
@@ -69,8 +118,6 @@ impl ScrapeBatch {
 pub struct InitRequest {
     pub(crate) instance: ViewInstanceId,
     pub(crate) address: ViewAddress,
-    #[allow(dead_code)]
-    pub(crate) session: LocationSessionId,
     pub(crate) location: LocationSnapshot,
     pub(crate) sample: Vec<EntryRecord>,
 }
@@ -90,11 +137,11 @@ pub struct UpdateRequest {
 
 /// The payload of [`Request::Matches`].
 ///
-/// Fields are private: only the Runtime builds one, and `send` rejects a
-/// request whose session is not the open one.
+/// Fields are private: only the Runtime builds one. The Worker echoes
+/// `session` back in its `Scored` reply; the Runtime checks it there, so no
+/// session check happens at `send` time.
 #[derive(Clone, Debug)]
 pub struct MatchesRequest {
-    #[allow(dead_code)]
     pub(crate) session: LocationSessionId,
     pub(crate) location: LocationSnapshot,
     pub(crate) sample: Vec<EntryRecord>,

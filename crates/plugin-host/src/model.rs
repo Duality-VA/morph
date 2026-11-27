@@ -336,7 +336,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use engine_core::{ProviderId, Timestamp, VfsPath};
+    use engine_core::{ProviderId, VfsPath};
 
     fn path(name: &str) -> VfsPath {
         VfsPath::new(
@@ -690,10 +690,5 @@ mod tests {
             };
             prop_assert_eq!(record.ext, expected);
         }
-    }
-
-    #[allow(dead_code)]
-    fn timestamp(millis: i64) -> Timestamp {
-        Timestamp::from_millis(millis)
     }
 }

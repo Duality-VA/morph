@@ -72,7 +72,7 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
         })?,
     )?;
 
-    lock(lua, &fmt, "fmt")?;
+    let fmt = lock(lua, &fmt, "fmt")?;
     lua.globals().set("fmt", fmt)
 }
 

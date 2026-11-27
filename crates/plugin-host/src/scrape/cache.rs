@@ -6,10 +6,15 @@ use crate::view::ViewAddress;
 use engine_core::EntryId;
 
 use super::ScrapedFields;
+use super::ScrapedValue;
 use super::spec::ScraperSpec;
 
 /// The most entries the cache holds.
 pub(crate) const CACHE_CAPACITY: usize = 50_000;
+/// The most scraped bytes the cache holds, on top of the entry cap: 16 fields
+/// of 1 KiB text each can hold tens of GiB across 50,000 entries, so the
+/// cache is bounded in bytes as well (amendment of C-24).
+pub(crate) const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The identity of one cached result.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -40,18 +45,63 @@ impl CacheKey {
     }
 }
 
-/// A bounded least-recently-used cache. Never written to disk.
-#[derive(Debug, Default)]
+/// The byte cost of one stored field set: every field name and every string,
+/// eight bytes for each number, integer, time or boolean.
+fn fields_bytes(fields: &ScrapedFields) -> usize {
+    fields
+        .iter()
+        .map(|(name, value)| {
+            name.as_str().len()
+                + match value {
+                    ScrapedValue::Text(text) => text.len(),
+                    ScrapedValue::List(items) => {
+                        items.iter().map(String::len).sum::<usize>() + items.len()
+                    }
+                    ScrapedValue::Integer(_)
+                    | ScrapedValue::Time(_)
+                    | ScrapedValue::Number(_)
+                    | ScrapedValue::Bool(_) => 8,
+                }
+        })
+        .sum()
+}
+
+/// A bounded least-recently-used cache, capped by entries and by bytes.
+/// Never written to disk.
+#[derive(Debug)]
 pub(crate) struct ScrapeCache {
     entries: HashMap<CacheKey, (ScrapedFields, u64)>,
     by_tick: BTreeMap<u64, CacheKey>,
     tick: u64,
+    bytes: usize,
+    byte_cap: usize,
+}
+
+impl Default for ScrapeCache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            by_tick: BTreeMap::new(),
+            tick: 0,
+            bytes: 0,
+            byte_cap: CACHE_BYTES,
+        }
+    }
 }
 
 impl ScrapeCache {
     /// An empty cache.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty cache with a smaller byte cap, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_byte_cap(byte_cap: usize) -> Self {
+        Self {
+            byte_cap,
+            ..Self::default()
+        }
     }
 
     /// The number of stored entries.
@@ -67,26 +117,44 @@ impl ScrapeCache {
         Some(fields)
     }
 
-    /// Stores one result, evicting the least recently used entry when full.
+    /// Stores one result, evicting the least recently used entries while the
+    /// cache is over either bound. The stored entry itself is never evicted
+    /// by its own store.
     pub(crate) fn store(&mut self, key: CacheKey, fields: ScrapedFields) {
-        if let Some((stored, old_tick)) = self.entries.get_mut(&key) {
-            let old_tick = *old_tick;
-            let _ = stored;
-            let tick = self.next_tick();
-            self.entries.insert(key.clone(), (fields, tick));
+        let add = fields_bytes(&fields);
+        if let Some((stored, old_tick)) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(fields_bytes(&stored));
             self.by_tick.remove(&old_tick);
-            self.by_tick.insert(tick, key);
-            return;
         }
-        if self.entries.len() >= CACHE_CAPACITY
-            && let Some(oldest) = self.by_tick.keys().next().copied()
-            && let Some(evicted) = self.by_tick.remove(&oldest)
-        {
-            self.entries.remove(&evicted);
+        // Entry cap (C-24): evict the oldest before storing when full.
+        while self.entries.len() >= CACHE_CAPACITY {
+            let Some((oldest_tick, oldest_key)) = self.by_tick.pop_first() else {
+                break;
+            };
+            if let Some((fields, _)) = self.entries.remove(&oldest_key) {
+                self.bytes = self.bytes.saturating_sub(fields_bytes(&fields));
+            }
+            let _ = oldest_tick;
         }
         let tick = self.next_tick();
+        self.bytes += add;
         self.entries.insert(key.clone(), (fields, tick));
-        self.by_tick.insert(tick, key);
+        self.by_tick.insert(tick, key.clone());
+        // Byte cap: the same least-recently-used rule.
+        while self.bytes > self.byte_cap {
+            let Some((oldest_tick, oldest_key)) = self.by_tick.pop_first() else {
+                break;
+            };
+            if oldest_key == key {
+                // Keep the entry just stored; the cap is only a bound on what
+                // was already there.
+                self.by_tick.insert(oldest_tick, oldest_key);
+                break;
+            }
+            if let Some((fields, _)) = self.entries.remove(&oldest_key) {
+                self.bytes = self.bytes.saturating_sub(fields_bytes(&fields));
+            }
+        }
     }
 
     fn next_tick(&mut self) -> u64 {
@@ -187,6 +255,20 @@ mod tests {
         assert!(cache.get(&key(0)).is_some());
         assert!(cache.get(&key(1)).is_none());
         assert!(cache.get(&key(CACHE_CAPACITY)).is_some());
+    }
+
+    #[test]
+    fn the_byte_cap_evicts_the_least_recently_used_entry() {
+        let mut cache = ScrapeCache::with_byte_cap(24);
+        // Each field set costs 5 bytes of name + 4 bytes of text.
+        cache.store(key(1), fields("aaaa"));
+        cache.store(key(2), fields("bbbb"));
+        assert!(cache.get(&key(1)).is_some(), "two sets fit the cap");
+        // A third store crosses the cap: key 2 is the least recently used.
+        cache.store(key(3), fields("cccc"));
+        assert!(cache.get(&key(1)).is_some());
+        assert!(cache.get(&key(2)).is_none(), "the oldest was evicted");
+        assert!(cache.get(&key(3)).is_some(), "the stored entry survived");
     }
 
     // Feature: plugin-render-actions-scrapers, Property 10: The scrape cache is bounded and hits only on stored keys

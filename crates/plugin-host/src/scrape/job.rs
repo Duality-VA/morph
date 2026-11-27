@@ -21,19 +21,27 @@ pub(crate) struct ScrapeJob {
     considered: HashSet<SessionId>,
     wanted: HashMap<SessionId, bool>,
     counted: HashSet<SessionId>,
+    settled: HashSet<SessionId>,
+    /// Whether the first ViewNode was reported, so scraping may run (R19.1).
+    started: bool,
     outstanding: bool,
     consecutive_failures: u8,
     runs: u32,
-    done: i64,
-    total: i64,
     stopped: Option<ScrapeStop>,
 }
 
 impl ScrapeJob {
     /// Starts the job with the entries and expanded children in C-19 order.
+    ///
+    /// Before this call the job tracks nothing: no batch may be sent before
+    /// the View_Instance's first ViewNode (Requirement 19.1).
     pub(crate) fn start(&mut self, entries: Vec<SessionId>, children: Vec<SessionId>) {
         self.queue.clear();
         self.considered.clear();
+        self.wanted.clear();
+        self.counted.clear();
+        self.settled.clear();
+        self.started = true;
         for id in entries.into_iter().chain(children) {
             if self.considered.insert(id.clone()) {
                 self.queue.push_back(id);
@@ -41,37 +49,17 @@ impl ScrapeJob {
         }
     }
 
-    /// Appends new candidates in the order they were added (R19.7).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn add(&mut self, ids: impl IntoIterator<Item = SessionId>) {
-        if self.stopped.is_some() {
-            return;
-        }
-        for id in ids {
-            if self.considered.insert(id.clone()) {
-                self.queue.push_back(id);
-            }
-        }
-    }
-
-    /// Drops queued candidates that left Data (R19.9).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn remove(&mut self, ids: &[SessionId]) {
-        let gone: HashSet<&SessionId> = ids.iter().collect();
-        self.queue.retain(|id| !gone.contains(id));
-        for id in ids {
-            self.considered.remove(id);
-        }
-    }
-
     /// Reconciles the queue with the ids currently in Data, in order.
     pub(crate) fn sync(&mut self, ids: Vec<SessionId>) {
-        if self.stopped.is_some() {
+        if !self.started || self.stopped.is_some() {
             return;
         }
         let keep: HashSet<SessionId> = ids.iter().cloned().collect();
         self.queue.retain(|id| keep.contains(id));
         self.considered.retain(|id| keep.contains(id));
+        self.counted.retain(|id| keep.contains(id));
+        self.settled.retain(|id| keep.contains(id));
+        self.wanted.retain(|id, _| keep.contains(id));
         for id in ids {
             if self.considered.insert(id.clone()) {
                 self.queue.push_back(id);
@@ -79,13 +67,16 @@ impl ScrapeJob {
         }
     }
 
-    /// Re-queues one entry whose size or modified time changed (R22.3).
+    /// Re-queues one entry whose size or modified time changed (R22.3). The
+    /// entry is never queued twice by a repeat rescrape (R19.10).
     pub(crate) fn rescrape(&mut self, id: SessionId) {
-        if self.stopped.is_some() {
+        if !self.started || self.stopped.is_some() {
             return;
         }
+        self.queue.retain(|queued| queued != &id);
         self.considered.remove(&id);
         self.counted.remove(&id);
+        self.settled.remove(&id);
         self.wanted.remove(&id);
         if self.considered.insert(id.clone()) {
             self.queue.push_back(id);
@@ -104,18 +95,16 @@ impl ScrapeJob {
     }
 
     /// The current progress.
+    ///
+    /// `total` is every Wanted_Entry the job has taken on, `done` those whose
+    /// fields settled, cache hits included. Both come from the same sets an
+    /// entry leaves with, so `done` can never exceed `total` (R21.5, R21.8).
     pub(crate) fn progress(&self) -> ScrapeProgress {
         ScrapeProgress {
-            done: self.done.max(0) as u32,
-            total: self.total.max(0) as u32,
+            done: self.settled.len() as u32,
+            total: self.counted.len() as u32,
             stopped: self.stopped,
         }
-    }
-
-    /// Whether a batch, a Render or an Update is outstanding (design S6).
-    #[allow(dead_code)]
-    pub(crate) fn outstanding(&self) -> bool {
-        self.outstanding
     }
 
     /// The consecutive-failure count a batch starts with.
@@ -123,7 +112,7 @@ impl ScrapeJob {
         self.consecutive_failures
     }
 
-    /// The `run` calls left in the whole job.
+    /// The `run` calls left in this job.
     pub(crate) fn runs_left(&self) -> u32 {
         RUN_LIMIT.saturating_sub(self.runs)
     }
@@ -136,7 +125,8 @@ impl ScrapeJob {
         lookup: impl Fn(&SessionId) -> Option<EntryRecord>,
         mut cached: impl FnMut(&SessionId, &EntryRecord) -> Option<ScrapedFields>,
     ) -> Option<Vec<ScrapeItem>> {
-        if self.stopped.is_some()
+        if !self.started
+            || self.stopped.is_some()
             || self.outstanding
             || render_outstanding
             || update_outstanding
@@ -157,7 +147,6 @@ impl ScrapeJob {
             let cached_fields = cached(&id, &record);
             if wants == Some(true) && !self.counted.contains(&id) {
                 self.counted.insert(id.clone());
-                self.total += 1;
             }
             items.push(ScrapeItem {
                 id,
@@ -193,22 +182,28 @@ impl ScrapeJob {
                 && !matches!(result.outcome, super::ScrapeOutcome::NotWanted)
             {
                 self.counted.insert(result.id.clone());
-                self.total += 1;
             }
             match result.outcome {
-                super::ScrapeOutcome::NotWanted => {}
+                // A cache hit calls no `run`, so it neither adds to nor resets
+                // the consecutive-failure count (R21.3).
+                super::ScrapeOutcome::Settled(_) if result.cached => {
+                    if wanted {
+                        self.settled.insert(result.id.clone());
+                    }
+                }
                 super::ScrapeOutcome::Settled(_) => {
                     self.consecutive_failures = 0;
                     if wanted {
-                        self.done += 1;
+                        self.settled.insert(result.id.clone());
                     }
                 }
                 super::ScrapeOutcome::Failed => {
                     self.consecutive_failures = self.consecutive_failures.saturating_add(1);
                     if wanted {
-                        self.done += 1;
+                        self.settled.insert(result.id.clone());
                     }
                 }
+                super::ScrapeOutcome::NotWanted => {}
             }
         }
         if self.consecutive_failures >= FAILURE_LIMIT {
@@ -308,22 +303,64 @@ mod tests {
     }
 
     #[test]
-    fn remove_drops_queued_candidates_and_rescrape_requeues_one() {
+    fn sync_drops_queued_candidates_and_rescrape_requeues_one() {
         let mut job = ScrapeJob::default();
         job.start(vec![id("a"), id("b")], Vec::new());
-        job.remove(&[id("a")]);
+        job.sync(vec![id("b")]);
         let batch = job
             .next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
             .expect("batch");
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, id("b"));
         job.apply(&results(&batch), 1, None);
+        // A repeat rescrape of a queued entry must not queue it twice.
+        job.sync(vec![id("a"), id("b")]);
+        job.rescrape(id("a"));
         job.rescrape(id("a"));
         let batch = job
             .next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
             .expect("rescrape batch");
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, id("a"));
+        job.apply(&results(&batch), 1, None);
+        // An entry that left Data and rejoined is a new candidate (R19.9).
+        job.sync(Vec::new());
+        job.sync(vec![id("b")]);
+        let batch = job
+            .next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
+            .expect("rejoined batch");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, id("b"));
+    }
+
+    #[test]
+    fn done_never_exceeds_total_across_sync_and_rescrape() {
+        let mut job = ScrapeJob::default();
+        job.start(vec![id("a"), id("b")], Vec::new());
+        let batch = job
+            .next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
+            .expect("batch");
+        assert_eq!(batch.len(), 2);
+        job.apply(&results(&batch), 2, None);
+        let progress = job.progress();
+        assert_eq!((progress.done, progress.total), (2, 2));
+        // One entry leaves Data: both counters drop with it, so `done` never
+        // exceeds `total` (R21.8).
+        job.sync(vec![id("b")]);
+        let progress = job.progress();
+        assert_eq!((progress.done, progress.total), (1, 1));
+        // A rescrape re-opens its entry without ever counting it twice.
+        job.rescrape(id("b"));
+        let progress = job.progress();
+        assert_eq!((progress.done, progress.total), (0, 0));
+        let batch = job
+            .next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
+            .expect("rescrape batch");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, id("b"));
+        job.apply(&results(&batch), 1, None);
+        let progress = job.progress();
+        assert_eq!((progress.done, progress.total), (1, 1));
     }
 
     fn results(items: &[ScrapeItem]) -> Vec<ScrapeResult> {
@@ -335,6 +372,7 @@ mod tests {
                 outcome: ScrapeOutcome::Settled(ScrapedFields::new()),
                 wants: Some(true),
                 in_data: true,
+                cached: false,
             })
             .collect()
     }
@@ -345,31 +383,78 @@ mod tests {
 
         #[test]
         fn each_candidate_appears_in_one_batch(
-            adds in proptest::collection::vec(proptest::collection::vec(0_usize..20, 0..5), 0..6),
-            removals in proptest::collection::vec(0_usize..20, 0..5),
+            snapshots in proptest::collection::vec(proptest::collection::vec(0_usize..20, 0..5), 0..6),
         ) {
             let mut job = ScrapeJob::default();
+            // No batch before the first ViewNode starts the job (R19.1).
+            assert!(
+                job.next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
+                    .is_none()
+            );
+            job.start(Vec::new(), Vec::new());
             let mut live: HashSet<String> = HashSet::new();
-            for add in adds {
-                job.add(add.iter().map(|index| id(&format!("e{index}"))));
-                live.extend(add.iter().map(|index| format!("e{index}")));
-            }
-            job.remove(&removals.iter().map(|index| id(&format!("e{index}"))).collect::<Vec<_>>());
-            for index in removals {
-                live.remove(&format!("e{index}"));
-            }
             let mut seen = HashSet::new();
-            while let Some(batch) = job.next_batch(false, false, |id| {
-                live.contains(id.as_str()).then(|| record(id.as_str()))
-            }, |_, _| None) {
-                prop_assert!((1..=25).contains(&batch.len()));
-                for item in &batch {
-                    prop_assert!(live.contains(item.id.as_str()));
-                    prop_assert!(seen.insert(item.id.clone()), "duplicate candidate");
+            for snapshot in snapshots {
+                let next: HashSet<String> =
+                    snapshot.iter().map(|index| format!("e{index}")).collect();
+                // An entry that left Data may be a candidate again when it
+                // rejoins (R19.9), so its earlier batch no longer counts.
+                for gone in live.difference(&next) {
+                    seen.remove(&id(gone));
                 }
-                job.apply(&results(&batch), batch.len() as u32, None);
+                live = next;
+                job.sync(snapshot.iter().map(|index| id(&format!("e{index}"))).collect());
+                while let Some(batch) = job.next_batch(false, false, |id| {
+                    live.contains(id.as_str()).then(|| record(id.as_str()))
+                }, |_, _| None) {
+                    prop_assert!((1..=25).contains(&batch.len()));
+                    for item in &batch {
+                        prop_assert!(live.contains(item.id.as_str()));
+                        prop_assert!(seen.insert(item.id.clone()), "duplicate candidate");
+                    }
+                    job.apply(&results(&batch), batch.len() as u32, None);
+                    prop_assert!(job.progress().done <= job.progress().total);
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_cache_hit_neither_adds_to_nor_resets_the_failure_count() {
+        let mut job = ScrapeJob::default();
+        job.start(vec![id("a"), id("b"), id("c")], Vec::new());
+        let batch = job
+            .next_batch(false, false, |id| Some(record(id.as_str())), |_, _| None)
+            .expect("batch");
+        // A run of failures, then a cache hit between them (R21.3).
+        let mut results = Vec::new();
+        for (position, item) in batch.iter().enumerate() {
+            results.push(ScrapeResult {
+                id: item.id.clone(),
+                record: record(item.id.as_str()),
+                outcome: if position == 1 {
+                    ScrapeOutcome::Settled(ScrapedFields::new())
+                } else {
+                    ScrapeOutcome::Failed
+                },
+                wants: Some(true),
+                in_data: true,
+                cached: position == 1,
+            });
+        }
+        job.apply(&results, 2, None);
+        assert_eq!(job.consecutive_failures(), 2, "the hit kept the count");
+        // A later non-cached success resets it.
+        let result = ScrapeResult {
+            id: id("a"),
+            record: record("a"),
+            outcome: ScrapeOutcome::Settled(ScrapedFields::new()),
+            wants: Some(true),
+            in_data: true,
+            cached: false,
+        };
+        job.apply(&[result], 1, None);
+        assert_eq!(job.consecutive_failures(), 0);
     }
 
     // Feature: plugin-render-actions-scrapers, Property 9: Scrape counters stop exactly at their limits
@@ -398,6 +483,7 @@ mod tests {
                     },
                     wants: Some(true),
                     in_data: true,
+                    cached: false,
                 };
                 consecutive = if *failed { consecutive.saturating_add(1) } else { 0 };
                 job.apply(&[result], 1, None);
@@ -420,6 +506,7 @@ mod tests {
                 outcome: ScrapeOutcome::Settled(ScrapedFields::new()),
                 wants: Some(true),
                 in_data: true,
+                cached: false,
             };
             job.apply(&[result], runs, None);
             prop_assert_eq!(job.stopped(), (runs >= 5_000).then_some(ScrapeStop::Limit));

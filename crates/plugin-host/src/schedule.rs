@@ -7,7 +7,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::protocol::{Queued, Request};
+use crate::instance::ViewInstanceId;
+use crate::protocol::{Queued, Request, Seq};
 
 /// The minimum spacing between two `render` call starts for one instance.
 pub(crate) const RENDER_SPACING: Duration = Duration::from_millis(100);
@@ -33,6 +34,44 @@ pub(crate) fn next_request(queue: &mut VecDeque<Queued>) -> Option<Queued> {
             .map(|(index, _)| index)
     })?;
     queue.remove(index)
+}
+
+/// Answers every queued Render that a newer queued Render for the same
+/// View_Instance supersedes, without running Lua (R6.6). Returns the
+/// superseded requests in queue order; only the Render with the highest
+/// Sequence_Number stays queued.
+pub(crate) fn collapse_renders(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
+    let mut newest: std::collections::HashMap<ViewInstanceId, Seq> =
+        std::collections::HashMap::new();
+    for queued in queue.iter() {
+        if let Request::Render(request) = &queued.envelope.request
+            && newest
+                .get(&request.instance)
+                .is_none_or(|seq| queued.envelope.seq > *seq)
+        {
+            newest.insert(request.instance, queued.envelope.seq);
+        }
+    }
+    let mut superseded = Vec::new();
+    let mut index = 0;
+    while index < queue.len() {
+        let drop = match &queue[index].envelope.request {
+            Request::Render(request) => newest
+                .get(&request.instance)
+                .is_some_and(|seq| queue[index].envelope.seq < *seq),
+            _ => false,
+        };
+        if drop {
+            let Some(queued) = queue.remove(index) else {
+                index += 1;
+                continue;
+            };
+            superseded.push(queued);
+        } else {
+            index += 1;
+        }
+    }
+    superseded
 }
 
 /// When a Render for one instance becomes due.
@@ -115,7 +154,6 @@ mod tests {
             2 => Request::Init(InitRequest {
                 instance: ViewInstanceId::default(),
                 address: address(),
-                session: LocationSessionId::new(1),
                 location: LocationSnapshot {
                     id: SessionId::new("e1"),
                     name: "d".to_owned(),
@@ -200,6 +238,54 @@ mod tests {
             next_request(&mut queue).expect("pick").envelope.request,
             Request::Scrape(_)
         ));
+    }
+
+    fn render_for(instance: u64, seq: u64, arrival: u64) -> Queued {
+        Queued {
+            arrival,
+            class: RequestClass::Interactive,
+            envelope: Envelope {
+                seq: Seq::new(seq),
+                request: Request::Render(RenderRequest {
+                    instance: ViewInstanceId::test_id(instance),
+                }),
+            },
+        }
+    }
+
+    #[test]
+    fn only_the_newest_queued_render_survives_per_instance() {
+        let mut queue = VecDeque::from([
+            render_for(1, 10, 0),
+            queued(4, 1),
+            render_for(1, 12, 2),
+            render_for(2, 11, 3),
+            render_for(1, 11, 4),
+        ]);
+        let superseded = collapse_renders(&mut queue);
+        assert_eq!(
+            superseded
+                .iter()
+                .map(|queued| queued.envelope.seq.get())
+                .collect::<Vec<_>>(),
+            vec![10, 11],
+            "the two older renders of instance 1 are superseded in queue order"
+        );
+        let remaining: Vec<(u64, u64)> = queue
+            .iter()
+            .filter_map(|queued| match &queued.envelope.request {
+                Request::Render(request) => {
+                    Some((request.instance.get(), queued.envelope.seq.get()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![(1, 12), (2, 11)],
+            "the newest render per instance stays, other requests untouched"
+        );
+        assert_eq!(queue.len(), 3, "the Update was left alone");
     }
 
     // Feature: plugin-render-actions-scrapers, Property 12: The worker never starts Background work while foreground work waits

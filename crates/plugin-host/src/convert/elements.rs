@@ -23,17 +23,28 @@ pub(crate) const DEPTH_LIMIT: usize = 32;
 /// The largest string property, column label, option value, group id or member id.
 pub(crate) const STRING_LIMIT: usize = 4_096;
 
-/// Why a warning was recorded.
+/// Why a warning was recorded. The variants are stable identifiers: the
+/// variable part of a warning (the value found, the size) travels in
+/// [`Warning::detail`], so the C-10 deduplication key never changes between
+/// renders of the same fault.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum WarningReason {
     /// A string key that is not a property of the Element_Type.
     UnknownKey,
-    /// A key outside the sequence part.
+    /// A key outside the sequence part, of the named Lua type.
     NonStringKey(String),
     /// A string that held invalid UTF-8 and was replaced with U+FFFD.
     InvalidUtf8,
-    /// A property-level warning from Requirements 11, 12 or 14.
-    Warning(String),
+    /// A `select` value matched no option and was cleared.
+    ValueCleared,
+    /// Values in the sequence part were ignored.
+    SequenceIgnored,
+    /// An action property was over the 4,096-byte limit and was dropped.
+    ActionTooLarge,
+    /// The `name` column was moved to index 0.
+    NameColumnMoved,
+    /// A `name` column was inserted at index 0.
+    NameColumnInserted,
 }
 
 /// One non-fatal conversion warning.
@@ -45,6 +56,9 @@ pub(crate) struct Warning {
     pub(crate) key: String,
     /// Why it warned.
     pub(crate) reason: WarningReason,
+    /// The variable part of the reason, if any: the found value, the size.
+    /// Not part of the C-10 deduplication key.
+    pub(crate) detail: Option<String>,
 }
 
 /// The converted tree and its warnings.
@@ -212,8 +226,8 @@ pub(crate) fn convert<S: Source>(root: &S) -> Result<Converted, Rejection> {
         template_seen: false,
         warnings: Vec::new(),
     };
-    let type_name = element_type_name(root);
-    let path = ElementPath::root(type_name.as_deref());
+    let path = ElementPath::root(None);
+    let type_name = checked_type_name(root, &path)?;
     if type_name.is_none() {
         return Err(Rejection::at(
             &path,
@@ -223,6 +237,7 @@ pub(crate) fn convert<S: Source>(root: &S) -> Result<Converted, Rejection> {
             ),
         ));
     }
+    let path = ElementPath::root(type_name.as_deref());
     let node = walker.element(root, &path)?;
     Ok(Converted {
         node,
@@ -242,11 +257,30 @@ fn type_name<S: Source>(source: &S) -> &'static str {
     }
 }
 
-/// The `type` value as a string, or `None` when it is not a string.
-fn element_type_name<S: Source>(source: &S) -> Option<String> {
-    match source.get("type").ok()?.shape() {
-        Shape::Str(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-        _ => None,
+/// The `type` value as a string, checked against the string limit first.
+///
+/// A `type` longer than 4,096 bytes is a rejected string property
+/// (Requirement 13.3) — and rejecting before the read keeps an oversized
+/// `type` out of Element_Paths and rejection messages. `None` means the
+/// value is not a string.
+fn checked_type_name<S: Source>(
+    source: &S,
+    path: &ElementPath,
+) -> Result<Option<String>, Rejection> {
+    let value = source
+        .get("type")
+        .map_err(|error| Rejection::at(path, error.0))?;
+    match value.shape() {
+        Shape::Str(bytes) => {
+            if bytes.len() > STRING_LIMIT {
+                return Err(Rejection::at(
+                    path,
+                    format!("property `type` is longer than {STRING_LIMIT} bytes"),
+                ));
+            }
+            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -266,11 +300,18 @@ struct Walker {
 }
 
 impl Walker {
-    fn warn(&mut self, path: &ElementPath, key: impl Into<String>, reason: WarningReason) {
+    fn warn(
+        &mut self,
+        path: &ElementPath,
+        key: impl Into<String>,
+        reason: WarningReason,
+        detail: Option<String>,
+    ) {
         self.warnings.push(Warning {
             path: path.clone(),
             key: key.into(),
             reason,
+            detail,
         });
     }
 
@@ -299,7 +340,7 @@ impl Walker {
                 format!("an Element must be a table, found {}", type_name(source)),
             ));
         };
-        let Some(raw_type) = element_type_name(&table) else {
+        let Some(raw_type) = checked_type_name(&table, path)? else {
             return Err(Rejection::at(
                 path,
                 format!(
@@ -481,9 +522,8 @@ impl Walker {
                         self.warn(
                             &path,
                             "value",
-                            WarningReason::Warning(format!(
-                                "value {value:?} matches no option and was cleared"
-                            )),
+                            WarningReason::ValueCleared,
+                            Some(value.clone()),
                         );
                         None
                     }
@@ -511,10 +551,8 @@ impl Walker {
             self.warn(
                 &path,
                 "sequence",
-                WarningReason::Warning(format!(
-                    "{} values in the sequence part were ignored",
-                    sequence.length
-                )),
+                WarningReason::SequenceIgnored,
+                Some(format!("{} values", sequence.length)),
             );
         }
 
@@ -559,12 +597,23 @@ impl Walker {
                 ),
             ));
         }
-        let mut children = Vec::with_capacity(sequence.length);
+        // The Element budget caps the children the Definition may hold, so the
+        // allocation is capped with it: a table of plugin-chosen key counts
+        // cannot drive a large Rust allocation outside the Lua memory limit
+        // (Requirement 13.1).
+        let mut children = Vec::with_capacity(sequence.length.min(ELEMENT_LIMIT));
         for index in 1..=sequence.length {
             let value = table
                 .index(index as i64)
                 .map_err(|error| Rejection::at(path, error.0))?;
-            let child_path = path.child(index, element_type_name(&value).as_deref());
+            // Read the child's `type` with the string limit, so an oversized
+            // one is rejected here instead of being copied into a path
+            // segment (Requirement 13.3).
+            let child_type = {
+                let provisional = path.child(index, None);
+                checked_type_name(&value, &provisional)?
+            };
+            let child_path = path.child(index, child_type.as_deref());
             match value.shape() {
                 Shape::Table(_) => children.push(self.element(&value, &child_path)?),
                 _ => {
@@ -591,7 +640,7 @@ impl Walker {
                 KeyShape::Str(bytes) => {
                     let name = String::from_utf8_lossy(bytes);
                     if !allowed.contains(&name.as_ref()) {
-                        self.warn(path, name.into_owned(), WarningReason::UnknownKey);
+                        self.warn(path, name.into_owned(), WarningReason::UnknownKey, None);
                     }
                 }
                 KeyShape::Integer(value) => {
@@ -600,11 +649,17 @@ impl Walker {
                             path,
                             value.to_string(),
                             WarningReason::NonStringKey("integer".to_owned()),
+                            None,
                         );
                     }
                 }
                 KeyShape::Other(name) => {
-                    self.warn(path, *name, WarningReason::NonStringKey((*name).to_owned()));
+                    self.warn(
+                        path,
+                        *name,
+                        WarningReason::NonStringKey((*name).to_owned()),
+                        None,
+                    );
                 }
             }
         }
@@ -626,14 +681,19 @@ impl Walker {
         path: &ElementPath,
         key: &str,
     ) -> Result<Option<String>, Rejection> {
-        self.checked_string(table, path, key, false)
+        self.checked_string(table, path, key, key, false)
     }
 
+    /// Reads one string property. `label` is how the property is named in a
+    /// rejection: the bare key at the top level of an Element, and the
+    /// indexed form inside a nested table, for example `columns[2].width`
+    /// (Requirement 10.6, 12.2).
     fn checked_string<S: Source>(
         &mut self,
         table: &S,
         path: &ElementPath,
         key: &str,
+        label: &str,
         required: bool,
     ) -> Result<Option<String>, Rejection> {
         let value = table
@@ -643,7 +703,7 @@ impl Walker {
             Shape::Nil if required => {
                 return Err(Rejection::at(
                     path,
-                    format!("missing required property `{key}`"),
+                    format!("missing required property `{label}`"),
                 ));
             }
             Shape::Nil => return Ok(None),
@@ -651,14 +711,14 @@ impl Walker {
             Shape::Other(name) => {
                 return Err(Rejection::at(
                     path,
-                    format!("property `{key}` must be a string, found {name}"),
+                    format!("property `{label}` must be a string, found {name}"),
                 ));
             }
             _ => {
                 return Err(Rejection::at(
                     path,
                     format!(
-                        "property `{key}` must be a string, found {}",
+                        "property `{label}` must be a string, found {}",
                         type_name(&value)
                     ),
                 ));
@@ -667,13 +727,13 @@ impl Walker {
         if bytes.len() > STRING_LIMIT {
             return Err(Rejection::at(
                 path,
-                format!("property `{key}` is longer than {STRING_LIMIT} bytes"),
+                format!("property `{label}` is longer than {STRING_LIMIT} bytes"),
             ));
         }
         match String::from_utf8(bytes) {
             Ok(text) => Ok(Some(text)),
             Err(error) => {
-                self.warn(path, key, WarningReason::InvalidUtf8);
+                self.warn(path, key, WarningReason::InvalidUtf8, None);
                 Ok(Some(String::from_utf8_lossy(error.as_bytes()).into_owned()))
             }
         }
@@ -685,7 +745,7 @@ impl Walker {
         path: &ElementPath,
         key: &str,
     ) -> Result<Option<T>, Rejection> {
-        let Some(text) = self.checked_string(table, path, key, false)? else {
+        let Some(text) = self.checked_string(table, path, key, key, false)? else {
             return Ok(None);
         };
         T::from_name(&text).map(Some).ok_or_else(|| {
@@ -741,46 +801,13 @@ impl Walker {
         }
     }
 
-    fn integer<S: Source>(
-        &mut self,
-        table: &S,
-        path: &ElementPath,
-        key: &str,
-    ) -> Result<Option<i64>, Rejection> {
-        let value = table
-            .get(key)
-            .map_err(|error| Rejection::at(path, error.0))?;
-        match value.shape() {
-            Shape::Nil => Ok(None),
-            Shape::Integer(value) => Ok(Some(value)),
-            Shape::Number(value) if value.is_finite() && value.fract() == 0.0 => {
-                Ok(Some(value as i64))
-            }
-            Shape::Other(name) => Err(Rejection::at(
-                path,
-                format!("property `{key}` must be an integer, found {name}"),
-            )),
-            Shape::Number(_) => Err(Rejection::at(
-                path,
-                format!("property `{key}` must be an integer, found a non-integral number"),
-            )),
-            _ => Err(Rejection::at(
-                path,
-                format!(
-                    "property `{key}` must be an integer, found {}",
-                    type_name(&value)
-                ),
-            )),
-        }
-    }
-
     fn element_id<S: Source>(
         &mut self,
         table: &S,
         path: &ElementPath,
         key: &str,
     ) -> Result<Option<ElementId>, Rejection> {
-        let Some(text) = self.checked_string(table, path, key, false)? else {
+        let Some(text) = self.checked_string(table, path, key, key, false)? else {
             return Ok(None);
         };
         if text.is_empty() || text.len() > 64 {
@@ -834,9 +861,8 @@ impl Walker {
                         self.warn(
                             path,
                             key,
-                            WarningReason::Warning(format!(
-                                "`{key}` is {size} bytes and was dropped"
-                            )),
+                            WarningReason::ActionTooLarge,
+                            Some(format!("{size} bytes")),
                         );
                         Ok(None)
                     } else {
@@ -881,7 +907,7 @@ impl Walker {
         };
         let keys = keys_of(&options).map_err(|error| Rejection::at(path, error))?;
         let sequence = Sequence::from_keys(&keys);
-        let mut result = Vec::with_capacity(sequence.length);
+        let mut result = Vec::with_capacity(sequence.length.min(ELEMENT_LIMIT));
         for index in 1..=sequence.length {
             let option = options
                 .index(index as i64)
@@ -896,14 +922,26 @@ impl Walker {
                 ));
             };
             let value = self
-                .checked_string(&option_table, path, "value", true)?
+                .checked_string(
+                    &option_table,
+                    path,
+                    "value",
+                    &format!("options[{index}].value"),
+                    true,
+                )?
                 .ok_or_else(|| {
                     Rejection::at(
                         path,
                         format!("missing required property `options[{index}].value`"),
                     )
                 })?;
-            let label = self.checked_string(&option_table, path, "label", false)?;
+            let label = self.checked_string(
+                &option_table,
+                path,
+                "label",
+                &format!("options[{index}].label"),
+                false,
+            )?;
             for key in keys_of(&option_table).map_err(|error| Rejection::at(path, error))? {
                 if let KeyShape::Str(bytes) = key {
                     let name = String::from_utf8_lossy(&bytes).into_owned();
@@ -912,6 +950,7 @@ impl Walker {
                             path,
                             format!("options[{index}].{name}"),
                             WarningReason::UnknownKey,
+                            None,
                         );
                     }
                 }
@@ -988,7 +1027,10 @@ impl Walker {
         if sequence.length == 0 {
             return Err(Rejection::at(path, "property `columns` must not be empty"));
         }
-        let mut result = Vec::with_capacity(sequence.length);
+        // The Element budget caps the columns the Definition may hold, so the
+        // allocation is capped with it: a table of plugin-chosen key counts
+        // cannot drive a large Rust allocation (Requirement 13.1).
+        let mut result = Vec::with_capacity(sequence.length.min(ELEMENT_LIMIT));
         for index in 1..=sequence.length {
             let column = columns
                 .index(index as i64)
@@ -1003,19 +1045,71 @@ impl Walker {
                 ));
             };
             let field = self.required_field_ref(&column_table, path, "field", index)?;
-            let label = self.checked_string(&column_table, path, "label", false)?;
-            let width = self.integer(&column_table, path, "width")?;
-            let width = match width {
-                Some(width) if (1..=65_535).contains(&width) => Some(width as u16),
-                Some(width) => {
+            let label = self.checked_string(
+                &column_table,
+                path,
+                "label",
+                &format!("columns[{index}].label"),
+                false,
+            )?;
+            // `width` keeps the number as found until the range check, so an
+            // integral float such as 1e300 is reported as written, not as the
+            // saturated integer it would cast to (Requirement 10.6).
+            let width_value = column_table
+                .get("width")
+                .map_err(|error| Rejection::at(path, error.0))?;
+            let width: Option<u16> = match width_value.shape() {
+                Shape::Nil => None,
+                Shape::Integer(width) => match width {
+                    width if (1..=65_535).contains(&width) => Some(width as u16),
+                    width => {
+                        return Err(Rejection::at(
+                            path,
+                            format!("`columns[{index}].width` is {width}, outside 1 to 65,535"),
+                        ));
+                    }
+                },
+                Shape::Number(width) => {
+                    if !width.is_finite() || width.fract() != 0.0 {
+                        return Err(Rejection::at(
+                            path,
+                            format!(
+                                "`columns[{index}].width` must be an integer, found the number {width}"
+                            ),
+                        ));
+                    }
+                    if (1.0..=65_535.0).contains(&width) {
+                        Some(width as u16)
+                    } else {
+                        return Err(Rejection::at(
+                            path,
+                            format!("`columns[{index}].width` is {width}, outside 1 to 65,535"),
+                        ));
+                    }
+                }
+                Shape::Other(name) => {
                     return Err(Rejection::at(
                         path,
-                        format!("`columns[{index}].width` is {width}, outside 1 to 65,535"),
+                        format!("`columns[{index}].width` must be an integer, found {name}"),
                     ));
                 }
-                None => None,
+                _ => {
+                    return Err(Rejection::at(
+                        path,
+                        format!(
+                            "`columns[{index}].width` must be an integer, found {}",
+                            type_name(&width_value)
+                        ),
+                    ));
+                }
             };
-            let align = self.checked_string(&column_table, path, "align", false)?;
+            let align = self.checked_string(
+                &column_table,
+                path,
+                "align",
+                &format!("columns[{index}].align"),
+                false,
+            )?;
             let align = match align.as_deref() {
                 Some(name) => ColumnAlign::from_name(name).ok_or_else(|| {
                     Rejection::at(
@@ -1034,6 +1128,7 @@ impl Walker {
                             path,
                             format!("columns[{index}].{name}"),
                             WarningReason::UnknownKey,
+                            None,
                         );
                     }
                 }
@@ -1061,11 +1156,7 @@ impl Walker {
             Some(index) => {
                 let column = columns.remove(index);
                 columns.insert(0, column);
-                self.warn(
-                    path,
-                    "columns",
-                    WarningReason::Warning("the `name` column was moved first".to_owned()),
-                );
+                self.warn(path, "columns", WarningReason::NameColumnMoved, None);
                 Ok(())
             }
             None => {
@@ -1074,15 +1165,13 @@ impl Walker {
                     ColumnSpec {
                         field: FieldRef::Name,
                         label: None,
-                        width: NonZeroU16::MIN,
+                        // The inserted column is the default `name` column of
+                        // Table 11.1: width 3, align start, no label (R12.4).
+                        width: NonZeroU16::new(3).unwrap_or(NonZeroU16::MIN),
                         align: ColumnAlign::Start,
                     },
                 );
-                self.warn(
-                    path,
-                    "columns",
-                    WarningReason::Warning("a `name` column was inserted first".to_owned()),
-                );
+                self.warn(path, "columns", WarningReason::NameColumnInserted, None);
                 Ok(())
             }
         }
@@ -1094,7 +1183,7 @@ impl Walker {
         path: &ElementPath,
         key: &str,
     ) -> Result<Option<FieldRef>, Rejection> {
-        let Some(text) = self.checked_string(table, path, key, false)? else {
+        let Some(text) = self.checked_string(table, path, key, key, false)? else {
             return Ok(None);
         };
         FieldRef::from_str(&text).map(Some).map_err(|_| {
@@ -1112,7 +1201,7 @@ impl Walker {
         key: &str,
         index: usize,
     ) -> Result<FieldRef, Rejection> {
-        match self.checked_string(table, path, key, false)? {
+        match self.checked_string(table, path, key, &format!("columns[{index}].{key}"), false)? {
             None => Err(Rejection::at(
                 path,
                 format!("missing required property `columns[{index}].{key}`"),
@@ -1146,7 +1235,7 @@ impl Walker {
                 ),
             ));
         };
-        let by = match self.checked_string(&sort, path, "by", false)? {
+        let by = match self.checked_string(&sort, path, "by", "sort.by", false)? {
             Some(text) => FieldRef::from_str(&text).map_err(|_| {
                 Rejection::at(
                     path,
@@ -1155,7 +1244,7 @@ impl Walker {
             })?,
             None => return Err(Rejection::at(path, "missing required property `sort.by`")),
         };
-        let dir = match self.checked_string(&sort, path, "dir", false)? {
+        let dir = match self.checked_string(&sort, path, "dir", "sort.dir", false)? {
             Some(name) => SortDir::from_name(&name).ok_or_else(|| {
                 Rejection::at(path, format!("`sort.dir` is not a SortDir token: {name:?}"))
             })?,
@@ -1165,7 +1254,12 @@ impl Walker {
             if let KeyShape::Str(bytes) = key {
                 let name = String::from_utf8_lossy(&bytes).into_owned();
                 if name != "by" && name != "dir" {
-                    self.warn(path, format!("sort.{name}"), WarningReason::UnknownKey);
+                    self.warn(
+                        path,
+                        format!("sort.{name}"),
+                        WarningReason::UnknownKey,
+                        None,
+                    );
                 }
             }
         }
@@ -1194,7 +1288,7 @@ impl Walker {
         };
         let keys = keys_of(&groups).map_err(|error| Rejection::at(path, error))?;
         let sequence = Sequence::from_keys(&keys);
-        let mut result = Vec::with_capacity(sequence.length);
+        let mut result = Vec::with_capacity(sequence.length.min(ELEMENT_LIMIT));
         for index in 1..=sequence.length {
             let group = groups
                 .index(index as i64)
@@ -1209,7 +1303,13 @@ impl Walker {
                 ));
             };
             let id = self
-                .checked_string(&group_table, path, "id", false)?
+                .checked_string(
+                    &group_table,
+                    path,
+                    "id",
+                    &format!("groups[{index}].id"),
+                    false,
+                )?
                 .ok_or_else(|| {
                     Rejection::at(
                         path,
@@ -1217,7 +1317,13 @@ impl Walker {
                     )
                 })?;
             let title = self
-                .checked_string(&group_table, path, "title", false)?
+                .checked_string(
+                    &group_table,
+                    path,
+                    "title",
+                    &format!("groups[{index}].title"),
+                    false,
+                )?
                 .ok_or_else(|| {
                     Rejection::at(
                         path,
@@ -1235,7 +1341,7 @@ impl Walker {
             };
             let id_keys = keys_of(&ids_table).map_err(|error| Rejection::at(path, error))?;
             let id_sequence = Sequence::from_keys(&id_keys);
-            let mut ids = Vec::with_capacity(id_sequence.length);
+            let mut ids = Vec::with_capacity(id_sequence.length.min(ELEMENT_LIMIT));
             for position in 1..=id_sequence.length {
                 let member = ids_table
                     .index(position as i64)
@@ -1264,6 +1370,7 @@ impl Walker {
                             path,
                             format!("groups[{index}].ids[{position}]"),
                             WarningReason::InvalidUtf8,
+                            None,
                         );
                         String::from_utf8_lossy(error.as_bytes()).into_owned()
                     }
@@ -1278,6 +1385,7 @@ impl Walker {
                             path,
                             format!("groups[{index}].{name}"),
                             WarningReason::UnknownKey,
+                            None,
                         );
                     }
                 }

@@ -353,3 +353,55 @@ fn the_worker_rejects_a_scrape_for_an_ended_instance_without_lua() {
     ));
     let _ = instance;
 }
+
+/// R6.5 end to end with the real spacing: a change that arrives while the
+/// previous Render is recent is parked by the Worker, and the two `render`
+/// starts stay at least 100 ms apart. Every other test sets the spacing to
+/// zero, so this is the only place the parking runs.
+#[test]
+fn the_worker_parks_a_render_until_the_spacing_passes() {
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fixture("basic")],
+        test_hooks: true,
+        // No spacing override: the real 100 ms.
+        ..RuntimeConfig::default()
+    });
+    open(&mut runtime);
+    let observed = drive(&mut runtime, &mut responses, Duration::from_secs(10));
+    assert_eq!(observed.rendered.len(), 1, "{:?}", observed.failed);
+    let plugin = id(&runtime, "basic");
+
+    // A data change right after the first render: the Worker parks the
+    // second Render until the spacing passes.
+    runtime
+        .apply_event(engine_core::ChangeEvent::Created {
+            entry: entry("b.txt"),
+        })
+        .expect("event");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut second_rendered = false;
+    while Instant::now() < deadline && !second_rendered {
+        if let Ok(response) = responses.try_recv() {
+            for event in runtime.observe(&response) {
+                if let LocationEvent::Rendered(_) = event {
+                    second_rendered = true;
+                }
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert!(second_rendered, "the parked render never ran");
+    let starts = runtime
+        .test_worker_stats(&plugin)
+        .expect("stats")
+        .render_starts;
+    assert_eq!(starts.len(), 2, "two render starts");
+    let gap = starts[1]
+        .checked_duration_since(starts[0])
+        .expect("ordered starts");
+    assert!(
+        gap >= Duration::from_millis(95),
+        "the renders started {gap:?} apart, under the spacing"
+    );
+}
