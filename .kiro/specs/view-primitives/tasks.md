@@ -395,33 +395,36 @@ performance -- --ignored render_5000_nodes_under_budget --nocapture`:
 
 ## Final checkpoint record (task 19)
 
-Observed on this Linux host, re-run after the PR #12 review fixes:
+Observed on this Linux host, re-run after both PR #12 review rounds (`6dd384f`):
 
 - `cargo fmt --all -- --check`: passed (exit 0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace --locked`: passed, **1003 passed, 0 failed, 3 ignored**
-  across the workspace. `view-host` ran 141 unit tests, 4 asset tests, 6 headless
-  tests, 11 overlay tests and 7 primitive tests; the performance test is `ignored`
-  by design.
-- Windows: post-review, run from Linux through the developer's Windows machine in
-  the MOR-24 worktree (`hc` session `windows/t5`, `D:\Projects\morph\worktrees\MOR-24`)
-  at `ddd916a`:
-  - `cargo test --workspace --no-fail-fast`: **995 passed, 0 failed, 3 ignored,
+- `cargo test --workspace --locked`: passed, **1005 passed, 0 failed** across the
+  workspace (the two performance tests are `ignored` by design). `view-host` ran
+  141 unit tests, 4 asset tests, 6 headless tests, 12 overlay tests and 8 primitive
+  tests.
+- `cargo test -p view-host --release --test performance -- --ignored --nocapture`:
+  element build **586.47 µs** median and layout (record + measurement passes)
+  **2.038 ms** median for 4,996 nodes, against 8 ms and 16 ms budgets.
+- Windows: after both review rounds, run from Linux through the developer's Windows
+  machine in the MOR-24 worktree (`hc` session `windows/t5`,
+  `D:\Projects\morph\worktrees\MOR-24`) at `6dd384f`:
+  - `cargo test --workspace --no-fail-fast`: **997 passed, 0 failed, 4 ignored,
     exit 0** (summed from the per-target `test result` lines in job
-    `20261127-135257-run`). `view-host` ran 141 unit, 4 asset, 6 headless,
-    11 overlay and 7 primitive tests — the same split as Linux.
-  - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0 (job
-    `20261127-135833-run`). The only output is the `crates/app` manifest's
-    pre-existing "unused dependency" warnings, which are cargo warnings and not
-    lint errors.
+    `20261127-142115-run`). `view-host` ran 141 unit, 4 asset, 6 headless,
+    12 overlay and 8 primitive tests — the same split as Linux.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0 at `ddd916a`
+    (job `20261127-135833-run`; the second round changed tests and docs only). The
+    only output is the `crates/app` manifest's pre-existing "unused dependency"
+    warnings, which are cargo warnings and not lint errors.
   - The Recycle Bin group was not run, as required.
 - Windows pre-review, for the record: job `20261127-123711-test` on `c538441`
   summarised **967 passed, 3 ignored, exit 0**; the reviewer's own host reported
   **975** at the same commit. The 8-test gap is the runner summary's known
   counting difference (the same as MOR-22's 878 vs 886): the per-target summary
-  undercounts by eight while the raw `test result` lines add up to 975. After the
-  review fixes the raw sum is 995 = 967 + 20 new `view-host` tests + the same 8,
-  so both numbers are consistent.
+  undercounts by eight while the raw `test result` lines add up to 975. The final
+  raw sum, 997, is 967 + 22 added `view-host` tests + the same 8, so both numbers
+  are consistent.
 - Accepted deviation (Requirement 1.3): `crates/view-host/Cargo.toml` enables
   the existing `iced` `advanced` feature, which the OverflowGuard's `Widget`
   impl needs. It adds no dependency or workspace member, so Requirement 1.3
