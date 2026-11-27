@@ -191,6 +191,21 @@ visual polish (integration story).
 3. THE View_Host SHALL produce the overflow Render_Note at most once per Definition, and again only after a Definition whose content fits.
 4. THE View_Host SHALL detect overflow by laying the plugin content out twice in one `layout` call: once with the limits the View_Area gave it, which the widgets keep as their layout of record, and once more with the main axis unbounded as a measurement; THE cost SHALL be at most twice the content's layout and never a third pass. A subtree that is fluid on the unbounded axis, and content positioned after it, are skipped by the comparison, because the record pass is what sizes them.
 
+> **Accepted changes from the original story text (recorded after the PR #12
+> review — these are decisions, not side effects).**
+>
+> - Criterion 2 is narrowed to the main axis. The original "in either axis" cannot
+>   be detected against Iced: every widget resolves inside the bounds it receives,
+>   so a wide child is compressed, and a width-unbounded measurement would unwrap
+>   wrapped text and report its single-line width. Content that is only wider than
+>   the View_Area is therefore compressed or clipped without a note (view.md §5.1).
+> - Criterion 4 is rewritten from "without laying the plugin content out a second
+>   time" to "two layouts in one call". The original wording is impossible against
+>   Iced 0.14: bounded limits compress content (which is exactly the case criterion
+>   2 exists for), so the natural size is only visible in an unbounded measurement.
+>   This is the requirement moving to match the implementation; the consequence is
+>   that every plugin view pays two layouts per frame, bounded at two.
+
 ### Requirement 9: View-area state resolution
 
 **User Story:** As a user, I want loading, empty and error states to look the same in every view and never to flicker on fast folders, so that the window always tells me what is happening (view.md §5.2).

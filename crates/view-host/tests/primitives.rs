@@ -588,3 +588,86 @@ fn a_nested_scrollable_is_not_reported_as_overflow() {
         overflowed: true
     }));
 }
+
+#[test]
+fn the_scroll_restore_task_lands_on_the_view_widget_id() {
+    use iced::advanced::renderer::Headless;
+    use iced_test::futures::futures::StreamExt;
+    use iced_test::renderer::Renderer;
+    use iced_test::runtime::{Action, task, user_interface};
+    use iced_test::selector::Target;
+
+    let assets = Assets::load().expect("assets");
+    let frame = content_frame();
+    let rows = column(vec![text("row", Tone::Default); 40]);
+    let area = area_with(column(vec![ViewNode::Scrollable {
+        id: Some(id("list")),
+        direction: ScrollDirection::Vertical,
+        child: Box::new(rows),
+    }]));
+    let map = |message: ViewAreaMessage| message;
+
+    let mut renderer = iced_test::futures::futures::executor::block_on(Renderer::new(
+        iced::Font::with_name("Fira Sans"),
+        iced::Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("headless renderer");
+
+    let mut ui = user_interface::UserInterface::build(
+        area.view(&frame, &assets, &map, None),
+        Size::new(900.0, 560.0),
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+
+    // Apply the task the application returns for a moved scrollable, the way
+    // the Iced runtime would: every widget action it carries runs against the
+    // built interface.
+    let task: iced::Task<()> = view_host::view_area::restore_task(vec![
+        view_host::view_area::memory::RestoreOp::ScrollTo {
+            id: id("list"),
+            x: 0.0,
+            y: 42.0,
+        },
+    ]);
+    let stream = task::into_stream(task).expect("the restore task carries widget actions");
+    let actions = iced_test::futures::futures::executor::block_on(stream.collect::<Vec<_>>());
+
+    let mut applied = 0;
+    for action in actions {
+        if let Action::Widget(mut operation) = action {
+            ui.operate(&renderer, &mut *operation);
+            applied += 1;
+        }
+    }
+    assert_eq!(applied, 1, "a ScrollTo restore is one widget operation");
+
+    let mut find = iced_test::selector::Selector::find(iced::widget::Id::from("morph.view.list"));
+    ui.operate(
+        &renderer,
+        &mut iced::advanced::widget::operation::black_box(&mut find),
+    );
+    use iced::advanced::widget::Operation;
+    let target = match find.finish() {
+        iced::advanced::widget::operation::Outcome::Some(Some(target)) => target,
+        other => panic!("the scrollable must answer to its morph.view.<id> widget id: {other:?}"),
+    };
+    match target {
+        Target::Scrollable {
+            content_bounds,
+            translation,
+            ..
+        } => {
+            assert!(
+                content_bounds.height > 560.0,
+                "the fixture must be scrollable, content is {content_bounds:?}"
+            );
+            assert_eq!(
+                translation.y, 42.0,
+                "the restore op must scroll the widget id to the recorded offset"
+            );
+        }
+        other => panic!("expected a scrollable target, got {other:?}"),
+    }
+}

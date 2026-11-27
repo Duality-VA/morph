@@ -295,19 +295,16 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 }
                 None => empty_slot(),
             };
-            let label_slot: Element<'a, M> = text(label.as_deref().unwrap_or(""))
-                .size(px(cx, TextSize::Md))
-                .into();
+            let label_text = label.as_deref().unwrap_or("");
+            let label_slot: Element<'a, M> = text(label_text).size(px(cx, TextSize::Md)).into();
 
             // The empty slot keeps the row's structure stable across property
-            // changes (Requirement 2.7); only the spacing depends on the icon,
-            // so a missing icon no longer shifts the label.
+            // changes (Requirement 2.7); the spacing applies only when both
+            // slots have content, so a missing icon or label never shifts the
+            // other.
+            let spaced = icon_name.is_some() && !label_text.is_empty();
             let content = row(vec![icon_slot, label_slot])
-                .spacing(if icon_name.is_some() {
-                    gap(SpaceToken::Xs)
-                } else {
-                    0.0
-                })
+                .spacing(if spaced { gap(SpaceToken::Xs) } else { 0.0 })
                 .align_y(Alignment::Center);
 
             let mut widget = button(content)

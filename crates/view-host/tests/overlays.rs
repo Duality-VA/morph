@@ -519,3 +519,34 @@ fn the_open_plugin_folder_button_reaches_the_host() {
         view_host::view_area::ViewAreaOutput::Request(HostRequest::OpenPluginDirectory)
     );
 }
+
+#[test]
+fn a_partial_listing_draws_the_two_pixel_progress_line() {
+    let assets = Assets::load().expect("assets");
+
+    let content_y = |phase: ListingPhase| {
+        let frame = frame_state();
+        let now = Instant::now();
+        let mut area = ViewArea::new(now);
+        area.set_listing(phase);
+        area.set_definition(
+            text("Content row"),
+            view_host::view_area::model::ViewSource {
+                plugin: PluginRef::new("demo"),
+                plugin_name: "Demo plugin".to_owned(),
+                view_title: "Demo view".to_owned(),
+            },
+        );
+        let mut ui = render(&frame, &assets, &area);
+        ui.find("Content row").expect("content text").bounds().y
+    };
+
+    // A partial listing reserves the 2 px accent line above the content; a
+    // complete one does not, so the same Definition sits 2 px higher.
+    let partial = content_y(ListingPhase::Partial);
+    let complete = content_y(ListingPhase::Complete);
+    assert!(
+        (partial - complete - 2.0).abs() < 0.01,
+        "the progress line must shift the content by exactly 2 px: partial {partial}, complete {complete}"
+    );
+}

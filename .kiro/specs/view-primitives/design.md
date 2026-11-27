@@ -1167,7 +1167,7 @@ wiring is MOR-25.
 | Per-message work | `update` is O(1) except node lookup, O(n ≤ 5,000) per user interaction (21.5) |
 | Scroll events | `on_scroll` only on id-owning scrollables; each event is one `HashMap` insert |
 | Timers | 50 ms only while loading is pending under 150 ms; 250 ms only while a timed notification exists (21.4) |
-| Overflow detection | Two layout passes of the plugin content in the guard (record and measurement), plus one walk over the measured nodes (8.4, amended) |
+| Overflow detection | Two layout passes of the plugin content in the guard (record and measurement), plus one walk over the measured nodes (8.4, amended); measured at a median **2.038 ms** for 4,996 nodes in release, against a 16 ms (2 × 8 ms) budget |
 | Diagnostics drawer | At most 500 rows, messages cut at 1,000 characters for layout |
 
 ## Security Considerations

@@ -495,6 +495,25 @@ Review verdict was **request changes**; every finding is addressed:
   re-enforced by the analysis (design, Security Considerations); Requirement 10.2's
   closing clause is corrected to send unknown `IoKind`s to `The device is not ready`,
   which is what the code and view.md's table do.
+- **Accepted requirement changes (second review round):** Requirement 8.2 is
+  narrowed to the main axis and 8.4 is rewritten to allow the measurement pass.
+  Both are recorded in `requirements.md` under Requirement 8 as explicit accepted
+  changes from the original story text. 8.4 is the requirement moving to match
+  Iced: bounded limits compress content, so the natural size is only visible in an
+  unbounded measurement. The consequence — every plugin view pays two layouts per
+  frame — is now measured, not just asserted: the ignored release test
+  `layout_5000_nodes_under_budget` builds a 4,996-node interface (guard's record and
+  measurement passes included) at a median **2.038 ms**, against a 16 ms (2 × 8 ms)
+  budget; Requirement 21.1's own 8 ms test still measures element building only.
+- **Second-round test gaps closed:** Requirement 9.7 now has a widget assertion —
+  a partial listing shifts the same Definition's content down by exactly 2 px
+  compared with a complete one, so the accent progress line must be drawn;
+  `restore_task`'s `ScrollTo` branch is applied the way the Iced runtime applies it
+  (its task stream is driven and each `Action::Widget` run through
+  `UserInterface::operate`), and the scrollable at `morph.view.list` reports the
+  recorded offset, so the `morph.view.<id>` targeting is covered from production
+  through application. The button row's `xs` gap now applies only when both the icon
+  and the label slot have content.
 - **Nits fixed:** button rows drop the icon gap when the icon slot is empty; the
   spacer substitution zeroes only the scroll axis (the payload now names the axis);
   an unsupported `ViewNode` variant produces one `Unsupported` note; the duplicate-id
