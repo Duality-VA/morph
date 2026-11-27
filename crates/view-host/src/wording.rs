@@ -107,7 +107,8 @@ mod tests {
     use engine_core::path::VfsPath;
 
     fn path() -> VfsPath {
-        VfsPath::new(ProviderId::new("local"), "/secret/place").expect("absolute path")
+        // A host-specific absolute path: `/secret/place` is relative on Windows.
+        VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path")
     }
 
     fn every_error() -> Vec<EngineError> {

@@ -1159,9 +1159,13 @@ mod tests {
         );
         let dialog = state.dialog.as_ref().expect("dialog stays open");
         assert!(!dialog.pending());
+        let expected = crate::wording::name_rule(
+            engine_core::error::NameRule::Separator,
+            crate::frame::state::LocationPath::host_style(),
+        );
         assert_eq!(
             dialog.name().and_then(|name| name.error.as_deref()),
-            Some("Names can't contain \"/\"")
+            Some(expected.as_str())
         );
 
         reduce(&mut state, FrameMessage::Host(HostUpdate::DialogClosed));
