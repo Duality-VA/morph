@@ -1029,6 +1029,18 @@ fn scrape(
             reason: SkipReason::Cancelled,
         });
     };
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut stats = shared
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stats = stats.entry(plugin.clone()).or_default();
+        stats.scrapes += 1;
+        if stats.render == 0 {
+            stats.scrape_before_render = true;
+        }
+    }
     let run_key = state.views[view].run.as_ref();
     let wants_function: Function = lua
         .registry_value(wants_key)
@@ -1164,6 +1176,10 @@ fn scrape(
             warned.as_mut().map(|inner| &mut **inner),
         );
         let failed = matches!(outcome, RunAnswer::Failed);
+        if failed && in_data {
+            // A Scrape_Failure gives the entry no fields (R21.2, R22.7).
+            let _ = crate::bridge::write_fields(lua, &entry, &crate::scrape::ScrapedFields::new());
+        }
         if let RunAnswer::Settled(fields) = &outcome {
             if in_data {
                 let _ = crate::bridge::write_fields(lua, &entry, fields);

@@ -154,6 +154,10 @@ pub struct WorkerStats {
     pub wants: u32,
     /// `scrape.run` calls.
     pub run: u32,
+    /// `Scrape` batches handled.
+    pub scrapes: u32,
+    /// Whether a Scrape batch arrived before the first `render` call.
+    pub scrape_before_render: bool,
     /// When each `render` started.
     pub render_starts: Vec<std::time::Instant>,
 }
@@ -224,6 +228,8 @@ pub struct Runtime {
     pub(crate) instances: crate::instance::InstanceIds,
     pub(crate) pending: BTreeMap<(PluginId, Seq), crate::location::Pending>,
     pub(crate) scrape_cache: crate::scrape::cache::ScrapeCache,
+    /// The outstanding `Reload` Sequence_Number per plugin.
+    pub(crate) reloads: BTreeMap<PluginId, Seq>,
     pub(crate) location: crate::location::LocationState,
 }
 
@@ -320,6 +326,7 @@ impl Runtime {
             instances: crate::instance::InstanceIds::default(),
             pending: BTreeMap::new(),
             scrape_cache: crate::scrape::cache::ScrapeCache::new(),
+            reloads: BTreeMap::new(),
             location: crate::location::LocationState::default(),
         };
 
@@ -416,7 +423,9 @@ impl Runtime {
         if finished {
             self.respawn(plugin)?;
         }
-        self.send(plugin, Request::Reload)
+        let seq = self.send(plugin, Request::Reload)?;
+        self.reloads.insert(plugin.clone(), seq);
+        Ok(seq)
     }
 
     /// An owned snapshot of one plugin's diagnostics, oldest first.

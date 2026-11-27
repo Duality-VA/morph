@@ -19,7 +19,7 @@ pub(crate) struct LocationSnapshot {
 }
 
 /// Everything needed to build `data` from scratch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DataSnapshot {
     pub(crate) location: LocationSnapshot,
     pub(crate) entries: Vec<EntryRecord>,
@@ -27,6 +27,8 @@ pub(crate) struct DataSnapshot {
     pub(crate) selection: Vec<SessionId>,
     pub(crate) loading: bool,
     pub(crate) now: i64,
+    /// Each entry's settled fields, so a new Snapshot keeps them (design S12).
+    pub(crate) fields: std::collections::BTreeMap<SessionId, crate::scrape::ScrapedFields>,
 }
 
 /// One incremental change to `data`.
@@ -127,7 +129,7 @@ impl Bridge {
         let tables = lua.create_table()?;
         let entries = lua.create_table()?;
         for record in &snapshot.entries {
-            let table = entry_table(lua, record, None)?;
+            let table = entry_table_with_fields(lua, record, snapshot.fields.get(&record.id))?;
             tables.raw_set(record.id.as_str(), table.clone())?;
             entries.raw_push(table)?;
         }
@@ -139,7 +141,8 @@ impl Bridge {
                 let table: Table = match tables.raw_get::<Value>(record.id.as_str())? {
                     Value::Table(table) => table,
                     _ => {
-                        let table = entry_table(lua, record, None)?;
+                        let table =
+                            entry_table_with_fields(lua, record, snapshot.fields.get(&record.id))?;
                         tables.raw_set(record.id.as_str(), table.clone())?;
                         table
                     }
@@ -369,6 +372,20 @@ pub(crate) fn entry_table(
     Ok(table)
 }
 
+fn entry_table_with_fields(
+    lua: &Lua,
+    record: &EntryRecord,
+    fields: Option<&crate::scrape::ScrapedFields>,
+) -> mlua::Result<Table> {
+    let fields_table = lua.create_table()?;
+    if let Some(fields) = fields {
+        for (name, value) in fields {
+            fields_table.raw_set(name.as_str(), field_value_to_lua(lua, value)?)?;
+        }
+    }
+    entry_table(lua, record, Some(fields_table))
+}
+
 fn set_scalars(table: &Table, record: &EntryRecord) -> mlua::Result<()> {
     table.raw_set("id", record.id.as_str())?;
     table.raw_set("name", record.name.as_str())?;
@@ -433,6 +450,7 @@ mod tests {
                     selection: vec![SessionId::new("e2")],
                     loading: true,
                     now: 123,
+                    fields: std::collections::BTreeMap::new(),
                 })),
             )
             .expect("snapshot");
@@ -463,6 +481,7 @@ mod tests {
                     selection: Vec::new(),
                     loading: false,
                     now: 1,
+                    fields: std::collections::BTreeMap::new(),
                 })),
             )
             .expect("snapshot");
@@ -502,6 +521,7 @@ mod tests {
                     selection: Vec::new(),
                     loading: false,
                     now: 1,
+                    fields: std::collections::BTreeMap::new(),
                 })),
             )
             .expect("snapshot");

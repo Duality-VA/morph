@@ -182,6 +182,10 @@ fn fields_arrive_after_the_first_view_node() {
     assert_eq!(stats.run, 1, "one run");
     assert_eq!(stats.wants, 1, "one wants");
     assert!(
+        !stats.scrape_before_render,
+        "no Scrape batch may reach the worker before the first render"
+    );
+    assert!(
         seen.progress
             .iter()
             .any(|(done, total, _)| *done == 1 && *total == 1)
@@ -345,6 +349,156 @@ fn field<'a>(value: &'a TestValue, name: &str) -> Option<&'a TestValue> {
     })
 }
 
+fn scrape_stopped(runtime: &Runtime, plugin: &PluginId) -> Option<String> {
+    let data = runtime.test_data(plugin).expect("data");
+    let scrape = field(&data, "scrape")?;
+    match field(scrape, "stopped")? {
+        TestValue::String(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => None,
+    }
+}
+
+#[test]
+fn closing_the_location_cancels_an_in_progress_batch() {
+    use engine_fs_local::testing::FakePlatform;
+
+    let mut builder = FakePlatform::builder().dir("root");
+    for index in 0..40 {
+        builder = builder.file(format!("root/{index:05}.txt"), b"x");
+    }
+    let harness = Harness::delaying(builder.build(), Duration::from_millis(15));
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fixture("slow")],
+        fs: Some(harness.access.clone()),
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        ..RuntimeConfig::default()
+    });
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    let entries: Vec<Entry> = (0..40)
+        .map(|index| {
+            let name = format!("{index:05}.txt");
+            Entry {
+                id: EntryId::new(&name),
+                path: harness.path(format!("root/{name}")),
+                display_name: name,
+                kind: EntryKind::File,
+                size: Some(1),
+                modified_at: None,
+                created_at: None,
+                accessed_at: None,
+                readonly: false,
+                hidden: false,
+                symlink_target: None,
+            }
+        })
+        .collect();
+    runtime
+        .add_page(DirectoryPage {
+            path: location,
+            entries,
+            next_cursor: None,
+        })
+        .expect("page");
+    let plugin = id(&runtime, "slow");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut rendered = false;
+    while Instant::now() < deadline && !rendered {
+        if let Ok(response) = responses.try_recv() {
+            for event in runtime.observe(&response) {
+                if let LocationEvent::Rendered(_) = event {
+                    rendered = true;
+                }
+            }
+        }
+    }
+    assert!(rendered);
+    std::thread::sleep(Duration::from_millis(40));
+    runtime.close_location();
+    std::thread::sleep(Duration::from_millis(300));
+    let settled = runtime.test_worker_stats(&plugin).expect("stats").run;
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_millis(700),
+    );
+    let after = runtime.test_worker_stats(&plugin).expect("stats").run;
+    assert_eq!(after, settled, "no run after the cancellation settled");
+    assert!(seen.fields.is_empty(), "cancelled results are not reported");
+}
+
+#[test]
+fn a_snapshot_after_data_restore_keeps_the_fields() {
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fixture("scraper")],
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        test_data_entry_cap: Some(2),
+        ..RuntimeConfig::default()
+    });
+    open(&mut runtime, vec![entry("a.txt"), entry("b.txt")]);
+    let plugin = id(&runtime, "scraper");
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert_eq!(
+        entry_field(&runtime, &plugin, "a.txt", "title"),
+        Some(TestValue::String(b"T:a.txt".to_vec()))
+    );
+
+    runtime
+        .apply_event(ChangeEvent::Created {
+            entry: entry("c.txt"),
+        })
+        .expect("grow past the cap");
+    runtime
+        .apply_event(ChangeEvent::Removed {
+            id: EntryId::new("c.txt"),
+            path: path("c.txt"),
+        })
+        .expect("shrink again");
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    // No new Fields event is needed: the restored Snapshot carries them (S12).
+    assert_eq!(
+        entry_field(&runtime, &plugin, "a.txt", "title"),
+        Some(TestValue::String(b"T:a.txt".to_vec())),
+        "the Snapshot kept the settled fields"
+    );
+}
+
+fn entry_field(
+    runtime: &Runtime,
+    plugin: &PluginId,
+    name: &str,
+    field_name: &str,
+) -> Option<TestValue> {
+    let data = runtime.test_data(plugin).expect("data");
+    let TestValue::Table(entries) = field(&data, "entries")? else {
+        return None;
+    };
+    for (_, entry) in entries {
+        if matches!(field(entry, "name"), Some(TestValue::String(bytes)) if bytes == name.as_bytes())
+        {
+            let fields = field(entry, "fields")?;
+            return field(fields, field_name).cloned();
+        }
+    }
+    None
+}
+
 #[test]
 fn twenty_consecutive_failures_stop_with_failures() {
     let (mut runtime, mut responses) = start("failing");
@@ -365,6 +519,12 @@ fn twenty_consecutive_failures_stop_with_failures() {
         .filter_map(|(_, _, stopped)| stopped.clone())
         .next();
     assert_eq!(stopped.as_deref(), Some("failures"), "{:?}", seen.progress);
+    let plugin = id(&runtime, "failing");
+    assert_eq!(
+        scrape_stopped(&runtime, &plugin).as_deref(),
+        Some("failures"),
+        "data.scrape records the stop reason"
+    );
 }
 
 #[test]
@@ -479,5 +639,10 @@ fn five_thousand_run_calls_stop_with_the_limit() {
     assert_eq!(
         runtime.test_worker_stats(&plugin).expect("stats").run,
         5_000
+    );
+    assert_eq!(
+        scrape_stopped(&runtime, &plugin).as_deref(),
+        Some("limit"),
+        "data.scrape records the stop reason"
     );
 }

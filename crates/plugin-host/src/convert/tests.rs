@@ -908,11 +908,13 @@ fn leaf_strategy() -> impl Strategy<Value = OwnedSource> {
         any::<i64>().prop_map(OwnedSource::integer),
         any::<f64>().prop_map(OwnedSource::number),
         proptest::collection::vec(any::<u8>(), 0..8).prop_map(OwnedSource::bytes),
+        Just(OwnedSource::bytes(vec![b'a'; STRING_LIMIT])),
+        Just(OwnedSource::bytes(vec![b'a'; STRING_LIMIT + 1])),
         prop::sample::select(vec!["function", "userdata", "thread"]).prop_map(OwnedSource::other),
     ]
 }
 
-fn arbitrary_source() -> impl Strategy<Value = OwnedSource> {
+fn arbitrary_acyclic_source() -> impl Strategy<Value = OwnedSource> {
     let leaf = leaf_strategy();
     leaf.prop_recursive(4, 64, 8, |inner| {
         proptest::collection::vec((key_strategy(), inner), 0..6).prop_map(|entries| {
@@ -922,6 +924,26 @@ fn arbitrary_source() -> impl Strategy<Value = OwnedSource> {
             }
             table
         })
+    })
+}
+
+fn arbitrary_source() -> impl Strategy<Value = OwnedSource> {
+    let leaf = leaf_strategy();
+    leaf.prop_recursive(4, 64, 8, |inner| {
+        (
+            any::<bool>(),
+            proptest::collection::vec((key_strategy(), inner), 0..6),
+        )
+            .prop_map(|(cycle, entries)| {
+                let table = OwnedSource::table();
+                if cycle {
+                    table.set_index(1, table.clone());
+                }
+                for (key, value) in entries {
+                    table.set_key(key, value);
+                }
+                table
+            })
     })
 }
 
@@ -961,6 +983,28 @@ proptest! {
         let value = "a".repeat(length);
         let result = convert(&table("text").with("value", string(&value)));
         prop_assert_eq!(result.is_ok(), length <= STRING_LIMIT);
+    }
+
+    #[test]
+    fn the_template_limit_is_exact(templates in 0_usize..4) {
+        let mut definition = table("column");
+        for index in 1..=templates {
+            let child = if index % 2 == 0 { table("grid") } else { table("table") };
+            definition = definition.with_index(index as i64, child);
+        }
+        prop_assert_eq!(convert(&definition).is_ok(), templates <= 1);
+    }
+
+    #[test]
+    fn duplicate_element_ids_are_exact(repeats in 0_usize..4) {
+        let mut definition = table("column");
+        for index in 1..=repeats {
+            definition = definition.with_index(
+                index as i64,
+                table("input").with("id", string("same")),
+            );
+        }
+        prop_assert_eq!(convert(&definition).is_ok(), repeats <= 1);
     }
 }
 
@@ -1087,7 +1131,7 @@ mod lua_backed {
 
         // Feature: plugin-render-actions-scrapers, Property 1: The Converter is total
         #[test]
-        fn the_mlua_adapter_agrees_with_the_owned_adapter(source in arbitrary_source()) {
+        fn the_mlua_adapter_agrees_with_the_owned_adapter(source in arbitrary_acyclic_source()) {
             let lua = Lua::new();
             let value = to_lua(&lua, &source).expect("lua value");
             let owned = convert(&source);

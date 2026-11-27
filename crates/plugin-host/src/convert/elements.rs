@@ -1257,7 +1257,17 @@ impl Walker {
                         ),
                     ));
                 }
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let text = match String::from_utf8(bytes.to_vec()) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        self.warn(
+                            path,
+                            format!("groups[{index}].ids[{position}]"),
+                            WarningReason::InvalidUtf8,
+                        );
+                        String::from_utf8_lossy(error.as_bytes()).into_owned()
+                    }
+                };
                 ids.push(view_model::action::SessionId::new(text));
             }
             for key in keys_of(&group_table).map_err(|error| Rejection::at(path, error))? {

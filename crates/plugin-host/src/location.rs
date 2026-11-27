@@ -284,6 +284,7 @@ impl Session {
             selection: selection.to_vec(),
             loading: self.loading,
             now: now_ms(),
+            fields: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -760,7 +761,10 @@ impl Runtime {
                 };
                 if complete { self.decide() } else { Vec::new() }
             }
-            Ok(Reply::Reloaded) => self.rescore_plugin(&response.plugin),
+            Ok(Reply::Reloaded) => {
+                self.reloads.remove(&response.plugin);
+                self.rescore_plugin(&response.plugin)
+            }
             Ok(Reply::Initialised { instance }) => {
                 let mut events = Vec::new();
                 if let Some(state) = self.location.instance.as_mut()
@@ -816,10 +820,29 @@ impl Runtime {
                 events
             }
             Ok(Reply::Scraped(report)) => self.apply_scrape_report(report),
-            Ok(Reply::Skipped { .. }) => Vec::new(),
+            Ok(Reply::Skipped { .. }) => {
+                if let Some(pending) = pending
+                    && pending.kind == PendingKind::Update
+                    && let Some(live) = self.location.instance.as_mut()
+                    && live.id == pending.instance
+                {
+                    live.updates_outstanding = live.updates_outstanding.saturating_sub(1);
+                }
+                Vec::new()
+            }
             Ok(_) => Vec::new(),
             Err(error) => {
                 let Some(pending) = pending else {
+                    if self.reloads.get(&response.plugin) == Some(&response.seq) {
+                        self.reloads.remove(&response.plugin);
+                        if matches!(self.status(&response.plugin), LoadStatus::Failed { .. }) {
+                            if self.location.active_plugin.as_ref() == Some(&response.plugin) {
+                                self.end_instance();
+                                self.location.active = None;
+                            }
+                            return Vec::new();
+                        }
+                    }
                     let active = self.location.active_plugin.as_ref() == Some(&response.plugin);
                     let complete = {
                         let Some(board) = self.location.board.as_mut() else {
@@ -840,6 +863,12 @@ impl Runtime {
                 };
                 if pending.kind == PendingKind::Scrape {
                     return Vec::new();
+                }
+                if pending.kind == PendingKind::Update
+                    && let Some(live) = self.location.instance.as_mut()
+                    && live.id == pending.instance
+                {
+                    live.updates_outstanding = live.updates_outstanding.saturating_sub(1);
                 }
                 self.fail_instance(error, pending.kind)
             }
@@ -1011,6 +1040,14 @@ impl Runtime {
             return;
         }
         let snapshot = session.snapshot(&self.location.filters, &self.location.selection);
+        let mut snapshot = snapshot;
+        if let Some(instance) = self.location.instance.as_ref() {
+            snapshot.fields = instance
+                .fields
+                .iter()
+                .map(|(id, fields)| (id.clone(), fields.clone()))
+                .collect();
+        }
         let _ = self.send_message(
             plugin,
             Message::Data(DataUpdate::Snapshot(Box::new(snapshot))),
@@ -1409,6 +1446,15 @@ impl Runtime {
             .get(&view)
             .cloned();
         for result in &report.results {
+            match &result.outcome {
+                crate::scrape::ScrapeOutcome::Settled(fields) if result.in_data => {
+                    instance.fields.insert(result.id.clone(), fields.clone());
+                }
+                crate::scrape::ScrapeOutcome::Failed => {
+                    instance.fields.remove(&result.id);
+                }
+                _ => {}
+            }
             let settled = match &result.outcome {
                 crate::scrape::ScrapeOutcome::Settled(fields) => Some(fields),
                 _ => None,

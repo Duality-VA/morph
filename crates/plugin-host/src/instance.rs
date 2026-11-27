@@ -3,10 +3,12 @@
 //! Why this file exists: whether to start, render, fail or ignore an answer is
 //! plain bookkeeping that must be testable without a worker or a Lua state.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::protocol::Seq;
-use crate::session::LocationSessionId;
+use crate::scrape::ScrapedFields;
+use crate::session::{LocationSessionId, SessionId};
 use crate::view::ViewAddress;
 
 /// One View_Instance. Never reused within a Runtime (Requirement 5.6).
@@ -125,6 +127,8 @@ pub(crate) struct InstanceState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) no_update_logged: bool,
     pub(crate) updates_outstanding: u32,
+    /// Each entry's settled fields, so a Snapshot keeps them (design S12).
+    pub(crate) fields: HashMap<SessionId, ScrapedFields>,
     pub(crate) scrape: Option<crate::scrape::ScrapeJob>,
 }
 
@@ -149,6 +153,7 @@ impl InstanceState {
             render: RenderState::default(),
             no_update_logged: false,
             updates_outstanding: 0,
+            fields: HashMap::new(),
             scrape: if has_scraper {
                 Some(crate::scrape::ScrapeJob::default())
             } else {
@@ -179,6 +184,7 @@ impl InstanceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn addresses() -> ViewAddress {
         crate::view::test_view_address("notes", "cards").expect("address")
@@ -253,5 +259,106 @@ mod tests {
         state.fail();
         assert!(state.is_failed());
         assert!(!state.is_ready());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_render(
+        state: &mut RenderState,
+        seq: &mut u64,
+        last_start: &mut Option<u64>,
+        completion: &mut Option<u64>,
+        starts: &mut Vec<u64>,
+        at: u64,
+        spacing: u64,
+        duration: u64,
+    ) {
+        let due = last_start.map_or(at, |last| (last + spacing).max(at));
+        starts.push(due);
+        *seq += 1;
+        state.sent(Seq::new(*seq));
+        *last_start = Some(due);
+        *completion = Some(due + duration);
+    }
+
+    // Feature: plugin-render-actions-scrapers, Property 11: Render pacing keeps the rate and the last change
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn render_state_and_pacer_keep_the_rate_and_the_last_change(
+            gaps in proptest::collection::vec(0_u64..300, 1..12),
+            duration in 0_u64..200,
+        ) {
+            const SPACING: u64 = 100;
+            let mut time = 0_u64;
+            let mut changes = Vec::with_capacity(gaps.len());
+            for gap in gaps {
+                time += gap;
+                changes.push(time);
+            }
+            let last_change = *changes.last().expect("non-empty");
+
+            let mut state = RenderState::default();
+            let mut seq = 0_u64;
+            let mut last_start: Option<u64> = None;
+            let mut completion: Option<u64> = None;
+            let mut starts: Vec<u64> = Vec::new();
+
+            for change in changes {
+                while let Some(done) = completion.filter(|done| *done <= change) {
+                    let answer = state.rendered(Seq::new(seq));
+                    completion = None;
+                    if let RenderedAnswer::Report { send_next: true, .. } = answer {
+                        start_render(
+                            &mut state,
+                            &mut seq,
+                            &mut last_start,
+                            &mut completion,
+                            &mut starts,
+                            done,
+                            SPACING,
+                            duration,
+                        );
+                    }
+                }
+                if state.on_change() {
+                    start_render(
+                        &mut state,
+                        &mut seq,
+                        &mut last_start,
+                        &mut completion,
+                        &mut starts,
+                        change,
+                        SPACING,
+                        duration,
+                    );
+                }
+            }
+
+            while let Some(done) = completion {
+                let answer = state.rendered(Seq::new(seq));
+                completion = None;
+                let reported = matches!(answer, RenderedAnswer::Report { .. });
+                prop_assert!(reported);
+                if let RenderedAnswer::Report { send_next: true, .. } = answer {
+                    start_render(
+                        &mut state,
+                        &mut seq,
+                        &mut last_start,
+                        &mut completion,
+                        &mut starts,
+                        done,
+                        SPACING,
+                        duration,
+                    );
+                }
+            }
+
+            for pair in starts.windows(2) {
+                prop_assert!(pair[1] >= pair[0] + SPACING, "{starts:?}");
+            }
+            prop_assert!(state.outstanding.is_none());
+            prop_assert!(last_start.expect("a render") >= last_change, "{starts:?}");
+        }
     }
 }

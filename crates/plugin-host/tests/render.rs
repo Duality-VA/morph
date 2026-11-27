@@ -272,6 +272,63 @@ fn the_host_answers_a_matches_request_after_a_failure() {
 }
 
 #[test]
+fn a_failed_reload_ends_the_view_instance() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("plugins");
+    std::fs::create_dir_all(root.join("basic")).expect("plugin dir");
+    for file in ["plugin.toml", "init.lua"] {
+        std::fs::copy(
+            fixture("basic").join("basic").join(file),
+            root.join("basic").join(file),
+        )
+        .expect("copy fixture");
+    }
+    let (mut runtime, mut responses) = Runtime::start(RuntimeConfig {
+        plugin_roots: vec![root.clone()],
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        ..RuntimeConfig::default()
+    });
+    open(&mut runtime);
+    let observed = drive(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id, _) = observed.rendered[0].clone();
+    let plugin = id(&runtime, "basic");
+
+    std::fs::write(root.join("basic/init.lua"), "this is not lua").expect("break the entry");
+    let reload = runtime.reload(&plugin).expect("reload");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut failed = false;
+    while Instant::now() < deadline && !failed {
+        if let Ok(response) = responses.try_recv()
+            && response.plugin == plugin
+            && response.seq == reload
+        {
+            let _ = runtime.observe(&response);
+            assert!(matches!(
+                response.result,
+                Err(plugin_host::RuntimeError::Load { .. })
+            ));
+            failed = true;
+        }
+    }
+    assert!(failed, "the reload failed");
+
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        ActionKey::Name("type".to_owned()),
+        ActionValue::String("notes.open".to_owned()),
+    );
+    let delivery = runtime
+        .deliver_action(instance, render_id, Action::new(fields).expect("action"))
+        .expect("delivery");
+    assert_eq!(
+        delivery.outcome,
+        ActionOutcome::Dropped(plugin_host::DropReason::Stale),
+        "the failed reload ended the View_Instance"
+    );
+}
+
+#[test]
 fn the_worker_rejects_a_scrape_for_an_ended_instance_without_lua() {
     let (mut runtime, mut responses) = start(&["basic"]);
     open(&mut runtime);
