@@ -363,7 +363,7 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
   - Change no other section
   - _Requirements: 24.1_
 
-- [ ] 19. Final checkpoint — quality gates
+- [x] 19. Final checkpoint — quality gates
   - Run `cargo fmt --all -- --check`,
     `cargo clippy --workspace --all-targets -- -D warnings` and
     `cargo test --workspace --locked` on this host, and record the observed result
@@ -399,11 +399,11 @@ Observed on this Linux host:
 - `cargo test --workspace --locked`: passed. `view-host` ran 127 unit tests, 4
   asset tests, 6 headless tests, 9 overlay tests and 3 primitive tests; the
   performance test is `ignored` by design.
-- Windows: **deferred for a later verification run** by the user's decision.
-  `tests/windows/windows-test.mjs test` tests the pushed `origin` branch, so it
-  runs after the branch is committed and pushed. The QEMU fallback sets
-  `MORPH_WINDOWS_TRASH_TESTS=1`, which this story must not run. The Recycle Bin
-  group was not run.
+- Windows: passed through the developer's Windows machine, run from Linux with
+  `node tests/windows/windows-test.mjs test` on commit `c538441`. Job
+  `20261127-123711-test`: **967 passed, 3 ignored, exit 0**. `view-host` ran 127
+  unit, 4 asset, 6 headless, 9 overlay and 3 primitive tests. The Recycle Bin
+  group was skipped (`trash group, not requested`), as required.
 - One manifest change is present: `crates/view-host/Cargo.toml` enables the
   existing `iced` `advanced` feature, which the OverflowGuard's `Widget` impl
   needs. No crate or workspace member was added, and no `plugin-host`,
