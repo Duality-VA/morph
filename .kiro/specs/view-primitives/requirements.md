@@ -87,7 +87,7 @@ visual polish (integration story).
 
 1. THE MOR-24 change SHALL leave every file under `crates/plugin-host/` unchanged.
 2. THE MOR-24 change SHALL leave the public shape of `view_model::node::ViewNode`, `view_model::action::Action` and the other View_Model schema types unchanged, and SHALL leave `crates/view-model/tests/dependency_direction.rs` unchanged.
-3. THE MOR-24 change SHALL add no dependency to any crate manifest and SHALL add no workspace member.
+3. THE MOR-24 change SHALL add no dependency to any crate manifest and SHALL add no workspace member. Enabling a feature on an already-declared dependency is allowed; in particular, the existing `iced` `advanced` feature is enabled for the OverflowGuard.
 4. THE View_Host SHALL contain no filesystem call and no blocking call in any code that runs on the UI thread, and the existing `std::fs` check of the dependency-direction test SHALL keep passing.
 5. THE View_Host SHALL take Plugin_Host data only as View_Host-owned plain types (Plugin_Ref, Diagnostic_Row, Render_Note), so that the View_Host Closure still excludes `plugin-host` and `mlua`.
 6. THE View_Host SHALL style every new element only through the tokens of view.md §3.1 and the resolved Palette, with no colour literal outside `view_host::theme`.

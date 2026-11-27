@@ -17,9 +17,11 @@ The order of work:
 The language is **Rust**. Each task leaves `cargo check -p view-host --all-targets`
 green.
 
-Do not touch `crates/plugin-host/`, the View_Model schema, any `Cargo.toml` or
+Do not touch `crates/plugin-host/`, the View_Model schema or
 `crates/view-model/tests/dependency_direction.rs`. MOR-21 is changing those in
-another worktree (Requirement 1).
+another worktree (Requirement 1). The one accepted manifest change enables the
+existing `iced` `advanced` feature in `crates/view-host/Cargo.toml`, because the
+OverflowGuard implements `Widget`; it adds no dependency.
 
 Sub-tasks marked `*` are optional tests. Every task without `*` is implemented.
 Property tasks cite a numbered property from the design's Correctness Properties
@@ -374,7 +376,8 @@ section and run at least 100 cases, tagged `Feature: view-primitives, Property N
   - On a Windows host, plain `cargo` is the Windows run (AGENTS.md)
   - Do not run the Recycle Bin group: this story changes no trash code
   - Confirm `git diff --stat` shows no change under `crates/plugin-host/`, in any
-    `Cargo.toml`, or in `crates/view-model/`
+    `Cargo.toml` except the accepted `crates/view-host/Cargo.toml` feature
+    activation, or in `crates/view-model/`
   - Ensure all tests pass, ask the user if questions arise
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 25.1, 25.2, 25.3, 24.2_
 
@@ -404,10 +407,11 @@ Observed on this Linux host:
   `20261127-123711-test`: **967 passed, 3 ignored, exit 0**. `view-host` ran 127
   unit, 4 asset, 6 headless, 9 overlay and 3 primitive tests. The Recycle Bin
   group was skipped (`trash group, not requested`), as required.
-- One manifest change is present: `crates/view-host/Cargo.toml` enables the
-  existing `iced` `advanced` feature, which the OverflowGuard's `Widget` impl
-  needs. No crate or workspace member was added, and no `plugin-host`,
-  `view-model` or dependency-direction file changed.
+- Accepted deviation (Requirement 1.3): `crates/view-host/Cargo.toml` enables
+  the existing `iced` `advanced` feature, which the OverflowGuard's `Widget`
+  impl needs. It adds no dependency or workspace member, so Requirement 1.3
+  still holds. No `plugin-host`, `view-model` or dependency-direction file
+  changed.
 
 ## Manual verification (developer)
 
@@ -424,7 +428,7 @@ with the layout the requirements describe:
 - The running operation with `+N queued` and Cancel
 - The diagnostics drawer with fake rows and a Retry strip
 
-Result: not observed yet.
+Result: observed by the developer on a desktop session; all listed checks passed.
 
 ## Notes
 

@@ -167,9 +167,10 @@ crates/view-host/examples/frame.rs   + fake definition, dialog answers, demo key
 reviewable. It uses the same palette and token helpers, so the helpers `col`, `px`,
 `space`, `panel`, `icon_element` and `BOLD` become `pub(crate)` in `frame/ui.rs`.
 
-No manifest changes are needed (Requirement 1.3). Everything used ships in `iced` 0.14
-with the `tokio` and `svg` features: `time::every`, `widget::opaque`, `stack`, the
-`advanced::widget::Widget` trait for the OverflowGuard, `text_input::Value`, and the
+Requirement 1.3 adds no dependency. The one manifest change enables the existing
+`iced` `advanced` feature in `crates/view-host/Cargo.toml`, because the OverflowGuard
+implements `Widget`. Everything else used ships in `iced` 0.14 with the `tokio` and
+`svg` features: `time::every`, `widget::opaque`, `stack`, `text_input::Value`, and the
 widget operations `focus`, `select_range`, `move_cursor_to_end` and `scroll_to`.
 
 ### Component: `assets` (Requirement 3.5)
