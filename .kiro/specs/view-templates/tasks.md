@@ -1090,6 +1090,9 @@ Observed on 2026-11-28 on the developer's Windows machine with
 - Display_Order 10,000 entries median: 4.94 ms (target ≤ 8 ms)
 - Scroll frame 10,000 entries median: 0.51 ms (target ≤ 16 ms)
 
+The review re-ran the same ignored tests on this machine and measured 2.73 ms and
+0.24 ms medians; both runs are within budget.
+
 ## Final checkpoint record (task 24)
 
 Observed on 2026-11-28 on the developer's Windows machine (plain `cargo` is the
@@ -1118,6 +1121,23 @@ Diff checks against `6a03fee`:
   text expected only the widening, but Requirements 8.5–8.8 need those keys and
   `chord_from_iced` lives in this file. `frame/keymap.rs` gains the matching
   `KeyName` variants.
+
+## Review round 1 (2026-11-28)
+
+Blocking findings fixed:
+
+- **B1 — → on an expanded folder without children took the next sibling.** `move_to_first_child` now requires the next row's depth to be greater than the parent's before selecting it, so an empty or not-yet-listed folder does nothing (Q3, Requirement 14.6). Regression tests cover both halves: `tree_right_on_an_expanded_folder_without_children_does_nothing` and `tree_right_on_an_expanded_folder_moves_to_the_first_child`.
+- **B2 — tree type-ahead cleared on every key.** The buffer is now cleared by movement keys and by the tree's ← / → only, not by every key in a tree, so `Key` + `Char` accumulation works. `tree_type_ahead_accumulates_characters` drives the widget's `Key` then `Char` order.
+- **Kind-change `keep` was discarding the fresh state.** While adding the missing kind-change test, `keep` was found to build a fresh state and return without assigning it to `self`; it now does `*self = fresh`, so switching between table, tree and grid actually replaces the state. `keep_with_a_new_kind_starts_a_fresh_state` covers the epoch and reset fields.
+
+Should-fix findings:
+
+- Added the tests task 16.3 claimed: `set_metrics`, kind-change `keep`, grid tile-size change through `keep`, `refresh` with cached groups, Expanded_Set clean-up, the store-change-revealed note filed once, the captured-input `Viewport` report, `Enter → Action::open`, both Q3 halves, and tree type-ahead.
+- Task 19.1's both-theme claim is now true: `templates_render_in_the_dark_theme` renders the table with `assets.dark`.
+- The grid title fallback now covers `CellContent::Check` as well as `Empty`; `a_bool_grid_title_falls_back_to_the_display_name` covers it.
+- `icons.rs` now cites `view.md §12 Q12`.
+
+The Linux / Windows-VM gate is still external: the Windows dev machine is green, and Bitbucket Pipelines runs Linux on the pushed branch.
 
 ## Manual verification (developer)
 

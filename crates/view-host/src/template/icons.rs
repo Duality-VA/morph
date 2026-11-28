@@ -15,7 +15,8 @@ pub struct EntryIcon {
 /// The icon for an entry.
 ///
 /// A link uses its own extension, never a resolved target: a row yields that icon with
-/// the overlay, otherwise the plain `Link` icon is used (decision Q12, Requirement 4.6).
+/// the overlay, otherwise the plain `Link` icon is used (view.md §12 Q12,
+/// Requirement 4.6).
 pub fn icon_for(kind: EntryKind, ext: &str, expanded: bool) -> EntryIcon {
     match kind {
         EntryKind::Directory if expanded => EntryIcon {

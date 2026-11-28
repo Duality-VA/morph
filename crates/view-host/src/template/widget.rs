@@ -369,9 +369,8 @@ fn grid_tile<'a, M: Clone + 'a>(
     };
     let icon = icon_for(entry.kind, &entry.ext, false);
     let title = match cell_text(entry, &grid.title, &ctx.zone) {
-        CellContent::Empty => entry.name.clone(),
+        CellContent::Empty | CellContent::Check => entry.name.clone(),
         CellContent::Text(value) => value,
-        CellContent::Check => String::new(),
         CellContent::Badges(items) => items.join(", "),
     };
     let mut parts: Vec<Element<'a, M>> = vec![

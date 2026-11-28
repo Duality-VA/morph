@@ -155,6 +155,80 @@ fn table_shows_names_headers_a_group_and_other() {
 }
 
 #[test]
+fn templates_render_in_the_dark_theme() {
+    let assets = Assets::load().expect("assets load");
+    let columns = TableSpec::default_columns();
+    let config = table_config(&columns, None);
+    let store = FixtureStore::store(vec![
+        FixtureStore::file("a", "alpha"),
+        FixtureStore::file("b", "beta"),
+    ]);
+    let (state, _) = TemplateState::create(&config, &store, metrics());
+    let selection = Selection::default();
+    let dark = RenderCtx {
+        palette: assets.dark,
+        ..ctx(&assets, Density::Comfortable)
+    };
+
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(900.0, 560.0),
+        table(&store, &state, &selection, config, dark),
+    );
+
+    assert!(ui.find("alpha").is_ok());
+    assert!(ui.find("beta").is_ok());
+    assert!(ui.find("Name").is_ok());
+}
+
+#[test]
+fn a_bool_grid_title_falls_back_to_the_display_name() {
+    let assets = Assets::load().expect("assets load");
+    let mut entry = FixtureStore::file("a", "alpha");
+    let flag = view_model::field::FieldName::new("flag").expect("valid field name");
+    entry
+        .fields
+        .insert(flag.clone(), view_model::value::FieldValue::Bool(true));
+    let store = FixtureStore::store(vec![entry]);
+    let grid = GridSpec {
+        title: FieldRef::Scraped(flag),
+        subtitle: None,
+        badges: None,
+        tile: TileSize::Md,
+        sort: None,
+        groups: None,
+        folders_first: true,
+    };
+    let config = TemplateConfig {
+        kind: TemplateKind::Grid,
+        columns: &[],
+        grid: Some(&grid),
+        sort: None,
+        groups: None,
+        folders_first: true,
+    };
+    let (state, _) = TemplateState::create(
+        &config,
+        &store,
+        TemplateMetrics::new(Density::Comfortable, Some(TileSize::Md)),
+    );
+    let selection = Selection::default();
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(900.0, 560.0),
+        table(
+            &store,
+            &state,
+            &selection,
+            config,
+            ctx(&assets, Density::Comfortable),
+        ),
+    );
+
+    assert!(ui.find("alpha").is_ok());
+}
+
+#[test]
 fn tree_and_grid_render_their_entries() {
     let assets = Assets::load().expect("assets load");
     let columns = TableSpec::default_columns();

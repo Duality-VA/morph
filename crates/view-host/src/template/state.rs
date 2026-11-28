@@ -98,6 +98,7 @@ impl TemplateState {
             let mut outputs: Vec<TemplateOutput> =
                 notes.into_iter().map(TemplateOutput::Note).collect();
             push_pruned_selection(&mut outputs, selection, &fresh.display.entry_ids);
+            *self = fresh;
             return outputs;
         }
 
@@ -245,7 +246,9 @@ impl TemplateState {
                 repeat,
                 now: _,
             } => {
-                if is_movement(chord, self.config.kind) || self.config.kind == TemplateKind::Tree {
+                let tree_arrow = self.config.kind == TemplateKind::Tree
+                    && matches!(chord.key, KeyName::ArrowLeft | KeyName::ArrowRight);
+                if is_movement(chord, self.config.kind) || tree_arrow {
                     self.type_ahead.clear();
                 }
                 if is_movement(chord, self.config.kind) {
@@ -549,12 +552,19 @@ impl TemplateState {
         else {
             return;
         };
-        let Some(next) = self.display.rows.get(parent_row + 1) else {
+        let Some(Row::Entry {
+            depth: parent_depth,
+            ..
+        }) = self.display.rows.get(parent_row)
+        else {
             return;
         };
-        let Row::Entry { id, .. } = next else {
+        let Some(Row::Entry { id, depth, .. }) = self.display.rows.get(parent_row + 1) else {
             return;
         };
+        if depth <= parent_depth {
+            return;
+        }
         let id = id.clone();
         push_if_changed(
             outputs,
@@ -715,9 +725,10 @@ mod tests {
     use std::num::NonZeroU16;
     use std::time::Instant;
 
-    use view_model::template::{ColumnSpec, Group, TableSpec};
+    use view_model::template::{ColumnSpec, GridSpec, Group, TableSpec, TileSize};
     use view_model::tokens::Density;
 
+    use crate::template::ViewportReport;
     use crate::template::store::FixtureStore;
 
     fn metrics() -> TemplateMetrics {
@@ -1067,5 +1078,374 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_captured_input_still_accepts_the_viewport_report() {
+        let columns = TableSpec::default_columns();
+        let config = table_config(&columns, None, None);
+        let store = FixtureStore::store(vec![FixtureStore::file("a", "a")]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+
+        let outputs = state.update(
+            TemplateMessage::Viewport(ViewportReport {
+                epoch: 0,
+                y: 120.0,
+                width: 900.0,
+                height: 500.0,
+            }),
+            &store,
+            &Selection::default(),
+            true,
+        );
+
+        assert!(outputs.is_empty());
+        assert_eq!(state.scroll_request().1, 120.0);
+    }
+
+    fn grid_config<'a>(grid: &'a GridSpec) -> TemplateConfig<'a> {
+        TemplateConfig {
+            kind: TemplateKind::Grid,
+            columns: &[],
+            grid: Some(grid),
+            sort: None,
+            groups: None,
+            folders_first: true,
+        }
+    }
+
+    fn grid(tile: TileSize) -> GridSpec {
+        GridSpec {
+            title: FieldRef::Name,
+            subtitle: None,
+            badges: None,
+            tile,
+            sort: None,
+            groups: None,
+            folders_first: true,
+        }
+    }
+
+    fn many_files(count: usize) -> EntryStore {
+        FixtureStore::store(
+            (0..count)
+                .map(|index| FixtureStore::file(&format!("f{index}"), &format!("file{index}")))
+                .collect(),
+        )
+    }
+
+    fn report(epoch: u64, y: f32, height: f32) -> TemplateMessage {
+        TemplateMessage::Viewport(ViewportReport {
+            epoch,
+            y,
+            width: 900.0,
+            height,
+        })
+    }
+
+    #[test]
+    fn tree_right_on_an_expanded_folder_without_children_does_nothing() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let store = FixtureStore::store(vec![
+            FixtureStore::dir("d", "docs"),
+            FixtureStore::file("e", "elsewhere"),
+        ]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = selected(&["d"]);
+        let key = |key| KeyChord {
+            key,
+            mods: Mods::default(),
+        };
+
+        state.update(
+            TemplateMessage::ChevronToggled(SessionId::new("d")),
+            &store,
+            &selection,
+            false,
+        );
+        let outputs = state.update(
+            TemplateMessage::Key {
+                chord: key(KeyName::ArrowRight),
+                repeat: false,
+                now: Instant::now(),
+            },
+            &store,
+            &selection,
+            false,
+        );
+
+        assert!(
+            !outputs
+                .iter()
+                .any(|output| matches!(output, TemplateOutput::Selection(_))),
+            "the sibling must not be taken for a child: {outputs:?}"
+        );
+    }
+
+    #[test]
+    fn tree_right_on_an_expanded_folder_moves_to_the_first_child() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let mut store = FixtureStore::store(vec![
+            FixtureStore::dir("d", "docs"),
+            FixtureStore::file("e", "elsewhere"),
+        ]);
+        store.set_children(SessionId::new("d"), vec![FixtureStore::file("c", "child")]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = selected(&["d"]);
+        let key = |key| KeyChord {
+            key,
+            mods: Mods::default(),
+        };
+
+        state.update(
+            TemplateMessage::ChevronToggled(SessionId::new("d")),
+            &store,
+            &selection,
+            false,
+        );
+        let outputs = state.update(
+            TemplateMessage::Key {
+                chord: key(KeyName::ArrowRight),
+                repeat: false,
+                now: Instant::now(),
+            },
+            &store,
+            &selection,
+            false,
+        );
+
+        assert!(matches!(
+            outputs.as_slice(),
+            [TemplateOutput::Selection(next)] if next.focus() == Some(&SessionId::new("c"))
+        ));
+    }
+
+    #[test]
+    fn tree_type_ahead_accumulates_characters() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let store = FixtureStore::store(vec![
+            FixtureStore::file("a", "apple"),
+            FixtureStore::file("b", "banana"),
+            FixtureStore::file("c", "berry"),
+        ]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let mut selection = Selection::default();
+
+        // The widget publishes Key first and Char second for every character.
+        for c in ['b', 'e'] {
+            let _ = state.update(
+                TemplateMessage::Key {
+                    chord: KeyChord {
+                        key: KeyName::Char(c),
+                        mods: Mods::default(),
+                    },
+                    repeat: false,
+                    now: Instant::now(),
+                },
+                &store,
+                &selection,
+                false,
+            );
+            for output in state.update(
+                TemplateMessage::Char {
+                    c,
+                    now: Instant::now(),
+                },
+                &store,
+                &selection,
+                false,
+            ) {
+                if let TemplateOutput::Selection(next) = output {
+                    selection = next;
+                }
+            }
+        }
+
+        assert_eq!(selection.focus(), Some(&SessionId::new("c")));
+    }
+
+    #[test]
+    fn enter_opens_the_focused_entry() {
+        let columns = TableSpec::default_columns();
+        let config = table_config(&columns, None, None);
+        let store = FixtureStore::store(vec![FixtureStore::file("a", "alpha")]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = selected(&["a"]);
+
+        let outputs = state.update(
+            TemplateMessage::Key {
+                chord: KeyChord {
+                    key: KeyName::Enter,
+                    mods: Mods::default(),
+                },
+                repeat: false,
+                now: Instant::now(),
+            },
+            &store,
+            &selection,
+            false,
+        );
+
+        assert!(outputs.iter().any(|output| matches!(
+            output,
+            TemplateOutput::Action(action) if *action == Action::open(SessionId::new("a"))
+        )));
+    }
+
+    #[test]
+    fn set_metrics_rebuilds_the_bands_and_keeps_the_display() {
+        let columns = TableSpec::default_columns();
+        let config = table_config(&columns, None, None);
+        let store = many_files(100);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let before = state.display().entry_ids.clone();
+
+        state.update(report(0, 3_000.0, 200.0), &store, &selection, false);
+        assert_eq!(state.bands().content_height(), 3_200);
+        let (epoch, _) = state.scroll_request();
+
+        let outputs = state.set_metrics(TemplateMetrics::new(Density::Compact, None), &selection);
+
+        assert!(outputs.is_empty());
+        assert_eq!(state.display().entry_ids, before);
+        assert_eq!(state.bands().content_height(), 2_400);
+        assert_eq!(state.scroll_request().1, 2_200.0);
+        assert_eq!(state.scroll_request().0, epoch + 1);
+    }
+
+    #[test]
+    fn keep_with_a_new_kind_starts_a_fresh_state() {
+        let columns = TableSpec::default_columns();
+        let table = table_config(&columns, None, None);
+        let store = many_files(10);
+        let (mut state, _) = TemplateState::create(&table, &store, metrics());
+        let selection = Selection::default();
+        state.update(report(0, 100.0, 200.0), &store, &selection, false);
+        let old_epoch = state.scroll_request().0;
+
+        let tree = tree_config(&columns);
+        let _ = state.keep(&tree, &store, &selection, metrics());
+
+        assert_eq!(state.scroll_request().0, old_epoch + 1);
+        assert_eq!(state.scroll_request().1, 0.0);
+        assert!(state.expanded().is_empty());
+    }
+
+    #[test]
+    fn a_tile_size_change_through_keep_rebuilds_the_bands() {
+        let store = many_files(10);
+        let small = grid(TileSize::Sm);
+        let config = grid_config(&small);
+        let (mut state, _) = TemplateState::create(
+            &config,
+            &store,
+            TemplateMetrics::new(Density::Comfortable, Some(TileSize::Sm)),
+        );
+        let selection = Selection::default();
+        state.update(report(0, 0.0, 400.0), &store, &selection, false);
+        let before = state.display().entry_ids.clone();
+        let small_height = state.bands().content_height();
+
+        let large = grid(TileSize::Lg);
+        let outputs = state.keep(
+            &grid_config(&large),
+            &store,
+            &selection,
+            TemplateMetrics::new(Density::Comfortable, Some(TileSize::Lg)),
+        );
+
+        assert!(
+            !outputs
+                .iter()
+                .any(|output| matches!(output, TemplateOutput::Selection(_)))
+        );
+        assert_eq!(state.display().entry_ids, before);
+        assert!(state.bands().content_height() > small_height);
+        assert_eq!(state.tile_size(), Some(TileSize::Lg));
+    }
+
+    #[test]
+    fn refresh_rebuilds_with_the_cached_groups() {
+        let columns = TableSpec::default_columns();
+        let groups = vec![Group {
+            id: "g".to_owned(),
+            title: "Pinned".to_owned(),
+            ids: vec![SessionId::new("a")],
+        }];
+        let config = table_config(&columns, None, Some(&groups));
+        let mut store = many_files(1);
+        store.set_entries(vec![FixtureStore::file("a", "alpha")]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+
+        store.set_entries(vec![
+            FixtureStore::file("a", "alpha"),
+            FixtureStore::file("b", "beta"),
+        ]);
+        let _ = state.refresh(&store, &selection);
+
+        assert!(matches!(
+            state.display().rows.first(),
+            Some(crate::template::display::Row::Group { title, .. }) if title == "Pinned"
+        ));
+        assert!(state.display().entry_ids.contains(&SessionId::new("b")));
+    }
+
+    #[test]
+    fn refresh_cleans_up_the_expanded_set() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let mut store = FixtureStore::store(vec![FixtureStore::dir("d", "docs")]);
+        store.set_children(SessionId::new("d"), vec![FixtureStore::file("c", "child")]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = selected(&["d"]);
+        state.update(
+            TemplateMessage::ChevronToggled(SessionId::new("d")),
+            &store,
+            &selection,
+            false,
+        );
+        assert!(state.expanded().contains(&SessionId::new("d")));
+
+        store.set_entries(vec![FixtureStore::file("a", "alpha")]);
+        let _ = state.refresh(&store, &selection);
+
+        assert!(!state.expanded().contains(&SessionId::new("d")));
+    }
+
+    #[test]
+    fn a_store_change_reveals_a_duplicate_group_id_note_once() {
+        let columns = TableSpec::default_columns();
+        let groups = vec![
+            Group {
+                id: "g1".to_owned(),
+                title: "One".to_owned(),
+                ids: vec![SessionId::new("a")],
+            },
+            Group {
+                id: "g2".to_owned(),
+                title: "Two".to_owned(),
+                ids: vec![SessionId::new("a")],
+            },
+        ];
+        let config = table_config(&columns, None, Some(&groups));
+        let mut store = FixtureStore::store(Vec::new());
+        let (mut state, notes) = TemplateState::create(&config, &store, metrics());
+        assert!(notes.is_empty());
+        let selection = Selection::default();
+
+        store.set_entries(vec![FixtureStore::file("a", "alpha")]);
+        let outputs = state.refresh(&store, &selection);
+        let revealed: Vec<_> = outputs
+            .iter()
+            .filter(|output| matches!(output, TemplateOutput::Note(_)))
+            .collect();
+        assert_eq!(revealed.len(), 1);
+
+        assert!(state.refresh(&store, &selection).is_empty());
     }
 }
