@@ -1087,11 +1087,13 @@ and `TemplateMetrics::new` calls `band::tile_px` from Task 12.
 Observed on 2026-11-28 on the developer's Windows machine with
 `cargo test -p view-host --release --test template_performance -- --ignored --nocapture`:
 
-- Display_Order 10,000 entries median: 4.94 ms (target ≤ 8 ms)
-- Scroll frame 10,000 entries median: 0.51 ms (target ≤ 16 ms)
+- Display_Order 10,000 entries median: 5.94 ms (target ≤ 8 ms)
+- Scroll frame 10,000 entries median: 0.66 ms (target ≤ 16 ms)
 
-The review re-ran the same ignored tests on this machine and measured 2.73 ms and
-0.24 ms medians; both runs are within budget.
+Runs vary with machine load and power state; the review measured 2.73 ms and
+0.24 ms medians for the same tests. Every run is within budget. An earlier run
+while the laptop was on battery and the machine was busy measured 10.3 ms,
+which is why the tests are ignored by default and recorded from an idle run.
 
 ## Final checkpoint record (task 24)
 

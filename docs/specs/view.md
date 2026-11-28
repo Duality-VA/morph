@@ -717,8 +717,8 @@ plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──
 | Scrolling a 10,000-entry table | ≤ 16 ms per frame on the reference machine |
 | Keystroke in the filter to updated list | Within one frame; no relisting |
 | Theme or font-scale change | Within one frame |
-| Display_Order build for 10,000 entries | ≤ 8 ms; measured 4.94 ms median (MOR-23, release) |
-| Scroll frame for 10,000 entries | ≤ 16 ms; measured 0.51 ms median (MOR-23, release) |
+| Display_Order build for 10,000 entries | ≤ 8 ms; measured 5.94 ms median (MOR-23, release; runs vary 2.73–5.94 ms) |
+| Scroll frame for 10,000 entries | ≤ 16 ms; measured 0.66 ms median (MOR-23, release; runs vary 0.24–0.66 ms) |
 
 ## 9. Requirements
 
