@@ -1141,6 +1141,11 @@ Should-fix findings:
 
 The Linux / Windows-VM gate is still external: the Windows dev machine is green, and Bitbucket Pipelines runs Linux on the pushed branch.
 
+Round 2 (approved) left one non-blocking coverage nit: a direct gesture test for
+`→` on a depth-16 folder. `tree_right_on_a_depth_sixteen_folder_does_nothing`
+now asserts the row is at `MAX_DEPTH` with `Chevron::None` and that `→` emits no
+output and does not expand.
+
 ## Manual verification (developer)
 
 These checks need a person at a desktop (Requirement 23.4). Run

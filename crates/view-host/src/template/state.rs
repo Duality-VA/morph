@@ -1363,6 +1363,64 @@ mod tests {
     }
 
     #[test]
+    fn tree_right_on_a_depth_sixteen_folder_does_nothing() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let mut store = FixtureStore::store(vec![FixtureStore::dir("d1", "d1")]);
+        for depth in 1..16 {
+            store.set_children(
+                SessionId::new(format!("d{depth}")),
+                vec![FixtureStore::dir(
+                    &format!("d{}", depth + 1),
+                    &format!("d{}", depth + 1),
+                )],
+            );
+        }
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+
+        for depth in 1..16 {
+            let name = format!("d{depth}");
+            let _ = state.update(
+                TemplateMessage::ChevronToggled(SessionId::new(&name)),
+                &store,
+                &selected(&[name.as_str()]),
+                false,
+            );
+        }
+
+        let last = SessionId::new("d16");
+        assert!(matches!(
+            state
+                .display()
+                .rows
+                .iter()
+                .find(|row| matches!(row, Row::Entry { id, .. } if id == &last)),
+            Some(Row::Entry {
+                depth,
+                chevron: Chevron::None,
+                ..
+            }) if *depth == MAX_DEPTH as u8
+        ));
+
+        let outputs = state.update(
+            TemplateMessage::Key {
+                chord: KeyChord {
+                    key: KeyName::ArrowRight,
+                    mods: Mods::default(),
+                },
+                repeat: false,
+                now: Instant::now(),
+            },
+            &store,
+            &selected(&["d16"]),
+            false,
+        );
+
+        assert!(outputs.is_empty(), "depth 16 must not expand: {outputs:?}");
+        assert!(!state.expanded().contains(&last));
+    }
+
+    #[test]
     fn keep_with_the_same_kind_keeps_the_offset_and_expanded_set() {
         let columns = TableSpec::default_columns();
         let config = tree_config(&columns);
