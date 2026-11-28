@@ -12,6 +12,7 @@
 
 pub mod assets;
 pub mod frame;
+pub mod template;
 pub mod theme;
 pub mod view_area;
 pub mod wording;

@@ -519,7 +519,7 @@ impl ViewArea {
         frame: &'a FrameState,
         assets: &'a Assets,
         map: &'a dyn Fn(ViewAreaMessage) -> M,
-        templates: Option<&'a TemplateSlot<'a, M>>,
+        templates: Option<&TemplateSlot<'a, M>>,
     ) -> Element<'a, M> {
         use view_model::palette::ThemeMode;
 
@@ -530,6 +530,7 @@ impl ViewArea {
         let cx = render::Cx {
             palette,
             scale: frame.settings.font_scale,
+            density: frame.settings.density,
             assets,
             analysis: self.analysis.as_ref(),
             drafts: &self.drafts,
