@@ -1318,6 +1318,80 @@ mod tests {
     }
 
     #[test]
+    fn set_metrics_rebuilds_a_tree_at_the_new_row_height() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let store = many_files(100);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let before = state.display().entry_ids.clone();
+
+        state.update(report(0, 0.0, 400.0), &store, &selection, false);
+        assert_eq!(state.bands().content_height(), 3_200);
+
+        let outputs = state.set_metrics(TemplateMetrics::new(Density::Compact, None), &selection);
+
+        assert!(outputs.is_empty());
+        assert_eq!(state.display().entry_ids, before);
+        assert_eq!(state.bands().content_height(), 2_400);
+    }
+
+    #[test]
+    fn set_metrics_rebuilds_a_grid_at_the_new_tile_height() {
+        let store = many_files(10);
+        let small = grid(TileSize::Sm);
+        let config = grid_config(&small);
+        let (mut state, _) = TemplateState::create(
+            &config,
+            &store,
+            TemplateMetrics::new(Density::Comfortable, Some(TileSize::Sm)),
+        );
+        let selection = Selection::default();
+        let before = state.display().entry_ids.clone();
+
+        state.update(report(0, 0.0, 400.0), &store, &selection, false);
+        assert_eq!(state.bands().content_height(), 208);
+
+        let outputs = state.set_metrics(
+            TemplateMetrics::new(Density::Compact, Some(TileSize::Sm)),
+            &selection,
+        );
+
+        assert!(outputs.is_empty());
+        assert_eq!(state.display().entry_ids, before);
+        assert_eq!(state.bands().content_height(), 176);
+    }
+
+    #[test]
+    fn keep_with_the_same_kind_keeps_the_offset_and_expanded_set() {
+        let columns = TableSpec::default_columns();
+        let config = tree_config(&columns);
+        let mut entries: Vec<_> = (0..100)
+            .map(|index| FixtureStore::file(&format!("f{index}"), &format!("file{index}")))
+            .collect();
+        entries.push(FixtureStore::dir("d", "docs"));
+        let store = FixtureStore::store(entries);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = selected(&["d"]);
+        state.update(
+            TemplateMessage::ChevronToggled(SessionId::new("d")),
+            &store,
+            &selection,
+            false,
+        );
+        state.update(report(0, 40.0, 400.0), &store, &selection, false);
+        let (epoch, offset) = state.scroll_request();
+        assert!(state.expanded().contains(&SessionId::new("d")));
+
+        let outputs = state.keep(&config, &store, &selection, metrics());
+
+        assert!(outputs.is_empty());
+        assert_eq!(state.scroll_request().1, offset);
+        assert_eq!(state.scroll_request().0, epoch + 1);
+        assert!(state.expanded().contains(&SessionId::new("d")));
+    }
+
+    #[test]
     fn keep_with_a_new_kind_starts_a_fresh_state() {
         let columns = TableSpec::default_columns();
         let table = table_config(&columns, None, None);
