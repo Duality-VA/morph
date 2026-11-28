@@ -3,7 +3,7 @@
 **Status:** Draft v0.1  
 **Scope:** `view-host`, the new `view-model` crate, design tokens, and the fixed window frame  
 **Platforms:** Linux and Windows  
-**Last updated:** 2026-11-27
+**Last updated:** 2026-11-28
 
 ---
 
@@ -362,6 +362,19 @@ Plugins can name any of these icons plus the frame's UI icons (`search`,
 `star`, `tag`, `calendar`, `chevron-*`, …). `view-model::IconName` is the closed
 set of 45 names; `assets/icons/manifest.toml` maps each to its Tabler source.
 
+The extension table maps `png jpg jpeg gif bmp webp svg tiff ico heic` to
+`image`; `mp4 mkv mov avi webm wmv flv m4v` to `video`; `mp3 wav flac ogg m4a aac
+opus` to `audio`; `zip tar gz bz2 xz 7z rar zst` to `archive`; source and config
+extensions to `code`; `doc docx odt rtf` to `document`; `xls xlsx ods csv tsv` to
+`spreadsheet`; `ppt pptx odp` to `presentation`; `pdf` to `pdf`; `md markdown` to
+`note`; `txt log text` to `text`. A directory is `folder`, or `folder-open` when it
+is expanded in a tree; `other` is `file`; a file with no row is `file`.
+
+A link uses its **own** lowercased extension: when that extension has a table row
+the link gets that row's icon with a small `link` overlay, and otherwise it gets
+the plain `link` icon with no overlay. No link target is resolved, so the overlay
+depends only on the `Store_Entry`'s own kind and extension.
+
 ## 6. Templates
 
 Templates are what make a view feel like a real file explorer: native
@@ -374,6 +387,12 @@ entries. A plugin configures one; the host does the work.
 expanded children) straight from host state. The plugin passes configuration,
 never rows, so a 10,000-entry folder costs the plugin nothing per entry.
 
+The Application applies the hidden and name-filter rules before the entries reach
+the template's `Entry_Store`, exactly as it does for `data.entries`. The store
+resolves any held id, including the children of an expanded folder, and each
+`Session_Id` shows in at most one `Entry_Row`: every Template_Kind keeps the first
+occurrence in the Display_Order, so a faulty store cannot duplicate a row.
+
 **Field references.** Strings naming what to show: `name`, `size`, `modified`,
 `created`, `kind`, `ext`, or `fields.<name>` for a scraped field, where `<name>`
 matches `[a-z][a-z0-9_]*` and is at most 64 bytes. Values are
@@ -382,14 +401,25 @@ booleans as a check mark. A missing scraped value shows nothing, not an error.
 
 **Sorting.**
 
-- Folders come first unless the plugin sets `folders_first = false`.
+- Folders come first unless the plugin sets `folders_first = false`, in both sort
+  directions.
 - Names sort in natural order, case-insensitively: `file2` before `file10`,
-  `Apple` next to `apple`.
-- Ties break by name, then by id, so the order is deterministic and never
-  depends on the order the OS listed entries in (engine D5).
+  `Apple` next to `apple`. A maximal digit run compares by numeric value at any
+  length, per-character Unicode lowercasing folds case, a digit run sorts before
+  a non-digit character (`2fast` before `alpha`), and a proper prefix sorts first
+  (`file` before `file2`).
+- Ties break by name bytes, then by session id, so the order is deterministic and
+  never depends on the order the OS listed entries in (engine D5); `02` precedes
+  `2` through the byte tie-break.
+- Missing values sort last in both directions, for built-in and scraped fields.
+  A descending sort reverses each partition exactly, tie-breaks included, so the
+  partitions keep their places.
+- The `kind` field sorts by its label (`Folder` before `PDF file` before
+  `ZIP file`), and a list compares item by item.
 - The table and tree sort by clicking a column header; clicking again reverses.
-  The plugin sets the initial `sort = { by = "modified", dir = "desc" }`.
-- Sorting a scraped field puts unscraped entries last.
+  A changed plugin `sort` replaces the user's choice, taken as `name` ascending
+  when the new Definition has no `sort`; an unchanged `sort` keeps the user's
+  header choice.
 
 **Selection.**
 
@@ -398,13 +428,37 @@ booleans as a check mark. A missing scraped value shows nothing, not an error.
 | Click | Select only this entry |
 | Ctrl+click | Toggle this entry |
 | Shift+click | Select the range from the anchor, in display order |
+| Ctrl+Shift+click | Add the range from the anchor, or only the clicked entry when no anchor is shown; the clicked entry becomes the anchor and the focus |
 | Click empty space | Clear the selection |
 | Double-click, Enter | `host.open` on the focused entry |
 | ↑ ↓ (and ← → in a grid) | Move focus and select |
-| Shift+arrow | Extend the range |
+| Shift+arrow | Extend the range from the previous focus |
 | Ctrl+arrow, then Ctrl+Space | Move focus without selecting, then toggle |
-| Home / End, PgUp / PgDn | Jump |
+| Home / End, PgUp / PgDn | Jump; in a grid, PgUp and PgDn move by whole tile rows keeping the column |
 | Typing letters | Type-ahead: focus the next entry whose name starts with the typed text; the text resets after 1 s without typing |
+
+A pointer Shift+click with no anchor in the Display_Order acts as a plain click:
+it selects only the clicked entry and anchors it. Shift with a movement key is
+decided by the previous focus: with the previous focus and the anchor shown it
+selects `anchor..=target`; with the previous focus shown and no anchor it makes
+the previous focus the anchor and selects `focus..=target`; with no focus it
+selects only the target and anchors it. Ctrl with a movement key and no Shift
+moves only the focus when one is shown. With no focus shown, every movement key,
+plain, Ctrl, Shift or Ctrl+Shift, focuses the §8.11 target (the last entry row for
+End, the first otherwise), selects only it and anchors it.
+
+In a grid, ↑, ↓, PgUp and PgDn clamp to the first or last tile row keeping the
+column and leave the focus unchanged when it is already on that edge row; the
+selection result still applies. ←, →, Home and End keep the focus on the first or
+last entry row. ← and → do nothing in a table. The anchor and the focus may name
+unselected entries.
+
+A Group_Header press leaves the selection unchanged and a press in empty space
+clears it. Every press, a scrollbar press included, focuses the view area; a
+scrollbar press clears type-ahead, leaves the selection unchanged and is not an
+empty-space press. A pruned selection removes whatever left the Display_Order
+after a store change, a group change or a collapse, and the host is told the new
+selection.
 
 The template reports every change to the host, which owns the selection
 (`plugin.md` §4). When a watch event removes an entry, it leaves the selection;
@@ -413,11 +467,21 @@ a renamed entry stays selected (engine `Renamed`).
 **Virtualisation.** Rows (or tiles) have a fixed height from the density
 setting. Only the visible rows plus 10 above and below are built, with spacers
 standing in for the rest, so scrolling cost depends on the window size, not the
-folder size.
+folder size. A table or tree row and a grid Group_Header are bands of
+`row_height`; a grid tile row is a band of the tile height.
 
-**State the host keeps per view instance:** sort, scroll offset, focused entry,
-anchor, and expanded folders. It survives re-renders and plugin reloads, and is
-discarded when the user navigates away.
+**State the host keeps per view instance.** `view-host` defines the template
+state and the Application holds one per view instance: sort, scroll offset,
+expanded folders and type-ahead. The kept offset survives widget rebuilds, and
+the state is discarded when the user navigates away. A density change goes
+through `set_metrics`; a tile-size change arrives as a new `GridSpec` in a new
+Definition and goes through `keep`. Either path rebuilds the band offsets and
+content height and clamps the offset; the density path keeps the expanded set,
+the sort and the selection unchanged, while the tile-size path keeps the expanded
+set subject to §6.3, applies the changed-sort rule, and prunes the selection. A
+pure tile-size change leaves all three unchanged. An Entry_Store change rebuilds
+the Display_Order from the current Definition's configuration without calling the
+plugin.
 
 ### 6.2 Table
 
@@ -436,6 +500,12 @@ ui.table {
 
 - `columns` defaults to name, size, kind, modified. `width` is a relative
   weight (default 1; name defaults to 3). `label` defaults to the field's name.
+- The host normalises the column list for every Definition, Rust-built ones
+  included: an empty list uses the defaults, a non-empty list with no `name`
+  gains a weight-3 `name` column at the front, and a misplaced or repeated `name`
+  column is moved to the front with the others dropped. The first two produce one
+  diagnostic each. The header, the sort mark, the widths, the alignment and the
+  cells all read the normalised list.
 - The header stays visible while scrolling.
 - Column resizing by dragging is a Should.
 
@@ -444,11 +514,15 @@ ui.table {
 `ui.tree` takes the same properties as a table. The first column is indented by
 depth and has an expand chevron on folders.
 
-- → expands, ← collapses or moves to the parent; clicking the chevron toggles.
-- Expanding lists the child folder through the host, paged, with the hidden and
-  filter rules applied. The children appear in `data.children` for the plugin and
-  are scraped like other entries.
-- Up to 16 levels deep.
+- → expands a collapsed folder; on an expanded folder it moves the focus to its
+  first child and selects only that child when the folder has children in the
+  Entry_Store, and does nothing otherwise. ← collapses or moves to the parent;
+  clicking the chevron toggles.
+- Expanding always re-lists the child folder through the host, paged, with the
+  hidden and filter rules applied. The children appear in `data.children` for the
+  plugin and are scraped like other entries.
+- Depth is 1-based: the location's entries are depth 1 and rows go to depth 16. A
+  folder at depth 16 has no chevron and does not expand.
 - v1 watches only the location itself. Expanded subfolders refresh on F5 or when
   collapsed and expanded again. Watching expanded folders, up to 16, is a Should.
 
@@ -468,7 +542,13 @@ ui.grid {
 }
 ```
 
-- Tiles show the entry icon, the title, and optional subtitle and badges.
+- Tiles show the entry icon, the title, and optional subtitle and badges. A tile
+  whose `title` field has no value yet shows the entry's display name.
+- Tile width × height is fixed by the tile size and the density:
+  `sm` 112×88 (compact) / 120×104 (comfortable), `md` 152×120 / 160×140, and
+  `lg` 208×168 / 220×192.
+- A grid Group_Header is drawn at the row height and each group starts on a new
+  tile row below its header.
 - **Thumbnails (Should).** For image files, a thumbnail replaces the icon. The
   host decodes files up to 20 MiB off the UI thread, scales them to 256 px, and
   caches them in memory.
@@ -480,9 +560,43 @@ ui.grid {
 - Ids the host does not know are ignored. An id in two groups appears in the
   first only, with a diagnostic.
 - **Every entry appears.** Entries that are in no group are collected into a
-  trailing `Other` group. A plugin bug can misplace an entry, but it cannot make
-  it invisible.
+  trailing `Other` group. An empty `groups` list sends every entry to `Other`. A
+  plugin bug can misplace an entry, but it cannot make it invisible.
 - Empty groups are not shown.
+
+### 6.5 MOR-23 template resolutions
+
+The templates follow these concrete rules:
+
+- **Icons.** The extension table maps `png jpg jpeg gif bmp webp svg tiff ico heic`
+  to `image`; `mp4 mkv mov avi webm wmv flv m4v` to `video`; `mp3 wav flac ogg m4a aac
+  opus` to `audio`; `zip tar gz bz2 xz 7z rar zst` to `archive`; source and config
+  extensions to `code`; `doc docx odt rtf` to `document`; `xls xlsx ods csv tsv` to
+  `spreadsheet`; `ppt pptx odp` to `presentation`; `pdf` to `pdf`; `md markdown` to
+  `note`; `txt log text` to `text`. A link uses its own extension and draws a small
+  link overlay when that extension has a row; otherwise it uses `link`. No link
+  target is resolved.
+- **Order.** Natural order compares maximal ASCII-digit runs by numeric value and
+  other characters after per-character Unicode lowercasing. A digit run sorts before
+  a non-digit character, and a proper prefix sorts first. Equal names break by name
+  bytes then session id, so `02` precedes `2`.
+- **Sorting.** Folders first; missing values last in both directions; descending
+  reverses each partition exactly, tie-breaks included; `kind` sorts by its label and
+  lists compare item by item.
+- **Selection.** Plain, Ctrl, Shift and Ctrl+Shift clicks follow the table in §6.1;
+  Ctrl+Shift with no anchor adds only the clicked entry. Keyboard moves follow the
+  same rules, the grid clamps vertical moves to the first or last tile row in the
+  kept column, and `prune` removes anything that leaves the Display_Order.
+- **State.** `view-host` defines the template state and the Application holds one per
+  view instance: sort, scroll offset, expanded folders and type-ahead. A density
+  change rebuilds the band layout; a tile-size change arrives as a new Definition
+  and is rebuilt by the keep path. An entry-store change rebuilds the Display_Order
+  without calling the plugin.
+- **Bands.** A table or tree row and a grid group header are `row_height` bands; a
+  grid tile row is a tile-height band. Only the visible bands plus 10 above and below
+  are built, with spacers, so scrolling never depends on the entry count.
+- **Notes.** Inserted or moved name columns, repeated name columns and duplicate
+  group ids are filed once per Definition, including across store changes.
 
 ## 7. Primitives
 
@@ -547,6 +661,17 @@ set from the text and icon `Tone` values (`default`, `muted`, `accent`, `danger`
   | `select` whose `value` matches no option | The select with nothing chosen | `pick_list` can only show an option it has |
   | `spacer { grow = true }` on an enclosing `scrollable`'s scroll axis | Zero size on that axis | A scroll axis is unbounded, so there is nothing to fill |
   | `text { wrap = true }` inside a horizontal `scrollable` | One line | Width is unbounded, so there is no wrap point |
+  | a template inside a vertical `scrollable` | Fixed height of 24 × row height | A virtualised template needs a bounded viewport |
+  | a template inside a horizontal `scrollable` | Fixed width of 640 px | A virtualised template needs a bounded viewport |
+  | a second or later template in one Definition | The placeholder box | One template owns focus, selection and type-ahead |
+
+  The template's own scrollable uses the id `morph.template-body`. It lies
+  outside the `morph.view.` namespace plugin ids map into, so no plugin id can
+  name or scroll it, and it differs from every frame widget id. Each diagnostic
+  for an inserted or moved name column, a repeated name column, a duplicated
+  group id, a template inside a scrollable, or a second template is produced at
+  most once per Definition, including across Entry_Store changes; a note that a
+  store change first reveals is produced once when it appears.
 
 ## 8. Rendering architecture
 
@@ -577,6 +702,10 @@ plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──
   state (§5.2). It is not silently ignored, so plugin authors see their errors.
 - **Theme changes** re-render from the same `ViewNode` tree. Plugins are not
   called again.
+- **Templates** compute a Display_Order and its band offsets only when an input
+  changes: the Definition, the sort, the expanded set, the density or tile size,
+  or the Entry_Store revision. Per-frame work is bounded by the visible range, so
+  a 10,000-entry folder costs the same per frame as a small one.
 - **Iced** is `iced` 0.14.0, with its default features plus `tokio` and `svg`.
   The `image` feature is deferred to V-019 (thumbnails).
 
@@ -588,6 +717,8 @@ plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──
 | Scrolling a 10,000-entry table | ≤ 16 ms per frame on the reference machine |
 | Keystroke in the filter to updated list | Within one frame; no relisting |
 | Theme or font-scale change | Within one frame |
+| Display_Order build for 10,000 entries | ≤ 8 ms; measured 5.94 ms median (MOR-23, release; runs vary 2.73–5.94 ms) |
+| Scroll frame for 10,000 entries | ≤ 16 ms; measured 0.66 ms median (MOR-23, release; runs vary 0.24–0.66 ms) |
 
 ## 9. Requirements
 
@@ -655,6 +786,50 @@ Wiring the frame to real engine data and real plugins is the Integration epic.
 | D9 | New `view-model` crate | Keeps Iced out of `plugin-host` and Lua out of `view-host`, so each builds and tests alone |
 | D10 | Dialogs for rename and new folder, not inline editing | Simpler focus handling for the POC; inline rename can replace it later |
 | D11 | Natural, case-insensitive name order with folders first | What users expect from Explorer and GNOME Files |
+
+MOR-23 settled these implementation decisions (the full statements live in
+`.kiro/specs/view-templates/requirements.md`):
+
+| # | Decision | Rationale |
+|---|---|---|
+| Q1 | Use `view_model::value` merged with MOR-21 unchanged | The merged file is byte-identical to the earlier copy, so the format and sort rules hold |
+| Q2 | Type-ahead focuses and selects the found entry and anchors it | Enter, the toolbar and the status bar then act on what the user sees |
+| Q3 | → on an expanded folder moves to its first child and selects it, or does nothing without children | The desktop tree convention; → and ← become inverse moves |
+| Q4 | `kind` shows `Folder`, `<EXT> file`, `File`, `Link` or `Other` | No MIME table, the same on Linux and Windows, and a useful sort order |
+| Q5 | A changed plugin `sort` replaces the user's choice; an unchanged one keeps it | The header click survives re-renders while a plugin can still change the sort |
+| Q6 | A grid tile with no `title` value shows the display name | Progressive scraping would otherwise show indistinguishable blank tiles |
+| Q7 | The V3/V4 tasks live in `.kiro/specs/view-templates/` | Keeps MOR-22's closed spec untouched |
+| Q8 | The MOR-24 `TemplateSlot` signature stays unchanged | The closure already carries the store, selection and state, and the analysis carries order and scroll context |
+| Q9 | `view-model` holds Natural_Order, Group_Resolution and the Selection_Model; `view-host` holds the store, sort, icons, bands, type-ahead and state | Matches `structure.md` and `view.md` §10, and keeps entry types and Iced out of `view-model` |
+| Q10 | ← and → do nothing in a table | A table fills its width, so there is nothing to scroll sideways |
+| Q11 | A cut entry draws in `text_muted` on the selection fill, with a contrast test | The dimming stays visible on selected rows; the pair is about 4.8:1 light and 4.9:1 dark |
+| Q12 | A link gets an overlay only when its own extension has an icon row; no target is resolved | `EntryKind::Symlink` reports links unfollowed, so the target kind is never known |
+| Q13 | The template scroll id lies outside `morph.view.` | No plugin id can collide with or scroll it |
+| Q14 | `view-host` defines the Template_State; the Application holds one per View_Instance | Iced state belongs in the application model, and the rules stay testable |
+| Q15 | A grid Group_Header is a row-height band, each group starting a new tile row | One band model serves mixed heights and keeps headers uniform |
+| Q16 | `prune` drops ids outside the Display_Order, clears an outside anchor or focus, and keeps an unselected in-order one | `Selection::retain` drops an unselected anchor or focus, which §7.8 now allows |
+| R1 | The Application applies the hidden and name-filter rules before entries reach the store | The template and the plugin see the same entries |
+| R2 | The anchor and focus may name unselected entries | Ctrl+click on the anchor and Ctrl+arrow need it |
+| R3 | Folders stay first in both sort directions | Explorer and GNOME Files do the same |
+| R4 | Entries without a value sort last in both directions | One rule for built-in and scraped fields |
+| R5 | Ctrl+Shift+click adds a range, or only the clicked entry without an anchor; the Page keys follow the arrow-key modifier rules | Desktop convention and one rule for every movement key |
+| R6 | Depth is 1-based, rows go to 16, and a depth-16 folder has no chevron | "Up to 16 levels" becomes one testable boundary |
+| R7 | A template in a `scrollable`, or a second template, draws with a substitution and one note | A virtualised template needs a bounded viewport; D4 allows one template |
+| R8 | Either the developer's Windows machine or the VM satisfies the Windows gate | Steering and AGENTS.md accept both |
+| R9 | A descending sort reverses each partition exactly, tie-breaks included | Descending becomes ascending with each partition reversed |
+| R10 | The tile size and density together fix tile width and height | Both inputs are needed for the fixed-size tile |
+| R11 | A digit run sorts before a letter at the same position, and a token prefix sorts first | Matches ASCII and the Explorer/GNOME natural sort |
+| R12 | Grid PgUp and PgDn keep the column and move by whole tile rows | One column rule for every vertical grid move |
+| R13 | Shift+click with no anchor acts as a plain click; Shift+move anchors on the previous focus, or selects only the target with no focus | Keeps the pointer model unchanged and follows the keyboard convention |
+| R14 | The `text_muted` on `selection` contrast test lives in the View_Host tests beside the cut drawing | Both values are public and `view-host` already parses the themes |
+| R15 | A scrollbar press reports the region and clears type-ahead, leaves the selection unchanged and is not an empty-space press | It is a template press, and clearing the selection would surprise the user |
+| R16 | A unit test inside `view-host` compares the template scroll id with the frame's own id constants | The rule is checked against the ids in use without new public API |
+| R17 | With no focus, every movement key, whatever the modifiers, focuses and anchors the §8.11 target; Ctrl+Shift+move behaves as Shift | Removes the 8.8/8.11 conflict and gives every combination a defined result |
+| R18 | Ctrl+Shift+click with no anchor adds only the clicked entry, keeps the rest and anchors and focuses it | Dropping the existing selection would surprise a user holding Ctrl |
+| R19 | In a grid, ↑, ↓, PgUp and PgDn clamp to the edge tile row keeping the column; a table or tree keeps the focus on the edge entry row | Matches file-manager behaviour and the design's edge clamp |
+| R20 | Density changes go through `set_metrics`, tile-size changes through `keep`; either rebuilds the bands and clamps the offset; a store change rebuilds the Display_Order without a plugin call | Band heights depend on both inputs, and the plugin passes configuration only |
+| R21 | A store change produces only the notes not yet produced for that Definition | A new problem should be seen once, not on every listing update |
+| R22 | A `Session_Id` shows in at most one Entry_Row in every Template_Kind; the first in Display_Order wins | The Selection_Model identifies entries by id and cannot tell duplicate rows apart |
 
 ## 13. Open questions
 

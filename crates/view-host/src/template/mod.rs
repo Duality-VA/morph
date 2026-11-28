@@ -1,0 +1,376 @@
+//! Table, tree and grid templates: pure rules, cached state and the Iced renderer.
+
+use std::time::Instant;
+
+use view_model::action::{Action, SessionId};
+use view_model::field::FieldRef;
+use view_model::format::FixedOffset;
+use view_model::node::ViewNode;
+use view_model::palette::Palette;
+use view_model::selection::Selection;
+use view_model::template::{ColumnSpec, GridSpec, Group, SortSpec, TileSize};
+use view_model::tokens::{Density, FontScale, row_height_px};
+
+use crate::assets::Assets;
+use crate::frame::keymap::{KeyChord, Mods};
+use crate::frame::message::FrameMessage;
+use crate::frame::state::FocusRegion;
+use crate::view_area::analysis::RenderNote;
+
+pub mod band;
+pub mod display;
+pub mod geometry;
+pub mod icons;
+pub mod kind;
+pub mod sort;
+pub mod state;
+pub mod store;
+pub mod typeahead;
+pub mod widget;
+
+pub use state::TemplateState;
+pub use store::{EntryStore, FixtureStore, StoreEntry};
+pub use widget::render;
+
+/// The widget id of a template's internal scrollable.
+///
+/// It is outside the `morph.view.` namespace plugin ids map into, so no plugin can
+/// name or scroll it (Requirement 18.7).
+pub const TEMPLATE_SCROLL_ID: &str = "morph.template-body";
+
+/// The kind of a template node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateKind {
+    /// A table.
+    Table,
+    /// A tree.
+    Tree,
+    /// A grid.
+    Grid,
+}
+
+/// The configuration borrowed from one Template_Node for a render or a state update.
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateConfig<'a> {
+    /// The template kind.
+    pub kind: TemplateKind,
+    /// The table or tree columns.
+    pub columns: &'a [ColumnSpec],
+    /// The grid specification.
+    pub grid: Option<&'a GridSpec>,
+    /// The initial sort.
+    pub sort: Option<&'a SortSpec>,
+    /// The optional groups.
+    pub groups: Option<&'a [Group]>,
+    /// Whether folders sort first.
+    pub folders_first: bool,
+}
+
+/// An owned copy of a Template_Node's configuration, cached in [`TemplateState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateSpec {
+    /// The template kind.
+    pub kind: TemplateKind,
+    /// The table or tree columns.
+    pub columns: Vec<ColumnSpec>,
+    /// The grid specification.
+    pub grid: Option<GridSpec>,
+    /// The node's declared sort, for the 6.9 rule.
+    pub sort: Option<SortSpec>,
+    /// The optional groups.
+    pub groups: Option<Vec<Group>>,
+    /// Whether folders sort first.
+    pub folders_first: bool,
+}
+
+impl TemplateSpec {
+    /// Clones a borrowed configuration.
+    pub fn from_config(config: &TemplateConfig<'_>) -> Self {
+        Self {
+            kind: config.kind,
+            columns: config.columns.to_vec(),
+            grid: config.grid.cloned(),
+            sort: config.sort.cloned(),
+            groups: config.groups.map(|groups| groups.to_vec()),
+            folders_first: config.folders_first,
+        }
+    }
+
+    /// The grid's tile size, or `None` for a table or tree.
+    pub fn tile_size(&self) -> Option<TileSize> {
+        self.grid.as_ref().map(|grid| grid.tile)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use view_model::template::ColumnAlign;
+
+    fn column(field: FieldRef) -> ColumnSpec {
+        ColumnSpec {
+            field,
+            label: None,
+            width: std::num::NonZeroU16::new(2).expect("two"),
+            align: ColumnAlign::Start,
+        }
+    }
+
+    #[test]
+    fn template_spec_from_config_copies_every_field() {
+        let columns = vec![column(FieldRef::Name)];
+        let grid = GridSpec {
+            title: FieldRef::Name,
+            subtitle: Some(FieldRef::Size),
+            badges: None,
+            tile: TileSize::Lg,
+            sort: None,
+            groups: None,
+            folders_first: false,
+        };
+        let sort = SortSpec {
+            by: FieldRef::Name,
+            dir: view_model::template::SortDir::Desc,
+        };
+        let groups = vec![Group {
+            id: "g".to_owned(),
+            title: "Pinned".to_owned(),
+            ids: vec![SessionId::new("a")],
+        }];
+        let config = TemplateConfig {
+            kind: TemplateKind::Grid,
+            columns: &columns,
+            grid: Some(&grid),
+            sort: Some(&sort),
+            groups: Some(&groups),
+            folders_first: false,
+        };
+
+        let spec = TemplateSpec::from_config(&config);
+        assert_eq!(spec.kind, TemplateKind::Grid);
+        assert_eq!(spec.columns, columns);
+        assert_eq!(spec.grid.as_ref(), Some(&grid));
+        assert_eq!(spec.sort.as_ref(), Some(&sort));
+        assert_eq!(spec.groups.as_deref(), Some(groups.as_slice()));
+        assert!(!spec.folders_first);
+        assert_eq!(spec.tile_size(), Some(TileSize::Lg));
+
+        let table = TemplateSpec {
+            kind: TemplateKind::Table,
+            columns: columns.clone(),
+            grid: None,
+            sort: None,
+            groups: None,
+            folders_first: true,
+        };
+        assert_eq!(table.tile_size(), None);
+    }
+
+    #[test]
+    fn template_metrics_use_the_row_height_and_the_tile_size() {
+        for (density, row_height) in [(Density::Compact, 24), (Density::Comfortable, 32)] {
+            let plain = TemplateMetrics::new(density, None);
+            assert_eq!(plain.density, density);
+            assert_eq!(plain.row_height, row_height);
+            assert_eq!(plain.tile_size, None);
+            assert_eq!(plain.tile_px, None);
+
+            for tile in [TileSize::Sm, TileSize::Md, TileSize::Lg] {
+                let metrics = TemplateMetrics::new(density, Some(tile));
+                assert_eq!(metrics.tile_size, Some(tile));
+                assert_eq!(metrics.tile_px, Some(band::tile_px(tile, density)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_template_scroll_id_is_outside_the_plugin_namespace_and_the_frame_ids() {
+        assert!(!TEMPLATE_SCROLL_ID.starts_with("morph.view."));
+        for frame_id in [
+            crate::frame::ui::FILTER_ID,
+            crate::frame::ui::PATH_EDITOR_ID,
+            crate::frame::ui::NO_FOCUS_ID,
+            crate::frame::ui::CANCEL_OPERATION_ID,
+            crate::frame::overlay_ui::DIALOG_NAME_ID,
+        ] {
+            assert_ne!(TEMPLATE_SCROLL_ID, frame_id);
+        }
+    }
+}
+
+/// The frame-derived measurements a Band rebuild needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplateMetrics {
+    /// The row density.
+    pub density: Density,
+    /// The grid's tile size, or `None` for a table or tree.
+    pub tile_size: Option<TileSize>,
+    /// The row height in logical pixels.
+    pub row_height: u32,
+    /// The tile width and height, when this is a grid.
+    pub tile_px: Option<(u32, u32)>,
+}
+
+impl TemplateMetrics {
+    /// Builds the metrics for a density and an optional tile size.
+    pub fn new(density: Density, tile_size: Option<TileSize>) -> Self {
+        Self {
+            density,
+            tile_size,
+            row_height: u32::from(row_height_px(density)),
+            tile_px: tile_size.map(|size| band::tile_px(size, density)),
+        }
+    }
+}
+
+/// What a pointer press inside a template hit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowHit {
+    /// An Entry_Row or a grid tile.
+    Entry(SessionId),
+    /// A Group_Header; the Selection stays unchanged.
+    GroupHeader,
+    /// Empty space; the Selection is cleared.
+    Void,
+}
+
+/// A scroll-offset report from the scrollable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportReport {
+    /// The epoch the widget was built with.
+    pub epoch: u64,
+    /// The absolute vertical offset.
+    pub y: f32,
+    /// The body width.
+    pub width: f32,
+    /// The viewport height.
+    pub height: f32,
+}
+
+/// A message from the template widgets.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplateMessage {
+    /// Any pointer press inside the template, the scrollbar included.
+    PointerDown,
+    /// A press on a row, a tile, a Group_Header or empty space.
+    Press {
+        /// What the press hit.
+        row: RowHit,
+        /// The modifiers at the press.
+        mods: Mods,
+        /// Whether this was the second click of a double-click.
+        double: bool,
+    },
+    /// A column header was clicked.
+    HeaderClicked(FieldRef),
+    /// A tree chevron was toggled.
+    ChevronToggled(SessionId),
+    /// A key was pressed.
+    Key {
+        /// The logical chord.
+        chord: KeyChord,
+        /// Whether this is an auto-repeat.
+        repeat: bool,
+        /// The press instant, for type-ahead.
+        now: Instant,
+    },
+    /// A printable character was typed for type-ahead.
+    Char {
+        /// The character.
+        c: char,
+        /// The press instant.
+        now: Instant,
+    },
+    /// The scrollable reported its offset and size.
+    Viewport(ViewportReport),
+}
+
+/// What a template asks the Application to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplateOutput {
+    /// Apply this complete Selection.
+    Selection(Selection),
+    /// Route this action.
+    Action(Action),
+    /// Ask the Application to list the folder.
+    Expand(SessionId),
+    /// Tell the Application the folder collapsed.
+    Collapse(SessionId),
+    /// Apply a frame message.
+    Frame(FrameMessage),
+    /// File a diagnostic note.
+    Note(RenderNote),
+}
+
+/// The render context shared by a template and its widgets.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderCtx<'a> {
+    /// The embedded assets.
+    pub assets: &'a Assets,
+    /// The resolved palette.
+    pub palette: Palette,
+    /// The frame density.
+    pub density: Density,
+    /// The frame font scale.
+    pub scale: FontScale,
+    /// The zone used for date cells.
+    pub zone: FixedOffset,
+    /// The focused frame region.
+    pub focus: FocusRegion,
+    /// Whether a dialog captures input.
+    pub captures_input: bool,
+}
+
+/// Borrows the configuration of a Template_Node.
+pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
+    match node {
+        ViewNode::Table(spec) => Some(TemplateConfig {
+            kind: TemplateKind::Table,
+            columns: &spec.columns,
+            grid: None,
+            sort: spec.sort.as_ref(),
+            groups: spec.groups.as_deref(),
+            folders_first: spec.folders_first,
+        }),
+        ViewNode::Tree(spec) => Some(TemplateConfig {
+            kind: TemplateKind::Tree,
+            columns: &spec.columns,
+            grid: None,
+            sort: spec.sort.as_ref(),
+            groups: spec.groups.as_deref(),
+            folders_first: spec.folders_first,
+        }),
+        ViewNode::Grid(spec) => Some(TemplateConfig {
+            kind: TemplateKind::Grid,
+            columns: &[],
+            grid: Some(spec),
+            sort: spec.sort.as_ref(),
+            groups: spec.groups.as_deref(),
+            folders_first: spec.folders_first,
+        }),
+        _ => None,
+    }
+}
+
+/// Finds the first Template_Node in depth-first order.
+pub fn first_template(definition: &ViewNode) -> Option<TemplateConfig<'_>> {
+    let mut stack = vec![definition];
+    while let Some(node) = stack.pop() {
+        if let Some(config) = config_from(node) {
+            return Some(config);
+        }
+
+        match node {
+            ViewNode::Column(layout) | ViewNode::Row(layout) => {
+                for child in layout.children.iter().rev() {
+                    stack.push(child);
+                }
+            }
+            ViewNode::Container { child, .. } | ViewNode::Scrollable { child, .. } => {
+                stack.push(child);
+            }
+            _ => {}
+        }
+    }
+    None
+}

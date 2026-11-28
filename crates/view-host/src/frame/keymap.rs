@@ -22,6 +22,14 @@ pub enum KeyName {
     ArrowUp,
     /// Down arrow.
     ArrowDown,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
     /// Backspace.
     Backspace,
     /// Delete.

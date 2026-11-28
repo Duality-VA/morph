@@ -25,6 +25,8 @@ pub struct Analysis {
     pub notes: Vec<RenderNote>,
     /// Whether the root is a scrollable or a template node.
     pub root_scrolls: bool,
+    /// The pre-order index of the first Template_Node, when one exists.
+    pub template: Option<u32>,
 }
 
 /// What the renderer needs to know about one node.
@@ -89,6 +91,12 @@ pub enum Substitution {
     SpacerOnScrollAxis(Axis),
     /// Wrapped text inside a horizontal scrollable is drawn on one line.
     WrapInHorizontalScroll,
+    /// A template inside a vertical scrollable is drawn at a fixed height.
+    TemplateInVerticalScroll,
+    /// A template inside a horizontal scrollable is drawn at a fixed width.
+    TemplateInHorizontalScroll,
+    /// A second or later Template_Node is drawn as a placeholder.
+    LaterTemplate,
 }
 
 /// One note about a Definition.
@@ -279,6 +287,15 @@ fn substitution_message(path: &str, substitution: Substitution) -> String {
         Substitution::WrapInHorizontalScroll => {
             format!("{path}: wrapped text inside a horizontal scrollable is drawn on one line")
         }
+        Substitution::TemplateInVerticalScroll => {
+            format!("{path}: a template inside a vertical scrollable is drawn at a fixed height")
+        }
+        Substitution::TemplateInHorizontalScroll => {
+            format!("{path}: a template inside a horizontal scrollable is drawn at a fixed width")
+        }
+        Substitution::LaterTemplate => {
+            format!("{path}: only the first template is drawn; later templates show a placeholder")
+        }
     }
 }
 
@@ -311,6 +328,7 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
     let mut duplicates = HashSet::new();
     let mut substitutions = Vec::new();
     let mut unsupported = Vec::new();
+    let mut first_template = None;
     let mut stack = vec![Frame {
         node: definition,
         depth: 1,
@@ -328,7 +346,22 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
             return Err(LimitBreach::Depth(frame.depth));
         }
 
-        let substitution = substitution_of(frame.node, frame.axis, &frame.scroll);
+        let substitution = if is_template(frame.node) {
+            if first_template.is_none() {
+                first_template = Some(index as u32);
+                match frame.scroll.last() {
+                    Some(ScrollDirection::Vertical) => Some(Substitution::TemplateInVerticalScroll),
+                    Some(ScrollDirection::Horizontal) => {
+                        Some(Substitution::TemplateInHorizontalScroll)
+                    }
+                    None => None,
+                }
+            } else {
+                Some(Substitution::LaterTemplate)
+            }
+        } else {
+            substitution_of(frame.node, frame.axis, &frame.scroll)
+        };
         if let Some(substitution) = substitution {
             substitutions.push((format_path(&frame.path), substitution));
         }
@@ -422,6 +455,7 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
         ids,
         notes,
         root_scrolls: matches!(definition, ViewNode::Scrollable { .. }) || is_template(definition),
+        template: first_template,
     })
 }
 
@@ -608,6 +642,86 @@ mod tests {
             .collect();
         assert_eq!(duplicates.len(), 1);
         assert!(duplicates[0].message.contains("search"));
+    }
+
+    #[test]
+    fn the_first_template_is_recorded_and_later_ones_get_a_note() {
+        let table = || {
+            ViewNode::Table(view_model::template::TableSpec {
+                columns: Vec::new(),
+                sort: None,
+                groups: None,
+                folders_first: false,
+            })
+        };
+        let definition = column(vec![table(), table()]);
+        let analysed = analyze(&definition, 1).expect("within limits");
+
+        assert_eq!(analysed.template, Some(1));
+        assert_eq!(analysed.nodes[1].substitution, None);
+        assert_eq!(
+            analysed.nodes[2].substitution,
+            Some(Substitution::LaterTemplate)
+        );
+
+        let notes: Vec<_> = analysed
+            .notes
+            .iter()
+            .filter(|note| note.kind == RenderNoteKind::Substitution)
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0]
+                .message
+                .contains("only the first template is drawn; later templates show a placeholder")
+        );
+    }
+
+    #[test]
+    fn a_template_inside_a_scrollable_is_recorded_as_a_substitution() {
+        let table = || {
+            ViewNode::Table(view_model::template::TableSpec {
+                columns: Vec::new(),
+                sort: None,
+                groups: None,
+                folders_first: false,
+            })
+        };
+
+        let vertical = ViewNode::Scrollable {
+            id: None,
+            direction: ScrollDirection::Vertical,
+            child: Box::new(table()),
+        };
+        let analysed = analyze(&vertical, 1).expect("within limits");
+        assert_eq!(analysed.template, Some(1));
+        assert_eq!(
+            analysed.nodes[1].substitution,
+            Some(Substitution::TemplateInVerticalScroll)
+        );
+        assert!(
+            analysed
+                .notes
+                .iter()
+                .any(|note| note.message.contains("drawn at a fixed height"))
+        );
+
+        let horizontal = ViewNode::Scrollable {
+            id: None,
+            direction: ScrollDirection::Horizontal,
+            child: Box::new(table()),
+        };
+        let analysed = analyze(&horizontal, 1).expect("within limits");
+        assert_eq!(
+            analysed.nodes[1].substitution,
+            Some(Substitution::TemplateInHorizontalScroll)
+        );
+        assert!(
+            analysed
+                .notes
+                .iter()
+                .any(|note| note.message.contains("drawn at a fixed width"))
+        );
     }
 
     #[test]

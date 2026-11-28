@@ -16,12 +16,12 @@ use crate::view_area::overflow::OverflowGuard;
 use crate::view_area::render::{self, Cx};
 
 /// A colour helper.
-fn col<M>(cx: &Cx<'_, M>, token: view_model::tokens::ColorToken) -> Color {
+fn col<M>(cx: &Cx<'_, '_, M>, token: view_model::tokens::ColorToken) -> Color {
     theme::color(cx.palette.get(token))
 }
 
 /// A scaled text size.
-fn px<M>(cx: &Cx<'_, M>, size: view_model::tokens::TextSize) -> f32 {
+fn px<M>(cx: &Cx<'_, '_, M>, size: view_model::tokens::TextSize) -> f32 {
     f32::from(view_model::tokens::text_px(size, cx.scale))
 }
 
@@ -39,7 +39,7 @@ fn centred<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> Element<'a,
         .into()
 }
 
-fn background<'a, M: Clone + 'a>(cx: &Cx<'a, M>) -> Element<'a, M> {
+fn background<'a, M: Clone + 'a>(cx: &Cx<'a, '_, M>) -> Element<'a, M> {
     let fill = col(cx, view_model::tokens::ColorToken::Background);
     container(Space::new().width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
@@ -52,7 +52,7 @@ fn background<'a, M: Clone + 'a>(cx: &Cx<'a, M>) -> Element<'a, M> {
 }
 
 fn action_button<'a, M: Clone + 'a>(
-    cx: &Cx<'a, M>,
+    cx: &Cx<'a, '_, M>,
     label: &'a str,
     style: ButtonStyle,
     message: ViewAreaMessage,
@@ -71,7 +71,7 @@ fn action_button<'a, M: Clone + 'a>(
 /// Renders one resolved View_Area_State.
 pub(crate) fn render<'a, M: Clone + 'a>(
     state: ViewAreaState<'a>,
-    cx: &Cx<'a, M>,
+    cx: &Cx<'a, '_, M>,
     definition: Option<&'a view_model::node::ViewNode>,
 ) -> Element<'a, M> {
     let content: Element<'a, M> = match state {

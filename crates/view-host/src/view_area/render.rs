@@ -13,8 +13,8 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
 use view_model::palette::Palette;
 use view_model::tokens::{
-    ColorToken, FontScale, Space as SpaceToken, SurfaceTone, TextSize, Tone, Weight, space_px,
-    text_px,
+    ColorToken, Density, FontScale, Space as SpaceToken, SurfaceTone, TextSize, Tone, Weight,
+    row_height_px, space_px, text_px,
 };
 
 use crate::assets::Assets;
@@ -25,11 +25,13 @@ use crate::view_area::drafts::{DraftValue, Drafts};
 use crate::view_area::{TemplateSlot, ViewAreaMessage};
 
 /// The render context shared by every node of one Definition.
-pub(crate) struct Cx<'a, M> {
+pub(crate) struct Cx<'a, 'b, M> {
     /// The resolved palette.
     pub palette: Palette,
     /// The current font scale.
     pub scale: FontScale,
+    /// The frame density, for a template's fixed size inside a scrollable.
+    pub density: Density,
     /// The embedded assets and cached icon handles.
     pub assets: &'a Assets,
     /// The Definition's stored analysis, when one exists.
@@ -39,10 +41,10 @@ pub(crate) struct Cx<'a, M> {
     /// Maps a view-area message into the application's message type.
     pub map: &'a dyn Fn(ViewAreaMessage) -> M,
     /// The optional template renderer supplied by the application.
-    pub templates: Option<&'a TemplateSlot<'a, M>>,
+    pub templates: Option<&'b TemplateSlot<'a, M>>,
 }
 
-impl<M> Cx<'_, M> {
+impl<M> Cx<'_, '_, M> {
     /// The current Definition generation, or zero when there is none.
     pub(crate) fn generation(&self) -> u64 {
         self.analysis.map_or(0, |analysis| analysis.generation)
@@ -62,7 +64,7 @@ impl fmt::Display for Choice<'_> {
     }
 }
 
-fn px<M>(cx: &Cx<'_, M>, size: TextSize) -> f32 {
+fn px<M>(cx: &Cx<'_, '_, M>, size: TextSize) -> f32 {
     f32::from(text_px(size, cx.scale))
 }
 
@@ -70,7 +72,7 @@ fn gap(space: SpaceToken) -> f32 {
     f32::from(space_px(space))
 }
 
-fn col<M>(cx: &Cx<'_, M>, token: ColorToken) -> Color {
+fn col<M>(cx: &Cx<'_, '_, M>, token: ColorToken) -> Color {
     theme::color(cx.palette.get(token))
 }
 
@@ -83,7 +85,7 @@ fn alignment(align: Align) -> Alignment {
 }
 
 pub(crate) fn icon_element<'a, M: Clone + 'a>(
-    cx: &Cx<'a, M>,
+    cx: &Cx<'a, '_, M>,
     name: view_model::icon::IconName,
     size: f32,
     color: Color,
@@ -102,12 +104,33 @@ fn empty_slot<'a, M: Clone + 'a>() -> Element<'a, M> {
         .into()
 }
 
+/// The MOR-24 placeholder a Template_Node that is not drawn uses.
+fn template_box<'a, M: Clone + 'a>(cx: &Cx<'a, '_, M>, definition: &ViewNode) -> Element<'a, M> {
+    let kind = match definition {
+        ViewNode::Table(_) => "Table",
+        ViewNode::Tree(_) => "Tree",
+        _ => "Grid",
+    };
+    container(
+        text(format!("{kind} template"))
+            .size(px(cx, TextSize::Sm))
+            .color(col(cx, Tone::Muted.color())),
+    )
+    .padding(Padding::from(gap(SpaceToken::Sm)))
+    .style(theme::container_tone(
+        cx.palette,
+        SurfaceTone::Surface,
+        true,
+    ))
+    .into()
+}
+
 fn padding_of(value: Option<SpaceToken>) -> Padding {
     Padding::from(value.map_or(0.0, gap))
 }
 
 fn layout_children<'a, M: Clone + 'a>(
-    cx: &Cx<'a, M>,
+    cx: &Cx<'a, '_, M>,
     layout: &'a Layout,
     index: &mut u32,
 ) -> Vec<Element<'a, M>> {
@@ -124,7 +147,7 @@ fn layout_children<'a, M: Clone + 'a>(
 /// children: each variant always emits the same wrapper set, so a property
 /// change keeps every Iced widget state in place.
 pub(crate) fn node<'a, M: Clone + 'a>(
-    cx: &Cx<'a, M>,
+    cx: &Cx<'a, '_, M>,
     definition: &'a ViewNode,
     index: &mut u32,
 ) -> Element<'a, M> {
@@ -468,26 +491,30 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             }
         }
         ViewNode::Table(_) | ViewNode::Tree(_) | ViewNode::Grid(_) => {
-            if let Some(templates) = cx.templates {
-                templates(definition)
-            } else {
-                let kind = match definition {
-                    ViewNode::Table(_) => "Table",
-                    ViewNode::Tree(_) => "Tree",
-                    _ => "Grid",
-                };
-                container(
-                    text(format!("{kind} template"))
-                        .size(px(cx, TextSize::Sm))
-                        .color(col(cx, Tone::Muted.color())),
-                )
-                .padding(Padding::from(gap(SpaceToken::Sm)))
-                .style(theme::container_tone(
-                    cx.palette,
-                    SurfaceTone::Surface,
-                    true,
-                ))
-                .into()
+            let first = cx
+                .analysis
+                .is_none_or(|analysis| analysis.template == Some(node_index));
+
+            if !first {
+                return template_box(cx, definition);
+            }
+
+            match cx.templates {
+                Some(templates) => {
+                    let element = templates(definition);
+                    match substitution {
+                        Some(Substitution::TemplateInVerticalScroll) => container(element)
+                            .width(Length::Fill)
+                            .height(Length::Fixed(24.0 * f32::from(row_height_px(cx.density))))
+                            .into(),
+                        Some(Substitution::TemplateInHorizontalScroll) => container(element)
+                            .width(Length::Fixed(640.0))
+                            .height(Length::Fill)
+                            .into(),
+                        _ => element,
+                    }
+                }
+                None => template_box(cx, definition),
             }
         }
         _ => container(

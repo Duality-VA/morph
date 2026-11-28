@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 187aa3de3de90b93f77cc048b4fa3a1c38649e05b81ce24bc8814168bd1296c5 # shrinks to mut displayed = [3], groups = [Group { id: "g0", title: "g0", ids: [SessionId("3"), SessionId("3")] }]

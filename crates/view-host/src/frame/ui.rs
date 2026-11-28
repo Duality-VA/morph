@@ -37,10 +37,10 @@ use crate::frame::status;
 use crate::frame::toolbar::{self, LabelMode, ToolbarControl, ToolbarGroup};
 use crate::theme;
 
-const FILTER_ID: &str = "morph.filter";
-const PATH_EDITOR_ID: &str = "morph.path-editor";
-const NO_FOCUS_ID: &str = "morph.no-focus";
-const CANCEL_OPERATION_ID: &str = "morph.cancel-operation";
+pub(crate) const FILTER_ID: &str = "morph.filter";
+pub(crate) const PATH_EDITOR_ID: &str = "morph.path-editor";
+pub(crate) const NO_FOCUS_ID: &str = "morph.no-focus";
+pub(crate) const CANCEL_OPERATION_ID: &str = "morph.cancel-operation";
 pub(crate) const BOLD: Font = Font {
     family: Family::Name("Inter"),
     weight: Weight::Bold,
@@ -1220,6 +1220,10 @@ pub fn chord_from_iced(key: &keyboard::Key, modifiers: Modifiers) -> Option<KeyC
             Named::ArrowRight => KeyName::ArrowRight,
             Named::ArrowUp => KeyName::ArrowUp,
             Named::ArrowDown => KeyName::ArrowDown,
+            Named::Home => KeyName::Home,
+            Named::End => KeyName::End,
+            Named::PageUp => KeyName::PageUp,
+            Named::PageDown => KeyName::PageDown,
             Named::Backspace => KeyName::Backspace,
             Named::Delete => KeyName::Delete,
             Named::Escape => KeyName::Escape,
@@ -1227,6 +1231,7 @@ pub fn chord_from_iced(key: &keyboard::Key, modifiers: Modifiers) -> Option<KeyC
             Named::Enter => KeyName::Enter,
             Named::F2 => KeyName::F2,
             Named::F5 => KeyName::F5,
+            Named::Space => KeyName::Char(' '),
             _ => return None,
         },
         keyboard::Key::Character(text) => {
