@@ -24,6 +24,9 @@ fn panic_text(payload: Box<dyn Any + Send>) -> String {
 fn a_deliberate_vfs_call_on_the_driving_thread_fails_and_names_the_call() {
     Scenario::run(Tree::new().dir("home"), Vec::new(), |scenario| {
         let driver = scenario.driver_mut();
+        // Every other test gets the guard from `settle`; this one makes the
+        // offending call on purpose.
+        driver.allow_driving_thread_calls();
         let runner = driver.runner();
         let received = runner.handle.block_on(runner.vfs.roots());
         assert!(

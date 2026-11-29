@@ -286,10 +286,11 @@ tracks per platform.
 
 ### OD2 — Per-user config and plugin directories: **Option A, the `dirs` crate**
 
-`ConfigDir::resolve` uses `dirs::config_dir()` and joins `morph` on Linux and
-`Morph` on Windows, giving `~/.config/morph` and `%APPDATA%\Morph`. The value
-is only the default of the `--config-dir` startup parameter; no test resolves
-the default, and `ConfigDir::resolve` performs no filesystem call
+`ConfigDir::resolve` uses `dirs::config_dir()` and joins `morph` on both
+platforms, giving `~/.config/morph` and `%APPDATA%\morph` (Windows paths are
+case-insensitive, so the spelling the code uses is the one the specs name). The
+value is only the default of the `--config-dir` startup parameter; no test
+resolves the default, and `ConfigDir::resolve` performs no filesystem call
 (Requirements 23.1, 23.11). Reading XDG and the Known Folder by hand (Option B)
 was rejected because it duplicates platform rules, including the Windows
 roaming versus local distinction.
@@ -357,6 +358,7 @@ that runtime's blocking pool; the two plugin threads are dedicated
 | `std::fs::read_to_string` of the Settings_File | `update/settings.rs::load` | `Command::LoadSettings` | blocking pool |
 | `std::fs::rename` to `<name>.bad` | `update/settings.rs::load` | `Command::LoadSettings` | blocking pool |
 | `std::fs::create_dir_all`, `write`, `rename`, `remove_file` of the Settings_File and its `.tmp` | `update/settings.rs::store` | `Command::StoreSettings` | blocking pool |
+| `std::fs::create_dir_all` of the user plugin directory, then the launch | `command::open_plugin_directory` | `Command::OpenPluginDirectory` | blocking pool |
 | `opener::open` of one resolved path (a process launch) | `opener_impl::SystemOpener` | `Command::OpenInDefaultApp` | blocking pool |
 | `current_exe` and plugin-directory discovery (`std::fs::read_dir`, `metadata`, `read_to_string`, `read`, `canonicalize`) | `config::plugin_directories`, `plugin_host::discovery`, `plugin_host::sandbox` | `Command::StartPlugins` | `morph-plugin-start`, with each read on a `morph-bounded-read` helper thread |
 | A plugin's `fs.*` calls | `plugin-host` over `FsAccess { vfs, handle }` | none (a plugin location call) | plugin worker thread, dispatching to an Async worker |

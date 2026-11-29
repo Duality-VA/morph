@@ -656,7 +656,7 @@ the store stay in step, rather than keeping a second filter of its own; because 
    it — OD3);
 2. in a development build only, the repository `plugins/` directory;
 3. the user plugin directory under the Config_Directory (`~/.config/morph/plugins`,
-   `%APPDATA%\Morph\plugins` — OD2).
+   `%APPDATA%\morph\plugins` — OD2).
 
 The shell calls `plugin_host::Runtime::start(config)` with these as
 `RuntimeConfig::plugin_roots` on a **dedicated thread** (not the UI thread, not a Runtime
@@ -1334,7 +1334,7 @@ used dependency. Content was rephrased for compliance with licensing restriction
 yields `$XDG_CONFIG_HOME` (else `$HOME/.config`) on Linux and `%APPDATA%`
 (`FOLDERID_RoamingAppData`) on Windows, the exact locations plugin.md §5.3 expects; the shell
 appends `morph/` to reach
-`~/.config/morph` and `%APPDATA%\Morph`. Rationale over Option B (reading the variables by
+`~/.config/morph` and `%APPDATA%\morph`. Rationale over Option B (reading the variables by
 hand): `dirs` already implements the Known Folder API correctly on Windows (hand-reading
 `%APPDATA%` misses the roaming-vs-local distinction and the registry fallback), it is tiny
 (≈200 lines) and depends only on platform bindings. `directories` and `etcetera` were

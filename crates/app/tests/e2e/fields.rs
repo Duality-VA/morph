@@ -300,3 +300,20 @@ fn leaving_the_location_discards_every_value() {
             .all(|entry| entry.fields.is_empty())
     );
 }
+
+/// Navigating away clears the indicator the old Location owned: the host ends
+/// that session's scrape, so its stopped progress is not guaranteed to arrive
+/// (Requirement 21.3).
+#[test]
+fn the_scrape_status_does_not_survive_navigation() {
+    let mut driver = scraping_driver();
+    open_path(&mut driver, &fake_path("home/scrape"));
+    driver.wait_until(|state| state.frame.scrape.is_some());
+
+    open_path(&mut driver, &fake_path("home/empty"));
+
+    assert!(
+        driver.state().frame.scrape.is_none(),
+        "the indicator followed the Location that was left"
+    );
+}

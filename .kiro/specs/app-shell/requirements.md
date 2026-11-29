@@ -549,7 +549,7 @@ These decisions are open. The design phase resolves each with a recommendation a
 
 - **Option A:** a crate such as `dirs`. Handles XDG and Known Folders.
 - **Option B:** `$XDG_CONFIG_HOME` (falling back to `~/.config`) on Linux and `%APPDATA%` on Windows, read by hand.
-- **Expected locations (plugin.md §5.3):** `~/.config/morph/plugins` and `%APPDATA%\Morph\plugins`.
+- **Expected locations (plugin.md §5.3):** `~/.config/morph/plugins` and `%APPDATA%\morph\plugins`.
 - **Constraint:** the result is only the default of the Config_Directory startup parameter (Requirement 23.11).
 - **Affects:** Requirements 10.1, 23.1, 23.11.
 

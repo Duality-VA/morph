@@ -58,6 +58,9 @@ pub struct HeadlessDriver {
     platform: Option<Arc<FakePlatform>>,
     responses: Vec<(String, u64)>,
     watch_events: usize,
+    /// Whether a test deliberately calls the engine on the driving thread, as
+    /// the Recording_Vfs proof does.
+    allow_driving_thread_calls: bool,
 }
 
 impl HeadlessDriver {
@@ -193,6 +196,7 @@ impl HeadlessDriver {
             platform,
             responses: Vec::new(),
             watch_events: 0,
+            allow_driving_thread_calls: false,
         })
     }
 
@@ -252,6 +256,14 @@ impl HeadlessDriver {
     /// Feeds messages back until no operation runs and the queue is empty.
     pub fn wait_for_operation(&mut self) {
         self.wait_until(|state| state.running.is_none() && state.op_queue.is_empty());
+    }
+
+    /// Lets a test call the engine on the driving thread on purpose.
+    ///
+    /// Only `scenario_recording` needs it: it makes a deliberate `Vfs` call to
+    /// prove the guard fires and names the call.
+    pub fn allow_driving_thread_calls(&mut self) {
+        self.allow_driving_thread_calls = true;
     }
 
     /// The runner every Command is given, so a test can read its channels.
@@ -359,27 +371,34 @@ impl HeadlessDriver {
     pub fn fresh_listing(&self, path: &engine_core::VfsPath) -> Vec<engine_core::Entry> {
         let vfs = Arc::clone(&self.runner.vfs);
         let path = path.clone();
+        // The listing runs on a runtime worker, not on the thread that drives
+        // the `Update_Function`: the harness is not the Shell, and the call must
+        // not look like the Shell's own (Requirements 25.2, 25.3).
         self.runtime.block_on(async move {
-            let mut entries = Vec::new();
-            let mut cursor = None;
-            loop {
-                let page = vfs
-                    .list(
-                        &path,
-                        engine_core::ListOptions {
-                            include_hidden: true,
-                            cursor,
-                            ..engine_core::ListOptions::default()
-                        },
-                    )
-                    .await
-                    .expect("the fresh listing succeeds");
-                entries.extend(page.entries);
-                match page.next_cursor {
-                    Some(next) => cursor = Some(next),
-                    None => return entries,
+            tokio::spawn(async move {
+                let mut entries = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = vfs
+                        .list(
+                            &path,
+                            engine_core::ListOptions {
+                                include_hidden: true,
+                                cursor,
+                                ..engine_core::ListOptions::default()
+                            },
+                        )
+                        .await
+                        .expect("the fresh listing succeeds");
+                    entries.extend(page.entries);
+                    match page.next_cursor {
+                        Some(next) => cursor = Some(next),
+                        None => return entries,
+                    }
                 }
-            }
+            })
+            .await
+            .expect("the listing task")
         })
     }
 
@@ -420,16 +439,33 @@ impl HeadlessDriver {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.pending = 0;
-                    return;
+                    break;
                 }
             }
 
             if self.pending == 0 {
-                return;
+                break;
             }
             let message = self.next_message();
             self.receive(message);
         }
+        self.assert_no_engine_call_on_driving_thread();
+    }
+
+    /// Fails the test when the thread that drives the `Update_Function` made an
+    /// engine call (Requirements 25.2, 25.3).
+    ///
+    /// Every `send`, `boot`, `run_commands` and wait ends here, so a scenario
+    /// gets the guarantee without having to remember the assertion.
+    fn assert_no_engine_call_on_driving_thread(&self) {
+        if self.allow_driving_thread_calls {
+            return;
+        }
+        let offending = self.log.names_on(self.driving_thread);
+        assert!(
+            offending.is_empty(),
+            "the update thread made engine calls: {offending:?}"
+        );
     }
 
     /// Blocks for the next message, failing the test if none arrives.

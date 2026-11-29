@@ -19,21 +19,26 @@ pub fn fields(state: &mut AppState, entries: Vec<(HostSessionId, FieldSet)>) -> 
 
 /// Publishes the scrape status, and clears it once scraping stopped
 /// (Requirement 21.3).
+///
+/// Progress from an instance that is no longer on screen is ignored: its
+/// `stopped` event arrives after a switch or a navigation, and it must not
+/// clear the indicator the current view owns.
 pub fn progress(
     state: &mut AppState,
     instance: ViewInstanceId,
     progress: ScrapeProgress,
 ) -> Vec<Command> {
+    if state.active_instance.map(|(active, _)| active) != Some(instance) {
+        return Vec::new();
+    }
     if progress.stopped.is_some() {
-        return apply_host_update(state, HostUpdate::Scrape(None));
+        return clear(state);
     }
 
-    let title = match (state.active_view.clone(), state.active_instance) {
-        (Some(address), Some((active, _))) if active == instance => {
-            views::view_title(state, &address)
-        }
-        _ => String::new(),
-    };
+    let title = state
+        .active_view
+        .clone()
+        .map_or_else(String::new, |address| views::view_title(state, &address));
     apply_host_update(
         state,
         HostUpdate::Scrape(Some(ScrapeStatus {
@@ -42,4 +47,13 @@ pub fn progress(
             total: u64::from(progress.total),
         })),
     )
+}
+
+/// Clears the status bar's scrape indicator.
+///
+/// Called when the view or the Location the indicator named goes away: the
+/// host ends that Location_Session's scrape, so its `stopped` progress is not
+/// guaranteed to arrive (Requirement 21.3).
+pub fn clear(state: &mut AppState) -> Vec<Command> {
+    apply_host_update(state, HostUpdate::Scrape(None))
 }

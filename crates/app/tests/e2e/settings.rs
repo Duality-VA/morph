@@ -220,3 +220,46 @@ fn show_hidden_stores_the_flag() {
     let stored = settings::parse(&text).expect("the written file parses");
     assert!(stored.show_hidden);
 }
+
+/// The stored `show_hidden` flag reaches the Shell's own Filters, so the first
+/// listing already honours it and the toolbar's toggle is not lying
+/// (Requirements 9.1, 9.6, 23.3).
+#[test]
+fn the_stored_show_hidden_flag_applies_to_the_first_listing() {
+    let platform = FakePlatform::builder()
+        .dir("home")
+        .file("home/notes.txt", b"notes")
+        .file("home/.env", b"SECRET=1")
+        .hidden("home/.env")
+        .add_root("home", None, RootKind::Home)
+        .build();
+    let mut driver = HeadlessDriver::over_platform(platform, Vec::new()).expect("a driver");
+    write(&settings_path(&driver), "show_hidden = true\n");
+
+    driver.boot();
+    driver.wait_until(|state| {
+        state
+            .store
+            .entries()
+            .iter()
+            .any(|entry| entry.name == ".env")
+    });
+
+    assert!(
+        driver.state().filters.show_hidden,
+        "the stored flag reaches the Shell's Filters"
+    );
+    assert!(
+        driver.state().frame.settings.show_hidden,
+        "the toolbar draws the toggle as on"
+    );
+    assert!(
+        driver
+            .state()
+            .store
+            .entries()
+            .iter()
+            .any(|entry| entry.name == ".env"),
+        "the first listing already shows the hidden entry"
+    );
+}

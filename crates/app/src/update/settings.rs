@@ -112,29 +112,25 @@ fn damaged(path: &Path) -> PathBuf {
 /// Answers one `SettingsLoaded` reply (Requirements 23.3, 23.4, 23.5).
 pub fn loaded(state: &mut AppState, outcome: LoadOutcome) -> Vec<Command> {
     match outcome {
-        LoadOutcome::Missing => {
-            apply(state, Settings::default());
-            Vec::new()
-        }
-        LoadOutcome::Loaded(settings) => {
-            apply(state, settings);
-            Vec::new()
-        }
+        LoadOutcome::Missing => apply(state, Settings::default()),
+        LoadOutcome::Loaded(settings) => apply(state, settings),
         LoadOutcome::Damaged { message } => {
-            apply(state, Settings::default());
-            warn(
+            let mut commands = apply(state, Settings::default());
+            commands.extend(warn(
                 state,
                 format!(
                     "The settings file could not be read and was kept as a .bad copy: {message}"
                 ),
-            )
+            ));
+            commands
         }
         LoadOutcome::Error { message } => {
-            apply(state, Settings::default());
-            warn(
+            let mut commands = apply(state, Settings::default());
+            commands.extend(warn(
                 state,
                 format!("The settings file could not be read: {message}"),
-            )
+            ));
+            commands
         }
     }
 }
@@ -152,11 +148,26 @@ pub fn stored(state: &mut AppState, result: std::result::Result<(), String>) -> 
 
 /// Applies the loaded or default settings to the frame and remembers that
 /// they are stored (Requirement 23.3).
-fn apply(state: &mut AppState, settings: Settings) {
+///
+/// The hidden flag is also one of the Shell's own Filters (Requirements 9.1,
+/// 9.6), so it has to reach them before the first listing: otherwise the
+/// toolbar draws the toggle as on while the listing drops the hidden entries,
+/// and the first click turns it off. When a Location is already open the host
+/// is told about the new Filters too, so the plugin's `data.entries` and the
+/// store agree (Requirement 9.8).
+fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
     let settings = settings.sanitised();
     state.frame.settings = settings.display();
     state.settings = settings.clone();
-    state.settings_stored = settings;
+    state.settings_stored = settings.clone();
+    state.filters.show_hidden = settings.show_hidden;
+
+    if state.location.is_none() {
+        // The first Location opens with these Filters, and `open_location`
+        // pushes them to the host.
+        return Vec::new();
+    }
+    crate::update::folder::rebuild_filters(state)
 }
 
 /// After a `reduce` call: a display-settings change is stored once, and a

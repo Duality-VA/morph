@@ -15,7 +15,7 @@ use crate::command::Command;
 use crate::state::{AppState, ListingProgress, WatchLife};
 use crate::update::navigation;
 use crate::update::recovery;
-use crate::update::{apply_host_update, diagnostics, handle_location_events, tree, views};
+use crate::update::{apply_host_update, diagnostics, handle_location_events, scrape, tree, views};
 use crate::visible;
 
 /// Opens `path`: the host session first, then the Watch, and only once the
@@ -121,6 +121,7 @@ pub fn leave_location(state: &mut AppState) -> Vec<Command> {
     views::discard_template(state);
 
     let mut commands = apply_host_update(state, HostUpdate::Watch(WatchState::Inactive));
+    commands.extend(scrape::clear(state));
     commands.extend(crate::update::selection::cleared(state));
     // The task that owns the handle sees the newer generation and closes the
     // stream, so the Shell never holds a watch handle itself.
@@ -178,7 +179,7 @@ pub fn filter_changed(state: &mut AppState, name: String) -> Vec<Command> {
 
 /// Passes the Filters to the host and rebuilds the store from the
 /// Shell_Entry_List (Requirements 9.1, 9.3, 9.5).
-fn rebuild_filters(state: &mut AppState) -> Vec<Command> {
+pub(crate) fn rebuild_filters(state: &mut AppState) -> Vec<Command> {
     if let Some(plugin) = state.plugin.as_mut() {
         // An error means no Location_Session is open, which is not a failure
         // here: there is nothing to filter yet.

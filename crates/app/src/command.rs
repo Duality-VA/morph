@@ -208,6 +208,15 @@ impl RunnerCtx {
     }
 }
 
+/// Whether a watch task's generation was replaced before it started.
+///
+/// A `tokio::sync::watch` receiver starts at the version current when it
+/// subscribed, so a task that only waits for the next change would never close
+/// a watch that a newer `OpenWatch` or `CloseWatch` already replaced.
+fn superseded(changes: &tokio::sync::watch::Receiver<u64>, generation: u64) -> bool {
+    *changes.borrow() != generation
+}
+
 /// Makes sure `directory` exists, then hands it to the Opener
 /// (Requirement 12.8).
 ///
@@ -279,9 +288,16 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             });
         }
         Command::OpenWatch { generation, path } => {
+            // Subscribe before the bump, and check the generation once the task
+            // runs: a task that subscribed after a later bump would never see a
+            // change and would stream its folder forever (a leaked watch).
+            let changes = ctx.watch_generation.subscribe();
             let _ = ctx.watch_generation.send_replace(generation);
-            let mut changes = ctx.watch_generation.subscribe();
             ctx.handle.spawn(async move {
+                let mut changes = changes;
+                if superseded(&changes, generation) {
+                    return;
+                }
                 let options = WatchOptions {
                     recursive: false,
                     debounce_ms: None,
@@ -536,6 +552,21 @@ mod tests {
             ProviderId::new(crate::engine::PROVIDER_ID),
             Arc::new(platform),
         ))
+    }
+
+    /// A watch task that subscribed before a newer generation replaced it must
+    /// not stream: the receiver it holds starts at the version the newer
+    /// `OpenWatch` or `CloseWatch` already left behind.
+    #[test]
+    fn a_generation_replaced_before_the_task_ran_is_superseded() {
+        let (generations, watcher) = tokio::sync::watch::channel(0u64);
+        let _ = generations.send_replace(2);
+
+        assert!(
+            superseded(&watcher, 1),
+            "the older generation is superseded"
+        );
+        assert!(!superseded(&watcher, 2), "the current generation is not");
     }
 
     /// `Command::Roots` runs on the Async_Runtime and answers with the

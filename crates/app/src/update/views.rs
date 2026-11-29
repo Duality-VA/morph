@@ -120,7 +120,10 @@ pub(crate) fn choose_address(state: &mut AppState, address: &ViewAddress) -> Vec
     discard_template(state);
     state.view_area.set_view(ActiveView::Ready);
 
-    let mut commands = handle_location_events(state, events);
+    // The status bar's scrape indicator belonged to the view that just went
+    // away (Requirement 21.3).
+    let mut commands = crate::update::scrape::clear(state);
+    commands.extend(handle_location_events(state, events));
     commands.extend(send_views(state));
     commands
 }
