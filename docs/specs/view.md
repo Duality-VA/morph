@@ -746,6 +746,12 @@ plugin-host ── ViewNode tree ──▶ view-host ── iced::Element ──
 | V-020 | Theme packages (§3.2) | Should |
 | V-021 | Column resizing; watching expanded tree folders; periodic roots refresh | Should |
 
+**Deferred with an owner.** V-018 (context menu) is not owned by view-frame, view-templates
+or app-shell: each defers it. It is scheduled **after MOR-26** as its own story, frame-first
+(menu overlay state and rendering, a `HostRequest` to populate it, then the Shell's items),
+because `view-host` and `view-model` carry no context-menu machinery today. Any later spec
+that defers a "Should" item names the owning story here.
+
 ## 10. Testing
 
 | Layer | What it proves |

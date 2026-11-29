@@ -34,6 +34,21 @@ use crate::protocol::{
 use crate::runtime::{LoadStatus, Runtime, record};
 use crate::scrape::ScrapeProgress;
 use crate::session::{LocationSessionId, SessionId};
+
+/// The live entries of the open Location_Session, as the Shell sees them.
+///
+/// `location` holds every live entry of the Location in model order, and
+/// `children` holds one `(folder, children)` group per expanded folder in page
+/// order. Both include hidden entries and have no Filters applied, because the
+/// Application applies the hidden and name-filter rules itself (`view.md` 6.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocationEntries {
+    /// Every live entry of the Location, in model order.
+    pub location: Vec<(SessionId, Entry)>,
+    /// One `(folder, children)` group per expanded folder, children in page order.
+    pub children: Vec<(SessionId, Vec<(SessionId, Entry)>)>,
+}
+
 use crate::view::{OfferedView, ViewAddress};
 use view_model::value::FieldSet;
 
@@ -715,6 +730,26 @@ impl Runtime {
     }
 
     /// The offered views of the open Location_Session, score descending.
+    /// Every live entry of the open Location_Session, hidden entries included.
+    ///
+    /// The Shell uses this to fill the template's `Entry_Store` and to map an
+    /// engine `EntryId` back to the `Session_Id` the Plugin_Host issued for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RuntimeError::Protocol` with "no Location_Session is open" when
+    /// no Location is open, as [`Runtime::offered_views`] does.
+    pub fn entries(&self) -> Result<LocationEntries, RuntimeError> {
+        let Some(session) = self.location.session.as_ref() else {
+            return Err(location_error("no Location_Session is open"));
+        };
+        Ok(LocationEntries {
+            location: session.model.location_entries().collect(),
+            children: session.model.child_groups().collect(),
+        })
+    }
+
+    /// The views offered for the open Location, in score order.
     pub fn offered_views(&self) -> Result<Vec<OfferedView>, RuntimeError> {
         let Some(session) = self.location.session.as_ref() else {
             return Err(location_error("no Location_Session is open"));
