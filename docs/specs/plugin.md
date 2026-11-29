@@ -144,7 +144,7 @@ The app passes `plugin-host` an ordered list of plugin directories. The
 Integration spec fixes the list; the expected order is:
 
 1. Plugins bundled next to the executable (in development, the repository's `plugins/`)
-2. The user plugin directory (`~/.config/morph/plugins`, `%APPDATA%\Morph\plugins`)
+2. The user plugin directory (`~/.config/morph/plugins`, `%APPDATA%\morph\plugins`)
 
 The same `id` found twice: the first wins, the second gets a duplicate-id
 diagnostic. Plugins load in sorted `id` order, so the result never depends on

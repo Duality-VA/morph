@@ -54,28 +54,15 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
     let mut candidates = Vec::new();
 
     for (root_index, root) in roots.iter().enumerate() {
-        match std::fs::read_dir(root) {
+        match crate::bounded_read::list_dir(root) {
             Ok(entries) => {
                 for entry in entries {
-                    let entry = match entry {
-                        Ok(entry) => entry,
+                    let is_dir = match entry.is_dir {
+                        Ok(is_dir) => is_dir,
                         Err(error) => {
                             diagnostics.push(Diagnostic::runtime(
                                 Severity::Warning,
-                                format!(
-                                    "cannot read an entry in plugin root {}: {error}",
-                                    root.display()
-                                ),
-                            ));
-                            continue;
-                        }
-                    };
-                    let is_dir = match entry.metadata() {
-                        Ok(metadata) => metadata.is_dir(),
-                        Err(error) => {
-                            diagnostics.push(Diagnostic::runtime(
-                                Severity::Warning,
-                                format!("cannot inspect {}: {error}", entry.path().display()),
+                                format!("cannot inspect {}: {error}", entry.path.display()),
                             ));
                             continue;
                         }
@@ -83,10 +70,18 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
                     if !is_dir {
                         continue;
                     }
-                    let dir = entry.path();
+                    let dir = entry.path;
                     let manifest_path = dir.join("plugin.toml");
-                    if !manifest_path.is_file() {
-                        continue;
+                    match crate::bounded_read::is_file(&manifest_path) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            diagnostics.push(Diagnostic::runtime(
+                                Severity::Warning,
+                                format!("cannot inspect {}: {error}", manifest_path.display()),
+                            ));
+                            continue;
+                        }
                     }
                     candidates.push(Candidate {
                         root_index,
@@ -95,7 +90,9 @@ pub fn discover(roots: &[PathBuf]) -> Discovery {
                     });
                 }
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err(crate::bounded_read::ReadError::Io(error))
+                if error.kind() == ErrorKind::NotFound =>
+            {
                 diagnostics.push(Diagnostic::runtime(
                     Severity::Info,
                     format!("plugin root {} does not exist; skipping it", root.display()),
@@ -186,7 +183,7 @@ pub(crate) fn plan(candidates: Vec<Candidate>) -> (Vec<DiscoveredPlugin>, Vec<Di
 }
 
 fn load_candidate(dir: &Path, manifest_path: &Path) -> Result<ParsedManifest, RuntimeError> {
-    let text = std::fs::read_to_string(manifest_path).map_err(|error| {
+    let text = crate::bounded_read::read_to_string(manifest_path).map_err(|error| {
         RuntimeError::manifest(manifest_path, format!("cannot read the manifest: {error}"))
     })?;
     let parsed = parse_manifest(manifest_path, &text)?;
@@ -206,17 +203,17 @@ pub(crate) fn resolve_entry(
     enforce_case: bool,
     max_bytes: Option<u64>,
 ) -> Result<PathBuf, String> {
-    let canonical_dir = std::fs::canonicalize(dir)
+    let canonical_dir = crate::bounded_read::canonicalize(dir)
         .map_err(|error| format!("cannot resolve the plugin directory: {error}"))?;
     let target = dir.join(entry_path_from(entry));
-    let canonical = std::fs::canonicalize(&target)
+    let canonical = crate::bounded_read::canonicalize(&target)
         .map_err(|error| format!("{entry:?} cannot be resolved: {error}"))?;
 
     if !canonical.starts_with(&canonical_dir) {
         return Err(format!("{entry:?} resolves outside the plugin directory"));
     }
 
-    let metadata = std::fs::metadata(&canonical)
+    let metadata = crate::bounded_read::metadata(&canonical)
         .map_err(|error| format!("{entry:?} cannot be inspected: {error}"))?;
     if !metadata.is_file() {
         return Err(format!("{entry:?} is not a regular file"));
@@ -242,11 +239,16 @@ pub(crate) fn check_case(
 ) -> Result<(), String> {
     let mut current = canonical_dir.to_path_buf();
     for expected in expected {
-        let entries = std::fs::read_dir(&current)
+        let entries = crate::bounded_read::list_dir(&current)
             .map_err(|error| format!("cannot read {}: {error}", current.display()))?;
         let names: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .into_iter()
+            .filter_map(|entry| {
+                entry
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
             .collect();
 
         if names.iter().any(|name| name == expected) {

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -458,6 +459,21 @@ impl Runtime {
             .ok_or_else(|| protocol(plugin, "unknown plugin"))
     }
 
+    /// Records one diagnostic that belongs to no plugin.
+    ///
+    /// The Shell files its own failures here so they appear in the Diagnostics
+    /// drawer beside the plugin diagnostics (Requirement 28.3). It performs no
+    /// filesystem call and no blocking wait, so the Shell may call it from the
+    /// Update_Function (Requirement 28.6). The message keeps the same 4 KiB cap
+    /// and the ring the same 200-entry capacity as every other diagnostic.
+    pub fn record_runtime_diagnostic(&self, severity: Severity, message: impl Into<String>) {
+        self.shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record_runtime(Diagnostic::runtime(severity, message));
+    }
+
     /// An owned snapshot of diagnostics that cannot be attributed to a plugin.
     pub fn runtime_diagnostics(&self) -> Vec<Diagnostic> {
         self.shared
@@ -681,9 +697,67 @@ impl Runtime {
         Ok(())
     }
 
-    fn shutdown_inner(&mut self) -> ShutdownReport {
+    /// Shuts every worker down, waiting at most `deadline` for them to join.
+    ///
+    /// Workers that are still running when `deadline` passes are detached: their
+    /// join handles are taken and dropped, so the following `Drop for Runtime`
+    /// does not block on them, and they are counted in `live_workers`. The count
+    /// is taken before detaching, because `live_workers()` counts only workers
+    /// whose handle is still present (Requirement 28.4).
+    pub fn shutdown_with_deadline(mut self, deadline: Duration) -> ShutdownReport {
         self.shared.shutting_down.store(true, Ordering::SeqCst);
+        self.request_shutdown();
 
+        let started = Instant::now();
+        let mut joins = Vec::new();
+        let mut live_workers = 0usize;
+        let ids: Vec<PluginId> = self.workers.keys().cloned().collect();
+        for id in ids {
+            let Some(worker) = self.workers.get_mut(&id) else {
+                continue;
+            };
+            let Some(join) = worker.join.take() else {
+                continue;
+            };
+            loop {
+                if join.is_finished() {
+                    let outcome = match join.join() {
+                        Ok(()) => JoinOutcome::Clean,
+                        Err(payload) => {
+                            let message = panic_message(payload.as_ref());
+                            record(
+                                &self.shared,
+                                &id,
+                                Severity::Error,
+                                format!("worker panicked: {message}"),
+                            );
+                            JoinOutcome::Panicked { message }
+                        }
+                    };
+                    joins.push(JoinRecord {
+                        plugin: id.clone(),
+                        outcome,
+                    });
+                    break;
+                }
+                if started.elapsed() >= deadline {
+                    // Dropping a `JoinHandle` detaches its thread instead of joining.
+                    drop(join);
+                    live_workers += 1;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        ShutdownReport {
+            joins,
+            live_workers,
+        }
+    }
+
+    /// Sends `Shutdown` to every worker that is still running.
+    fn request_shutdown(&mut self) {
         let ids: Vec<PluginId> = self.workers.keys().cloned().collect();
         for id in &ids {
             let Some(worker) = self.workers.get(id) else {
@@ -699,6 +773,11 @@ impl Runtime {
                 request: Request::Shutdown,
             }));
         }
+    }
+
+    fn shutdown_inner(&mut self) -> ShutdownReport {
+        self.shared.shutting_down.store(true, Ordering::SeqCst);
+        self.request_shutdown();
 
         let mut joins = Vec::new();
         for (id, worker) in &mut self.workers {

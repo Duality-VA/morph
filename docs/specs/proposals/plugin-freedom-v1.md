@@ -197,7 +197,7 @@ prefs.set("group_by", nil)                -- removes the key
 | Values | Strings, numbers (integers, or finite floats; NaN and infinity rejected), booleans, and tables of those. A table is either an array (keys `1..n`) or a map with key-rule string keys; mixed tables are rejected. Nesting depth at most 4. No functions, userdata, threads, or cycles |
 | Namespace | One namespace per plugin, keyed by the plugin `id`. A plugin cannot read or write another plugin's prefs |
 | Size cap | 64 KiB per plugin, measured on the serialised form. A `set` that would exceed it fails and changes nothing |
-| Where it is stored | The host writes one file per plugin under the per-user config directory, next to the user plugin directory of `plugin.md` §5.3 (for example `~/.config/morph/prefs/<id>.toml` and `%APPDATA%\Morph\prefs\<id>.toml`). The exact path is fixed by the owning story. Never inside the repository or a plugin directory, and never at a path a plugin chooses |
+| Where it is stored | The host writes one file per plugin under the per-user config directory, next to the user plugin directory of `plugin.md` §5.3 (for example `~/.config/morph/prefs/<id>.toml` and `%APPDATA%\morph\prefs\<id>.toml`). The exact path is fixed by the owning story. Never inside the repository or a plugin directory, and never at a path a plugin chooses |
 | Format | We propose TOML, because `plugin-host` already depends on `toml` and no new dependency is needed. The owning story confirms that every allowed value round-trips |
 | D2 | The plugin performs no filesystem writes. It hands a value to the host, and the host decides where and when to write. D2 ("plugins are read-only in v1") is about the user's files and holds unchanged |
 

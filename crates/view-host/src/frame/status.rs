@@ -240,4 +240,48 @@ mod tests {
             ))
         );
     }
+
+    use proptest::prelude::*;
+
+    // Feature: app-shell, Property 10: Operation percentage
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn the_percentage_matches_the_documented_formula(
+            items_done in 0u64..1_000,
+            items_total in 0u64..1_000,
+            bytes_done in 0u64..1_000_000,
+            bytes_total in 0u64..1_000_000,
+        ) {
+            let items_done = items_done.min(items_total);
+            let bytes_done = bytes_done.min(bytes_total);
+            let operation = OperationStatus {
+                kind: OperationLabel::Copy,
+                items_total,
+                items_done,
+                bytes_total,
+                bytes_done,
+            };
+
+            let expected = if bytes_total > 0 {
+                Some((u128::from(bytes_done) * 100 / u128::from(bytes_total)) as u32)
+            } else if items_total > 0 {
+                Some((u128::from(items_done) * 100 / u128::from(items_total)) as u32)
+            } else {
+                None
+            };
+
+            prop_assert_eq!(operation_percentage(&operation), expected);
+            prop_assert!(expected.is_none_or(|percentage| percentage <= 100));
+
+            let text = operation_text(&operation, 0);
+            match expected {
+                Some(percentage) => {
+                    prop_assert!(text.contains(&format!("{percentage} %")), "{}", text);
+                }
+                None => prop_assert!(!text.contains(" %"), "{}", text),
+            }
+        }
+    }
 }

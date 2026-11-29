@@ -5,13 +5,52 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "morph"
+path = "src/lib.rs"
+
+[[bin]]
+name = "morph"
+path = "src/main.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+
 [dependencies]
 engine-core.workspace = true
 engine-fs-local.workspace = true
-engine-platform-linux.workspace = true
-engine-platform-windows.workspace = true
 plugin-host.workspace = true
 view-host.workspace = true
+view-model.workspace = true
+iced.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+opener.workspace = true
+serde.workspace = true
+toml.workspace = true
+tokio = { workspace = true, default-features = false, features = [
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "macros",
+] }
+
+# The platform crate `engine.rs` selects with `cfg`, so only the one this build
+# targets is compiled.
+[target.'cfg(target_os = "linux")'.dependencies]
+engine-platform-linux.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+engine-platform-windows.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+async-trait.workspace = true
+engine-fs-local = { workspace = true, features = ["testing"] }
+plugin-host = { workspace = true, features = ["test-hooks"] }
+tokio = { workspace = true, default-features = false, features = ["macros"] }
 
 [lints]
 workspace = true

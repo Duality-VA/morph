@@ -81,7 +81,7 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
 pub(crate) fn load_entry(lua: &Lua, dir: &Path, entry: &str) -> mlua::Result<Table> {
     let path = crate::discovery::resolve_entry(dir, entry, true, Some(MAX_SOURCE_BYTES))
         .map_err(mlua::Error::RuntimeError)?;
-    let bytes = std::fs::read(&path)
+    let bytes = crate::bounded_read::read(&path)
         .map_err(|error| mlua::Error::RuntimeError(format!("cannot read the entry: {error}")))?;
     let value: Value = lua
         .load(bytes.as_slice())
@@ -252,14 +252,15 @@ fn load_module(
     segments: &[&str],
 ) -> Result<Value, String> {
     let (path, relative) = resolve_module(&context.dir, name, segments)?;
-    let metadata =
-        std::fs::metadata(&path).map_err(|error| format!("cannot inspect the module: {error}"))?;
+    let metadata = crate::bounded_read::metadata(&path)
+        .map_err(|error| format!("cannot inspect the module: {error}"))?;
     if metadata.len() > MAX_SOURCE_BYTES {
         return Err(format!(
             "module file is larger than {MAX_SOURCE_BYTES} bytes"
         ));
     }
-    let bytes = std::fs::read(&path).map_err(|error| format!("cannot read the module: {error}"))?;
+    let bytes = crate::bounded_read::read(&path)
+        .map_err(|error| format!("cannot read the module: {error}"))?;
     let value: Value = lua
         .load(bytes.as_slice())
         .set_name(format!("@{relative}"))
@@ -291,7 +292,7 @@ fn module_segments(name: &str) -> Result<Vec<&str>, String> {
 }
 
 fn resolve_module(dir: &Path, name: &str, segments: &[&str]) -> Result<(PathBuf, String), String> {
-    let canonical_dir = std::fs::canonicalize(dir)
+    let canonical_dir = crate::bounded_read::canonicalize(dir)
         .map_err(|error| format!("cannot resolve the plugin directory: {error}"))?;
 
     let mut path = dir.to_path_buf();
@@ -313,14 +314,14 @@ fn resolve_module(dir: &Path, name: &str, segments: &[&str]) -> Result<(PathBuf,
         }
     }
 
-    let canonical = std::fs::canonicalize(&path)
+    let canonical = crate::bounded_read::canonicalize(&path)
         .map_err(|error| format!("module {name:?} was not found: {error}"))?;
     if !canonical.starts_with(&canonical_dir) {
         return Err(format!(
             "module {name:?} resolves outside the plugin directory"
         ));
     }
-    let metadata = std::fs::metadata(&canonical)
+    let metadata = crate::bounded_read::metadata(&canonical)
         .map_err(|error| format!("cannot inspect module {name:?}: {error}"))?;
     if !metadata.is_file() {
         return Err(format!("module {name:?} is not a regular file"));

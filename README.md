@@ -2,7 +2,7 @@
 
 > The file explorer where every view is a plugin — including the default one.
 
-- **Status:** Early development — vision and architecture baseline. No application code yet.
+- **Status:** Early development — the application shell runs; the folder views and the default explorer plugin are still in progress.
 
 ---
 
@@ -189,15 +189,72 @@ Documentation and specifications will be added incrementally as the project deve
 
 ## Getting started
 
-The workspace and build scaffolding are in place; there is no application behavior yet.
+Morph is a Rust workspace and builds from a clean checkout with `cargo`. The window
+currently opens with a loading frame; the folder listing and views arrive with the
+remaining shell and plugin work.
+
+### Prerequisites
+
+- **Rust** 1.91 or newer, with `cargo`, `clippy` and `rustfmt`; install it with
+  [rustup](https://rustup.rs/).
+- **Git**, and a checkout of this repository.
+- **GNU make and a bash shell** for the `make` targets. The `cargo` commands below
+  work without them.
+- **Linux:** a desktop session and the native libraries the Iced/wgpu stack loads:
+  X11 and Wayland client libraries, `libxkbcommon`, Vulkan or OpenGL,
+  fontconfig/freetype, ALSA, udev and OpenSSL. The Nix development shell provides the
+  exact set ([flake.nix](flake.nix)); outside Nix, install your distribution's
+  packages for these libraries — CI installs `libxkbcommon-dev` on Ubuntu.
+- **Windows:** the MSVC toolchain — [Visual Studio Build
+  Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the
+  "Desktop development with C++" workload (MSVC linker and Windows SDK) — and Rust's
+  `stable-x86_64-pc-windows-msvc` toolchain from rustup. A native build needs no
+  MinGW or cross compiler.
+
+### Build and run
+
+Linux, with Nix:
 
 ```bash
-make help          # list build and packaging targets
-make dev           # enter the Nix development shell
-make check         # cargo check --workspace
-make test          # cargo test --workspace
-make run           # run the placeholder binary
+make dev            # development shell: Rust toolchain and native libraries
+make run            # build and start Morph (cargo run -p morph)
 ```
+
+Linux, with a system Rust toolchain:
+
+```bash
+cargo build -p morph
+cargo run -p morph
+```
+
+Windows (PowerShell):
+
+```powershell
+cargo build -p morph
+cargo run -p morph
+```
+
+`cargo build --release -p morph` writes the binary to `target/release/morph`
+(`morph.exe` on Windows). `make test` runs the workspace tests; on Windows use
+`cargo test --workspace`.
+
+### Where plugins are looked up
+
+Morph searches these directories in order and keeps the first plugin it finds for a
+given id:
+
+1. `plugins/` next to the executable — `target/debug/plugins` for a local debug
+   build, or `<install dir>/plugins` for a packaged one.
+2. The repository's `plugins/` directory, in development builds only.
+3. The per-user plugin directory: `~/.config/morph/plugins` on Linux,
+   `%APPDATA%\morph\plugins` on Windows.
+
+### Settings
+
+`settings.toml` lives in the per-user configuration directory:
+`~/.config/morph/settings.toml` on Linux, `%APPDATA%\morph\settings.toml` on Windows.
+Pass `--config-dir <path>` at startup to use another directory; Morph then reads
+`<path>/settings.toml` and looks for user plugins in `<path>/plugins`.
 
 Build and package flows:
 

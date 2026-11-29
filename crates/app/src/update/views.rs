@@ -1,0 +1,407 @@
+//! View choice, render and the template lifecycle (design "Plugin loading and
+//! view choice", "Render and diagnostics").
+//!
+//! The shell is a thin driver over the Plugin_Host's choice logic and over the
+//! `view_host` view area and template state: it stores what the host reports
+//! and applies every `TemplateOutput` the template emits.
+
+use plugin_host::location::{FailedView, RenderedView};
+use plugin_host::{
+    LocationEvent, SessionId as HostSessionId, ViewAddress, ViewChoice as HostChoice,
+};
+use view_host::frame::state::{PluginRef, ViewChoiceId};
+use view_host::template::{
+    TemplateMessage, TemplateMetrics, TemplateOutput, TemplateState, first_template,
+};
+use view_host::view_area::analysis::RenderNote;
+use view_host::view_area::model::{ActiveView, ViewFailure, ViewSource};
+use view_host::{HostUpdate, ViewChoice};
+use view_model::action::{Action, SessionId};
+use view_model::icon::IconName;
+use view_model::node::ViewNode;
+
+use plugin_host::Severity;
+
+use crate::command::Command;
+use crate::message::Msg;
+use crate::state::AppState;
+use crate::update::apply_host_update;
+use crate::update::diagnostics;
+use crate::update::tree;
+
+/// Handles every `LocationEvent` a Location_API call or a `Response` returned.
+///
+/// An event the Shell has no use for is ignored.
+pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) -> Vec<Command> {
+    let mut commands = Vec::new();
+    for event in events {
+        match event {
+            LocationEvent::ViewChosen(choice) => commands.extend(view_chosen(state, choice)),
+            LocationEvent::Rendered(view) => commands.extend(rendered(state, view)),
+            LocationEvent::ViewFailed(failed) => commands.extend(view_failed(state, failed)),
+            LocationEvent::Fields { entries, .. } => {
+                commands.extend(crate::update::scrape::fields(state, entries));
+            }
+            LocationEvent::ScrapeProgress {
+                instance, progress, ..
+            } => {
+                commands.extend(crate::update::scrape::progress(state, instance, progress));
+            }
+            LocationEvent::SelectionChanged { ids, .. } => {
+                commands.extend(crate::update::selection::adopted(state, ids));
+            }
+            LocationEvent::OpenRequested { id, .. } => {
+                commands.extend(crate::update::opener::requested(state, &id));
+            }
+            _ => {}
+        }
+    }
+    commands.extend(diagnostics::refresh(state));
+    commands
+}
+
+/// Records the view the host chose and sends the switcher's rows
+/// (Requirements 10.5, 11.1, 11.5).
+fn view_chosen(state: &mut AppState, choice: HostChoice) -> Vec<Command> {
+    state.active_view = choice.active.clone();
+    state.offered = choice.offered.clone();
+
+    if state.offered.is_empty() {
+        state.view_area.set_view(ActiveView::NoViews {
+            plugin_dir: Some(state.config_dir.user_plugins.display().to_string()),
+        });
+    }
+
+    let choices = choice_rows(state, state.active_view.as_ref());
+    apply_host_update(state, HostUpdate::Views(choices))
+}
+
+/// Switches to the offered view whose address text equals `id`
+/// (Requirement 11.2).
+pub fn switch_view(state: &mut AppState, id: &ViewChoiceId) -> Vec<Command> {
+    let Some(address) = state
+        .offered
+        .iter()
+        .find(|offered| offered.address.as_str() == id.as_str())
+        .map(|offered| offered.address.clone())
+    else {
+        return Vec::new();
+    };
+    choose_address(state, &address)
+}
+
+/// Activates `address` on the host and re-sends the switcher's rows with it
+/// active (Requirement 11.2).
+///
+/// `choose_view` emits no `ViewChosen`, so the switcher would otherwise keep
+/// the previous view checked.
+pub(crate) fn choose_address(state: &mut AppState, address: &ViewAddress) -> Vec<Command> {
+    // The switcher's active row is clickable, so re-choosing the view on screen
+    // is reachable. The host answers that with no events; tearing the template
+    // down here would leave the pane with nothing to render, because no
+    // `Rendered` follows to build a new one.
+    let was_active = state.active_view.as_ref() == Some(address);
+
+    let events = match state.plugin.as_mut() {
+        Some(plugin) => match plugin.choose_view(address) {
+            Ok(events) => events,
+            // A view that is no longer offered changes nothing.
+            Err(_) => return Vec::new(),
+        },
+        None => return Vec::new(),
+    };
+
+    if was_active && events.is_empty() {
+        return Vec::new();
+    }
+
+    state.active_view = Some(address.clone());
+    state.active_instance = None;
+    discard_template(state);
+    state.view_area.set_view(ActiveView::Ready);
+
+    // The status bar's scrape indicator belonged to the view that just went
+    // away (Requirement 21.3).
+    let mut commands = crate::update::scrape::clear(state);
+    commands.extend(handle_location_events(state, events));
+    commands.extend(send_views(state));
+    commands
+}
+
+/// Re-sends the switcher's rows from the offered list the host reports
+/// (Requirement 11.2).
+fn send_views(state: &mut AppState) -> Vec<Command> {
+    let offered = state
+        .plugin
+        .as_ref()
+        .and_then(|plugin| plugin.offered_views().ok())
+        .unwrap_or_default();
+    state.offered = offered;
+    if state.offered.is_empty() {
+        state.view_area.set_view(ActiveView::NoViews {
+            plugin_dir: Some(state.config_dir.user_plugins.display().to_string()),
+        });
+    }
+    let choices = choice_rows(state, state.active_view.as_ref());
+    apply_host_update(state, HostUpdate::Views(choices))
+}
+
+/// One switcher row per offered view, in the host's order (Requirement 10.5).
+fn choice_rows(state: &AppState, active: Option<&ViewAddress>) -> Vec<ViewChoice> {
+    let views = state
+        .plugin
+        .as_ref()
+        .map(plugin_host::Runtime::views)
+        .unwrap_or_default();
+
+    state
+        .offered
+        .iter()
+        .map(|offered| {
+            let info = views.iter().find(|info| info.address == offered.address);
+            ViewChoice {
+                id: ViewChoiceId::new(offered.address.as_str()),
+                title: info.map_or_else(
+                    || offered.address.as_str().to_owned(),
+                    |info| info.title.clone(),
+                ),
+                icon: info.map_or(IconName::Folder, |info| info.icon),
+                active: active == Some(&offered.address),
+            }
+        })
+        .collect()
+}
+
+/// Displays one rendered Definition and keeps the template state
+/// (Requirements 12.1, 11.6, 11.7).
+fn rendered(state: &mut AppState, view: RenderedView) -> Vec<Command> {
+    let same_instance = state.active_instance.map(|(instance, _)| instance) == Some(view.instance);
+    state.active_instance = Some((view.instance, view.render_id));
+
+    let source = view_source(state, &view.address);
+    let template_commands = template_definition(state, same_instance, &view.node);
+    let applied = state.view_area.set_definition(view.node, source);
+    state.view_area.set_view(ActiveView::Ready);
+
+    for note in &applied.notes {
+        file_note(state, note);
+    }
+
+    let mut commands = template_commands;
+    if !applied.restore.is_empty() {
+        commands.push(Command::RunRestore(applied.restore));
+    }
+    commands
+}
+
+/// Shows the failure card for one failed view instance (Requirement 12.4).
+fn view_failed(state: &mut AppState, failed: FailedView) -> Vec<Command> {
+    let source = view_source(state, &failed.address);
+    state.view_area.set_view(ActiveView::Failed(ViewFailure {
+        plugin: source.plugin,
+        plugin_name: source.plugin_name,
+        view_title: source.view_title,
+        reason: failed.reason,
+    }));
+    Vec::new()
+}
+
+/// The plugin and view identity a Definition came from.
+fn view_source(state: &AppState, address: &ViewAddress) -> ViewSource {
+    let views = state
+        .plugin
+        .as_ref()
+        .map(plugin_host::Runtime::views)
+        .unwrap_or_default();
+    let title = views
+        .iter()
+        .find(|info| &info.address == address)
+        .map_or_else(
+            || address.view().as_str().to_owned(),
+            |info| info.title.clone(),
+        );
+    let plugin_name = state
+        .plugin
+        .as_ref()
+        .and_then(|plugin| {
+            plugin
+                .plugins()
+                .into_iter()
+                .find(|info| &info.id == address.plugin())
+                .map(|info| info.manifest.name().to_owned())
+        })
+        .unwrap_or_else(|| address.plugin().as_str().to_owned());
+
+    ViewSource {
+        plugin: PluginRef::new(address.plugin().as_str()),
+        plugin_name,
+        view_title: title,
+    }
+}
+
+/// The view title the host registered for `address`, for the scrape status.
+pub(crate) fn view_title(state: &AppState, address: &ViewAddress) -> String {
+    state
+        .plugin
+        .as_ref()
+        .map(plugin_host::Runtime::views)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|info| &info.address == address)
+        .map_or_else(String::new, |info| info.title)
+}
+
+/// Creates or keeps the Template_State for one Definition (Requirements 11.6,
+/// 11.7).
+fn template_definition(
+    state: &mut AppState,
+    same_instance: bool,
+    definition: &ViewNode,
+) -> Vec<Command> {
+    let Some(config) = first_template(definition) else {
+        return Vec::new();
+    };
+    let metrics = TemplateMetrics::new(
+        state.frame.settings.density,
+        config.grid.map(|grid| grid.tile),
+    );
+
+    if same_instance && state.template.is_some() {
+        let outputs = {
+            let Some(template) = state.template.as_mut() else {
+                return Vec::new();
+            };
+            template.keep(&config, &state.store, &state.selection, metrics)
+        };
+        return apply_template_outputs(state, outputs);
+    }
+
+    discard_template(state);
+    let (template, notes) = TemplateState::create(&config, &state.store, metrics);
+    state.template = Some(template);
+    for note in notes {
+        file_note(state, &note);
+    }
+    Vec::new()
+}
+
+/// Applies one message from the active template (Requirement 11.8).
+pub fn template_message(state: &mut AppState, message: TemplateMessage) -> Vec<Command> {
+    let captures_input = state.frame.captures_input();
+    let outputs = {
+        let Some(template) = state.template.as_mut() else {
+            return Vec::new();
+        };
+        template.update(message, &state.store, &state.selection, captures_input)
+    };
+    apply_template_outputs(state, outputs)
+}
+
+/// Rebuilds the template after an Entry_Store change (Requirement 11.8).
+pub(crate) fn refresh_template(state: &mut AppState) -> Vec<Command> {
+    let outputs = {
+        let Some(template) = state.template.as_mut() else {
+            return Vec::new();
+        };
+        template.refresh(&state.store, &state.selection)
+    };
+    apply_template_outputs(state, outputs)
+}
+
+/// Tells the open template that a folder stays expanded, by its new id
+/// (Requirement 13.6).
+pub(crate) fn toggle_expanded(state: &mut AppState, id: &HostSessionId) -> Vec<Command> {
+    template_message(
+        state,
+        TemplateMessage::ChevronToggled(SessionId::from(id.clone())),
+    )
+}
+
+/// Ends the Template_State, its expanded folders and their stored children
+/// (Requirements 11.9, 13.7).
+pub(crate) fn discard_template(state: &mut AppState) {
+    if let Some(template) = state.template.take() {
+        template.discard();
+    }
+    // The host owns the entry model, so its expanded folders have to go too:
+    // dropping only the Shell's copy would leave `Runtime::entries()` reporting
+    // children of folders that are no longer expanded, and the next rebuild
+    // would put them straight back into the store (Requirement 13.7).
+    let expanded: Vec<HostSessionId> = std::mem::take(&mut state.expanded).into_iter().collect();
+    if !expanded.is_empty()
+        && let Some(plugin) = state.plugin.as_mut()
+    {
+        for folder in &expanded {
+            // An ended Location_Session has no folders left to collapse, and
+            // the store is dropped below either way.
+            let _ = plugin.collapse(folder);
+        }
+    }
+    for folder in expanded {
+        state.store.drop_children(&SessionId::from(folder));
+    }
+}
+
+/// Applies every `TemplateOutput` a template returned.
+fn apply_template_outputs(state: &mut AppState, outputs: Vec<TemplateOutput>) -> Vec<Command> {
+    let mut commands = Vec::new();
+    for output in outputs {
+        match output {
+            TemplateOutput::Frame(message) => {
+                commands.extend(crate::update::update(state, Msg::Frame(message)));
+            }
+            TemplateOutput::Note(note) => {
+                commands.extend(file_note(state, &note));
+            }
+            TemplateOutput::Action(action) => commands.extend(deliver(state, action)),
+            TemplateOutput::Selection(selection) => {
+                commands.extend(crate::update::selection::proposed(state, &selection));
+            }
+            TemplateOutput::Expand(id) => {
+                commands.extend(tree::expand(state, HostSessionId::from(id)));
+            }
+            TemplateOutput::Collapse(id) => {
+                commands.extend(tree::collapse(state, HostSessionId::from(id)));
+            }
+        }
+    }
+    commands
+}
+
+/// Delivers one action from the view on screen (Requirements 12.2, 12.10,
+/// 12.11).
+pub fn deliver(state: &mut AppState, action: Action) -> Vec<Command> {
+    let Some((instance, render_id)) = state.active_instance else {
+        return Vec::new();
+    };
+    let Some(plugin) = state.plugin.as_mut() else {
+        return Vec::new();
+    };
+
+    match plugin.deliver_action(instance, render_id, action) {
+        // A rejected `host.*` action is dropped by the host with its own
+        // diagnostic, so the Shell sends nothing further (Requirement 12.10).
+        Ok(delivery) => handle_location_events(state, delivery.events),
+        Err(error) => {
+            plugin.record_runtime_diagnostic(
+                Severity::Warning,
+                format!("The action could not be delivered: {error}"),
+            );
+            diagnostics::refresh(state)
+        }
+    }
+}
+
+/// Files one template or view note through the runtime diagnostics
+/// (Requirement 11.6).
+pub fn file_note(state: &mut AppState, note: &RenderNote) -> Vec<Command> {
+    file_warning(state, note.message.clone());
+    diagnostics::refresh(state)
+}
+
+/// Records one `Warning` diagnostic with no plugin attached.
+pub(crate) fn file_warning(state: &mut AppState, message: String) {
+    if let Some(plugin) = state.plugin.as_ref() {
+        plugin.record_runtime_diagnostic(Severity::Warning, message);
+    }
+}

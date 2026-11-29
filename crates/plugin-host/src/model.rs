@@ -210,6 +210,23 @@ impl EntryModel {
         self.children.get(dir).map(Vec::as_slice)
     }
 
+    /// Every live location entry in model order, hidden entries included.
+    pub(crate) fn location_entries(&self) -> impl Iterator<Item = (SessionId, Entry)> + '_ {
+        self.slots
+            .iter()
+            .flatten()
+            .map(|(id, entry)| (id.clone(), entry.clone()))
+    }
+
+    /// One `(folder, children)` group per expanded folder, children in page order.
+    pub(crate) fn child_groups(
+        &self,
+    ) -> impl Iterator<Item = (SessionId, Vec<(SessionId, Entry)>)> + '_ {
+        self.children
+            .iter()
+            .map(|(dir, entries)| (dir.clone(), entries.clone()))
+    }
+
     /// Every expanded folder, in deterministic order.
     pub(crate) fn expanded(&self) -> impl Iterator<Item = &SessionId> {
         self.children.keys()

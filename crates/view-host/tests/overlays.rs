@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use iced_test::core::{Settings, Size};
 use iced_test::simulator::Simulator;
 use view_host::frame::diagnostics::DiagnosticRow;
-use view_host::frame::dialog::DialogRequest;
+use view_host::frame::dialog::{DialogMessage, DialogRequest};
 use view_host::frame::message::{FrameMessage, HostRequest, HostUpdate};
 use view_host::frame::notify::{DetailLine, NotificationSpec};
 use view_host::frame::state::{
@@ -364,6 +364,112 @@ fn the_view_failed_buttons_emit_their_messages() {
         outputs.contains(&view_host::view_area::ViewAreaOutput::Frame(
             FrameMessage::OpenDiagnostics
         ))
+    );
+}
+
+#[test]
+fn clicking_create_in_the_new_folder_dialog_submits_it() {
+    let assets = Assets::load().expect("assets");
+    let mut frame = frame_state();
+    let _ = reduce(
+        &mut frame,
+        FrameMessage::Host(HostUpdate::OpenDialog(DialogRequest::NewFolder {
+            name: "Holiday photos".to_owned(),
+        })),
+    );
+    let area = simple_area();
+    let messages = {
+        let mut ui = render(&frame, &assets, &area);
+        assert!(ui.click("Create").is_ok(), "the Create button is clickable");
+        ui.into_messages().collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        messages,
+        vec![TestMessage::Frame(FrameMessage::Dialog(
+            view_host::frame::dialog::DialogMessage::Submit
+        ))],
+        "the Create button must emit exactly one dialog Submit"
+    );
+}
+
+#[test]
+fn clicking_create_works_at_the_real_window_size_without_views() {
+    let assets = Assets::load().expect("assets");
+    let mut frame = frame_state();
+    let _ = reduce(
+        &mut frame,
+        FrameMessage::Host(HostUpdate::OpenDialog(DialogRequest::NewFolder {
+            name: "Holiday photos".to_owned(),
+        })),
+    );
+    let now = Instant::now();
+    let mut area = ViewArea::new(now);
+    area.set_listing(ListingPhase::Complete);
+    area.set_view(ActiveView::NoViews {
+        plugin_dir: Some("/home/v/.config/morph/plugins".to_owned()),
+    });
+
+    let map: &'static dyn Fn(ViewAreaMessage) -> TestMessage = &view_message;
+    let area_element = area.view(&frame, &assets, map, None);
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1024.0, 699.0),
+        view_host::view(&frame, &assets, area_element, TestMessage::Frame),
+    );
+
+    assert!(ui.find("Create").is_ok(), "the dialog is on screen");
+    assert!(ui.click("Create").is_ok(), "the Create button is clickable");
+    let messages = ui.into_messages().collect::<Vec<_>>();
+    assert!(
+        messages.contains(&TestMessage::Frame(FrameMessage::Dialog(
+            view_host::frame::dialog::DialogMessage::Submit
+        ))),
+        "the Create button must emit a dialog Submit, got {messages:?}"
+    );
+}
+
+#[test]
+fn typing_then_clicking_create_submits_the_dialog() {
+    let assets = Assets::load().expect("assets");
+    let mut frame = frame_state();
+    let _ = reduce(
+        &mut frame,
+        FrameMessage::Host(HostUpdate::OpenDialog(DialogRequest::NewFolder {
+            name: "New folder".to_owned(),
+        })),
+    );
+    let area = simple_area();
+    let messages = {
+        let mut ui = render(&frame, &assets, &area);
+        // Click the field so it takes focus, then type a new name and press
+        // Create, exactly as a person does.
+        assert!(
+            ui.click(iced::widget::Id::from("morph.dialog-name"))
+                .is_ok(),
+            "the name field is clickable"
+        );
+        ui.typewrite("holiday-photos");
+        assert!(ui.click("Create").is_ok(), "the Create button is clickable");
+        ui.into_messages().collect::<Vec<_>>()
+    };
+
+    assert!(
+        messages.iter().any(|message| matches!(
+            message,
+            TestMessage::Frame(FrameMessage::Dialog(DialogMessage::NameChanged(text)))
+                if text.ends_with("holiday-photos")
+        )),
+        "typing reaches the dialog, got {messages:?}"
+    );
+    assert!(
+        matches!(
+            messages.last(),
+            Some(TestMessage::Frame(FrameMessage::Dialog(
+                DialogMessage::Submit
+            )))
+        ),
+        "Create submits after typing, got {messages:?}"
     );
 }
 

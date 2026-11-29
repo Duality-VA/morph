@@ -1,0 +1,602 @@
+//! Commands: the asynchronous work the `Update_Function` asks the runner to
+//! do, and the runner that performs it.
+//!
+//! The runner is the only place that touches the filesystem. It runs every
+//! Command on the Async_Runtime and sends the resulting `Msg` values to a
+//! sink; the `Update_Function` never sees a `Vfs` (Requirement 2.6).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use engine_core::{ProviderId, Vfs, VfsPath, WatchOptions};
+use plugin_host::{FsAccess, Responses, RuntimeConfig};
+use tokio::sync::mpsc::UnboundedSender;
+use view_host::Effect;
+
+use crate::message::{Msg, Reply};
+use crate::state::CancelToken;
+
+/// Why the shell asked for a `stat` (design `Command::Stat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatIntent {
+    /// A path the user typed: navigate only when it is a folder
+    /// (Requirements 5.3, 5.4).
+    TypedPath,
+    /// The nearest existing ancestor of the folder that disappeared
+    /// (Requirements 7.1, 7.2).
+    Recovery {
+        /// The folder whose listing failed with `NotFound`.
+        missing: VfsPath,
+    },
+}
+
+/// One unit of work for the Command runner.
+///
+/// Every variant is plain data; the handles a runner needs stay in the runner.
+pub enum Command {
+    /// Read the Places the engine can start browsing from.
+    Roots,
+    /// Apply effects the frame reducer returned to the widgets.
+    RunFrameEffects(Vec<Effect>),
+    /// Start the Plugin_Runtime on a dedicated thread (Requirement 10.2).
+    StartPlugins {
+        /// The Plugin_Directory override list; empty means resolve them.
+        roots: Vec<PathBuf>,
+        /// The user plugin directory under the Config_Directory.
+        user_plugins: PathBuf,
+    },
+    /// Read Responses on the Async_Runtime and deliver each in receive order
+    /// (Requirement 10.8).
+    PumpResponses(Responses),
+    /// Open the Watch of the Location before listing it (Requirement 8.1).
+    OpenWatch {
+        /// The load generation the watch belongs to.
+        generation: u64,
+        /// The folder to watch.
+        path: VfsPath,
+    },
+    /// Close the open Watch, because the Shell left its Location
+    /// (Requirement 8.6).
+    CloseWatch {
+        /// The generation that replaced the watch's own.
+        generation: u64,
+    },
+    /// One page of a Location listing (Requirement 8.2).
+    ListPage {
+        /// The load generation the page belongs to.
+        generation: u64,
+        /// The listing epoch the page belongs to.
+        epoch: u64,
+        /// The folder to list.
+        path: VfsPath,
+        /// The cursor of the page; absent for the first page.
+        cursor: Option<String>,
+    },
+    /// One `stat` on the Async_Runtime (Requirements 5.3, 7.2).
+    Stat {
+        /// The path to examine.
+        path: VfsPath,
+        /// Why it is examined.
+        intent: StatIntent,
+    },
+    /// One page of an expanded folder's child listing (Requirement 13.1).
+    ListChild {
+        /// The load generation the page belongs to.
+        generation: u64,
+        /// The expanded folder's Session_Id.
+        dir: plugin_host::SessionId,
+        /// The folder to list.
+        path: VfsPath,
+        /// The cursor of the page; absent for the first page.
+        cursor: Option<String>,
+        /// Whether this listing re-opens a folder renamed while expanded, so
+        /// the template is told to stay expanded once its children arrive
+        /// (Requirement 13.6).
+        reopen: bool,
+    },
+    /// Run the view area's restore operations as widget tasks
+    /// (Requirement 12.1).
+    RunRestore(Vec<view_host::view_area::memory::RestoreOp>),
+    /// Create one folder with the name exactly as given (Requirement 18.2).
+    CreateDir {
+        /// The load generation the request belongs to.
+        generation: u64,
+        /// The folder to create inside.
+        parent: VfsPath,
+        /// The name, already trimmed by the frame and never normalised here.
+        name: String,
+    },
+    /// Rename one entry (Requirement 18.8).
+    Rename {
+        /// The load generation the request belongs to.
+        generation: u64,
+        /// The entry's path.
+        path: VfsPath,
+        /// The new name, exactly as given.
+        name: String,
+    },
+    /// Start one file operation and pump its events (Requirements 17.2, 17.3).
+    StartOperation {
+        /// The load generation the request belongs to.
+        generation: u64,
+        /// What the operation does.
+        request: engine_core::OperationRequest,
+        /// The token the task cancels the handle through (Requirement 17.9).
+        cancel: CancelToken,
+    },
+    /// Open one resolved path in its default application
+    /// (Requirement 22.1).
+    OpenInDefaultApp {
+        /// The path `Runtime::resolve` returned.
+        path: VfsPath,
+    },
+    /// Create the user plugin directory when it is missing, then open it in the
+    /// platform's default application (Requirement 12.8).
+    OpenPluginDirectory {
+        /// The user plugin directory under the Config_Directory.
+        directory: PathBuf,
+    },
+    /// Read the Settings_File (Requirement 23.3).
+    LoadSettings {
+        /// The file to read.
+        path: PathBuf,
+    },
+    /// Write the Settings_File by a temporary file and a rename
+    /// (Requirements 23.6, PD-9).
+    StoreSettings {
+        /// The file to write.
+        path: PathBuf,
+        /// The accepted values to write.
+        settings: crate::settings::Settings,
+        /// The write's position in the write order, so a write that finished
+        /// after a newer one cannot replace it.
+        seq: u64,
+    },
+}
+
+/// What a Command needs to reach the outside world.
+///
+/// The `Vfs` is the Shell's one engine and the `Handle` belongs to the
+/// Async_Runtime the Shell owns outside `AppState`. A raw platform handle and
+/// an `mlua::Lua` value never appear here (Requirement 2.9); the Opener is the
+/// only way a path is handed to the platform.
+#[derive(Clone)]
+pub struct RunnerCtx {
+    /// The engine every filesystem Command uses.
+    pub vfs: Arc<dyn Vfs>,
+    /// A handle onto the Shell's Async_Runtime.
+    pub handle: tokio::runtime::Handle,
+    /// The load generation of the Watch the Shell wants open.
+    ///
+    /// The task that owns the open `WatchHandle` selects on this value and on
+    /// the stream, so bumping it closes the previous watch promptly without
+    /// the `Update_Function` ever touching a handle (Requirement 8.6).
+    pub watch_generation: tokio::sync::watch::Sender<u64>,
+    /// Set by the operation task when it ends, so bounded teardown can wait
+    /// for its `Finished` without reading replies (Requirement 3.4).
+    pub operation_done: Arc<AtomicBool>,
+    /// The Opener every `OpenInDefaultApp` Command uses (Requirement 22.4).
+    pub opener: Arc<dyn crate::opener_impl::Opener>,
+}
+
+impl RunnerCtx {
+    /// Builds a context from the Shell's engine and runtime handle.
+    #[must_use]
+    pub fn new(vfs: Arc<dyn Vfs>, handle: tokio::runtime::Handle) -> Self {
+        let (watch_generation, _receiver) = tokio::sync::watch::channel(0);
+        Self {
+            vfs,
+            handle,
+            watch_generation,
+            operation_done: Arc::new(AtomicBool::new(true)),
+            opener: Arc::new(crate::opener_impl::SystemOpener),
+        }
+    }
+
+    /// Installs a different Opener, which the e2e suite does.
+    #[must_use]
+    pub fn with_opener(mut self, opener: Arc<dyn crate::opener_impl::Opener>) -> Self {
+        self.opener = opener;
+        self
+    }
+
+    /// Whether the last operation task has ended.
+    #[must_use]
+    pub fn operation_finished(&self) -> bool {
+        self.operation_done.load(Ordering::SeqCst)
+    }
+}
+
+/// Whether a watch task's generation was replaced before it started.
+///
+/// A `tokio::sync::watch` receiver starts at the version current when it
+/// subscribed, so a task that only waits for the next change would never close
+/// a watch that a newer `OpenWatch` or `CloseWatch` already replaced.
+fn superseded(changes: &tokio::sync::watch::Receiver<u64>, generation: u64) -> bool {
+    *changes.borrow() != generation
+}
+
+/// Makes sure `directory` exists, then hands it to the Opener
+/// (Requirement 12.8).
+///
+/// The Config_Directory is created lazily, so the user plugin directory may
+/// not exist yet when the Shell is asked to open it. Creating it keeps the
+/// request meaningful instead of failing with "no such file or directory";
+/// any failure to create or open it is reported to the user.
+fn open_plugin_directory(
+    directory: &Path,
+    opener: &dyn crate::opener_impl::Opener,
+) -> std::result::Result<(), crate::opener_impl::OpenError> {
+    use crate::opener_impl::OpenError;
+
+    std::fs::create_dir_all(directory)
+        .map_err(|error| OpenError::new(format!("{}: {error}", directory.display())))?;
+    let path = VfsPath::new(ProviderId::new(crate::engine::PROVIDER_ID), directory)
+        .map_err(|error| OpenError::new(format!("{}: {error}", directory.display())))?;
+    opener.open(&path)
+}
+
+/// Runs one Command on the Async_Runtime and sends what it produced to `sink`.
+///
+/// The call itself only spawns: it makes no filesystem call and returns at
+/// once, so the caller may be the UI thread. The work runs on the runtime's
+/// worker and blocking threads, except `StartPlugins`, which uses a dedicated
+/// `std::thread` because `Runtime::start` blocks (Requirement 10.2).
+pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
+    match command {
+        Command::Roots => {
+            ctx.handle.spawn(async move {
+                let roots = ctx.vfs.roots().await;
+                let _ = sink.send(Msg::Reply(Reply::Roots(roots)));
+            });
+        }
+        Command::StartPlugins {
+            roots,
+            user_plugins,
+        } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let handle = ctx.handle.clone();
+            let failure = sink.clone();
+            let spawned = std::thread::Builder::new()
+                .name("morph-plugin-start".to_owned())
+                .spawn(move || {
+                    let config = RuntimeConfig {
+                        plugin_roots: crate::config::plugin_directories(&roots, &user_plugins),
+                        fs: Some(FsAccess { vfs, handle }),
+                        ..RuntimeConfig::default()
+                    };
+                    let (runtime, responses) = plugin_host::Runtime::start(config);
+                    let _ = sink.send(Msg::Reply(Reply::PluginsStarted {
+                        runtime: Box::new(runtime),
+                        responses,
+                    }));
+                });
+            if let Err(error) = spawned {
+                let _ = failure.send(Msg::Reply(Reply::CommandFailed {
+                    what: format!("starting the plugin thread: {error}"),
+                }));
+            }
+        }
+        Command::PumpResponses(mut responses) => {
+            ctx.handle.spawn(async move {
+                while let Some(response) = responses.recv().await {
+                    if sink.send(Msg::Response(response)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Command::OpenWatch { generation, path } => {
+            // Subscribe before the bump, and check the generation once the task
+            // runs: a task that subscribed after a later bump would never see a
+            // change and would stream its folder forever (a leaked watch).
+            let changes = ctx.watch_generation.subscribe();
+            let _ = ctx.watch_generation.send_replace(generation);
+            ctx.handle.spawn(async move {
+                let mut changes = changes;
+                if superseded(&changes, generation) {
+                    return;
+                }
+                let options = WatchOptions {
+                    recursive: false,
+                    debounce_ms: None,
+                };
+                let mut handle = match ctx.vfs.watch(&path, options).await {
+                    Ok(handle) => {
+                        let _ = sink.send(Msg::Reply(Reply::WatchOpened {
+                            generation,
+                            result: Ok(()),
+                        }));
+                        handle
+                    }
+                    Err(error) => {
+                        let _ = sink.send(Msg::Reply(Reply::WatchOpened {
+                            generation,
+                            result: Err(error),
+                        }));
+                        return;
+                    }
+                };
+
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = changes.changed() => {
+                            if changed.is_err() || *changes.borrow() != generation {
+                                break;
+                            }
+                        }
+                        event = handle.next() => match event {
+                            Some(Ok(event)) => {
+                                let message = Msg::Reply(Reply::WatchEvent { generation, event });
+                                if sink.send(message).is_err() {
+                                    break;
+                                }
+                            }
+                            // The stream may still produce events, so keep
+                            // reading (Requirement 8.12).
+                            Some(Err(error)) => {
+                                eprintln!("morph: the watch reported an error: {error}");
+                            }
+                            None => {
+                                let _ = sink.send(Msg::Reply(Reply::WatchEnded { generation }));
+                                break;
+                            }
+                        },
+                    }
+                }
+                handle.close();
+            });
+        }
+        Command::CloseWatch { generation } => {
+            // Any live watch task sees a generation other than its own and
+            // drops its handle, which releases the OS watch.
+            let _ = ctx.watch_generation.send_replace(generation);
+        }
+        Command::ListPage {
+            generation,
+            epoch,
+            path,
+            cursor,
+        } => {
+            ctx.handle.spawn(async move {
+                let options = engine_core::ListOptions {
+                    include_hidden: true,
+                    cursor,
+                    ..engine_core::ListOptions::default()
+                };
+                let result = ctx.vfs.list(&path, options).await;
+                let _ = sink.send(Msg::Reply(Reply::Listed {
+                    generation,
+                    epoch,
+                    path,
+                    result,
+                }));
+            });
+        }
+        Command::Stat { path, intent } => {
+            ctx.handle.spawn(async move {
+                let result = ctx.vfs.stat(&path).await;
+                let _ = sink.send(Msg::Reply(Reply::Stat {
+                    path,
+                    intent,
+                    result,
+                }));
+            });
+        }
+        Command::ListChild {
+            generation,
+            dir,
+            path,
+            cursor,
+            reopen,
+        } => {
+            ctx.handle.spawn(async move {
+                let options = engine_core::ListOptions {
+                    include_hidden: true,
+                    cursor,
+                    ..engine_core::ListOptions::default()
+                };
+                let result = ctx.vfs.list(&path, options).await;
+                let _ = sink.send(Msg::Reply(Reply::ChildListed {
+                    generation,
+                    dir,
+                    path,
+                    reopen,
+                    result,
+                }));
+            });
+        }
+        Command::CreateDir {
+            generation,
+            parent,
+            name,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = ctx.vfs.create_dir(&parent, &name).await;
+                let _ = sink.send(Msg::Reply(Reply::Created {
+                    generation,
+                    name,
+                    result,
+                }));
+            });
+        }
+        Command::Rename {
+            generation,
+            path,
+            name,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = ctx.vfs.rename(&path, &name).await;
+                let _ = sink.send(Msg::Reply(Reply::Renamed {
+                    generation,
+                    path,
+                    result,
+                }));
+            });
+        }
+        Command::StartOperation {
+            generation,
+            request,
+            cancel,
+        } => {
+            ctx.operation_done.store(false, Ordering::SeqCst);
+            let done = Arc::clone(&ctx.operation_done);
+            ctx.handle.spawn(async move {
+                let mut handle = match ctx.vfs.start(request).await {
+                    Ok(handle) => {
+                        let _ = sink.send(Msg::Reply(Reply::OperationStarted {
+                            generation,
+                            result: Ok(()),
+                        }));
+                        handle
+                    }
+                    Err(error) => {
+                        let _ = sink.send(Msg::Reply(Reply::OperationStarted {
+                            generation,
+                            result: Err(error),
+                        }));
+                        done.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                };
+
+                // One task owns the handle from `start` until `next` returns
+                // `None`, because dropping it cancels the operation
+                // (Requirement 17.3). After a cancel the task keeps reading
+                // until `Finished`, so the engine's rollback completes
+                // (Requirement 17.9).
+                let mut cancel_requested = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled(), if !cancel_requested => {
+                            cancel_requested = true;
+                            handle.cancel();
+                        }
+                        event = handle.next() => match event {
+                            Some(event) => {
+                                let finished =
+                                    matches!(event, engine_core::OperationEvent::Finished(_));
+                                let message = Msg::Reply(Reply::OperationEvent {
+                                    generation,
+                                    event,
+                                });
+                                if sink.send(message).is_err() {
+                                    break;
+                                }
+                                if finished {
+                                    break;
+                                }
+                            }
+                            None => break,
+                        },
+                    }
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+        }
+        Command::OpenInDefaultApp { path } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = ctx.opener.open(&path);
+                let _ = sink.send(Msg::Reply(Reply::Opened { path, result }));
+            });
+        }
+        Command::OpenPluginDirectory { directory } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = open_plugin_directory(&directory, ctx.opener.as_ref());
+                let _ = sink.send(Msg::Reply(Reply::PluginDirectoryOpened { result }));
+            });
+        }
+        Command::LoadSettings { path } => {
+            ctx.handle.spawn_blocking(move || {
+                let outcome = crate::update::settings::load(&path);
+                let _ = sink.send(Msg::Reply(Reply::SettingsLoaded { outcome }));
+            });
+        }
+        Command::StoreSettings {
+            path,
+            settings,
+            seq,
+        } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = crate::update::settings::store(&path, &settings, seq)
+                    .map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::SettingsStored { result }));
+            });
+        }
+        // Frame effects and restore operations are Iced widget tasks
+        // (`view_host::run_effects`, `restore_task`): the Iced wiring and the
+        // headless driver run them, so reaching the runner is a wiring bug.
+        Command::RunFrameEffects(_) | Command::RunRestore(_) => {
+            debug_assert!(false, "a widget task reached the Command runner");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use engine_core::ProviderId;
+    use engine_fs_local::provider::LocalFs;
+    use engine_fs_local::testing::FakePlatform;
+
+    use super::*;
+
+    /// A provider over the Fake_Provider, so the test touches no real disk.
+    fn fake_provider() -> Arc<dyn Vfs> {
+        let platform = FakePlatform::builder().dir("home").build();
+        Arc::new(LocalFs::new(
+            ProviderId::new(crate::engine::PROVIDER_ID),
+            Arc::new(platform),
+        ))
+    }
+
+    /// A watch task that subscribed before a newer generation replaced it must
+    /// not stream: the receiver it holds starts at the version the newer
+    /// `OpenWatch` or `CloseWatch` already left behind.
+    #[test]
+    fn a_generation_replaced_before_the_task_ran_is_superseded() {
+        let (generations, watcher) = tokio::sync::watch::channel(0u64);
+        let _ = generations.send_replace(2);
+
+        assert!(
+            superseded(&watcher, 1),
+            "the older generation is superseded"
+        );
+        assert!(!superseded(&watcher, 2), "the current generation is not");
+    }
+
+    /// `Command::Roots` runs on the Async_Runtime and answers with the
+    /// provider's roots.
+    #[test]
+    fn roots_runs_on_the_runtime_and_replies() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        let (sink, mut replies) = tokio::sync::mpsc::unbounded_channel();
+
+        run(
+            Command::Roots,
+            RunnerCtx::new(fake_provider(), runtime.handle().clone()),
+            sink,
+        );
+
+        let message = runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), replies.recv()).await })
+            .expect("a reply within the timeout")
+            .expect("one message");
+
+        match message {
+            Msg::Reply(Reply::Roots(Ok(roots))) => {
+                assert!(!roots.is_empty(), "the fake provider reports no roots");
+            }
+            Msg::Reply(Reply::Roots(Err(error))) => panic!("roots failed: {error:?}"),
+            Msg::Reply(Reply::CommandFailed { what }) => panic!("the task failed: {what}"),
+            _ => panic!("the runner answered with an unexpected message"),
+        }
+    }
+}

@@ -18,7 +18,10 @@
 #![deny(missing_docs)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod bounded_read;
 mod bridge;
+#[cfg(feature = "test-hooks")]
+pub use bounded_read::test_hooks as bounded_read_hooks;
 pub mod budget;
 mod choice;
 mod contract;
@@ -55,7 +58,7 @@ pub use diagnostics::{Diagnostic, Severity};
 pub use discovery::{DiscoveredPlugin, Discovery, discover};
 pub use error::RuntimeError;
 pub use instance::ViewInstanceId;
-pub use location::LocationEvent;
+pub use location::{LocationEntries, LocationEvent};
 pub use manifest::{
     API_MAJOR, Manifest, ParsedManifest, PluginId, UnknownKey, parse_manifest, serialize_manifest,
 };
