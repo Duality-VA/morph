@@ -31,8 +31,7 @@ use crate::update::tree;
 
 /// Handles every `LocationEvent` a Location_API call or a `Response` returned.
 ///
-/// The arms a later task owns are dropped silently; no arm changes `AppState`
-/// until its feature lands.
+/// An event the Shell has no use for is ignored.
 pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) -> Vec<Command> {
     let mut commands = Vec::new();
     for event in events {
@@ -97,6 +96,12 @@ pub fn switch_view(state: &mut AppState, id: &ViewChoiceId) -> Vec<Command> {
 /// `choose_view` emits no `ViewChosen`, so the switcher would otherwise keep
 /// the previous view checked.
 pub(crate) fn choose_address(state: &mut AppState, address: &ViewAddress) -> Vec<Command> {
+    // The switcher's active row is clickable, so re-choosing the view on screen
+    // is reachable. The host answers that with no events; tearing the template
+    // down here would leave the pane with nothing to render, because no
+    // `Rendered` follows to build a new one.
+    let was_active = state.active_view.as_ref() == Some(address);
+
     let events = match state.plugin.as_mut() {
         Some(plugin) => match plugin.choose_view(address) {
             Ok(events) => events,
@@ -105,6 +110,10 @@ pub(crate) fn choose_address(state: &mut AppState, address: &ViewAddress) -> Vec
         },
         None => return Vec::new(),
     };
+
+    if was_active && events.is_empty() {
+        return Vec::new();
+    }
 
     state.active_view = Some(address.clone());
     state.active_instance = None;
@@ -311,11 +320,23 @@ pub(crate) fn discard_template(state: &mut AppState) {
     if let Some(template) = state.template.take() {
         template.discard();
     }
-    let expanded: Vec<HostSessionId> = state.expanded.iter().cloned().collect();
+    // The host owns the entry model, so its expanded folders have to go too:
+    // dropping only the Shell's copy would leave `Runtime::entries()` reporting
+    // children of folders that are no longer expanded, and the next rebuild
+    // would put them straight back into the store (Requirement 13.7).
+    let expanded: Vec<HostSessionId> = std::mem::take(&mut state.expanded).into_iter().collect();
+    if !expanded.is_empty()
+        && let Some(plugin) = state.plugin.as_mut()
+    {
+        for folder in &expanded {
+            // An ended Location_Session has no folders left to collapse, and
+            // the store is dropped below either way.
+            let _ = plugin.collapse(folder);
+        }
+    }
     for folder in expanded {
         state.store.drop_children(&SessionId::from(folder));
     }
-    state.expanded.clear();
 }
 
 /// Applies every `TemplateOutput` a template returned.

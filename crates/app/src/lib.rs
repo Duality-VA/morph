@@ -5,11 +5,6 @@
 //! drive the `Update_Function` headlessly (`view_host` already depends on Iced,
 //! so the library carries no Iced-free constraint beyond the reducer itself).
 
-// The engine, plugin-host and view-host dependencies are declared now because the
-// workspace-wide `unused_crate_dependencies` lint requires each one to be listed
-// from the moment it is needed; the wiring tasks below consume them.
-#![allow(unused_crate_dependencies)]
-
 pub mod app;
 pub mod command;
 pub mod config;

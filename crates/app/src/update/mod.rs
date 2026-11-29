@@ -54,8 +54,8 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
             }
         }
         Msg::Template(message) => views::template_message(state, message),
-        // The Iced wiring stops the loop on a close request; task 19.1 turns
-        // this into the bounded teardown.
+        // The window loop sets `now` on every tick so raised notices and the
+        // listing's pending clock advance (Requirement 2.5).
         Msg::Lifecycle(Lifecycle::Tick(now)) => {
             state.now = now;
             Vec::new()
@@ -236,7 +236,8 @@ pub fn deliver_action(state: &mut AppState, action: view_model::action::Action) 
     views::deliver(state, action)
 }
 
-/// Folds a frame message through the reducer, for the harness and later tasks.
+/// Folds a frame message through the reducer, for the harness and the pure
+/// reducer tests.
 #[must_use]
 pub fn reduce_frame(state: &mut AppState, message: FrameMessage) -> Vec<Effect> {
     view_host::reduce(&mut state.frame, message)

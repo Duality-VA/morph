@@ -4,7 +4,10 @@
 //! The reads and writes happen in the Command runner; this module decides what
 //! they mean, and it is the only place the in-memory and stored settings meet.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use view_host::frame::notify::NotificationSpec;
 use view_host::{DisplaySettings, HostUpdate};
@@ -15,6 +18,16 @@ use crate::message::LoadOutcome;
 use crate::settings::{self, Settings};
 use crate::state::AppState;
 use crate::update::apply_host_update;
+
+/// The sequence number the next write takes, so the caller's writes have an
+/// order even though they run on different blocking threads.
+static ISSUED: AtomicU64 = AtomicU64::new(0);
+
+/// The newest write each Settings_File holds, and the lock that serialises the
+/// writes themselves. Both are keyed by path, so two Shells writing different
+/// files never wait for each other.
+static WRITES: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Reads the Settings_File and recovers a damaged one (Requirements 23.4,
 /// 23.5).
@@ -43,19 +56,35 @@ pub fn load(path: &Path) -> LoadOutcome {
 /// Writes the Settings_File through a temporary file and a rename
 /// (Requirement 23.6, PD-9).
 ///
+/// Writes are serialised and each carries the sequence number it was issued
+/// with, because a display change can issue a second write while the first is
+/// still running: without the lock both would build the same `<name>.tmp`, and
+/// without the sequence the write that finished last would win even when it
+/// carried the older value. A write older than the one already on disk is
+/// dropped, so the file always ends up with the newest accepted value.
+///
 /// # Errors
 ///
 /// Returns the platform error when the directory, the temporary file or the
 /// rename fails. A failed rename removes the temporary file, so the old file
 /// is left intact.
-pub fn store(path: &Path, settings: &Settings) -> std::io::Result<()> {
+pub fn store(path: &Path, settings: &Settings, seq: u64) -> std::io::Result<()> {
+    let mut written = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    if written.get(path).is_some_and(|newest| seq < *newest) {
+        // A newer write already landed; this one is older than the file.
+        return Ok(());
+    }
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let temporary = temporary(path);
     std::fs::write(&temporary, settings::print(settings))?;
     match std::fs::rename(&temporary, path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            written.insert(path.to_path_buf(), seq);
+            Ok(())
+        }
         Err(error) => {
             let _ = std::fs::remove_file(&temporary);
             Err(error)
@@ -64,6 +93,9 @@ pub fn store(path: &Path, settings: &Settings) -> std::io::Result<()> {
 }
 
 /// The `<name>.tmp` file the writer renames over the target.
+///
+/// The name is fixed because [`WRITES`] serialises the writers: only one of
+/// them owns the temporary file at a time.
 fn temporary(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".tmp");
@@ -154,6 +186,7 @@ fn store_if_changed(state: &mut AppState) -> Vec<Command> {
     vec![Command::StoreSettings {
         path: state.config_dir.settings_file.clone(),
         settings: state.settings.clone(),
+        seq: ISSUED.fetch_add(1, Ordering::SeqCst) + 1,
     }]
 }
 
@@ -175,4 +208,53 @@ fn warn(state: &mut AppState, text: String) -> Vec<Command> {
             raised_at: state.now,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{ThemeSetting, parse};
+    use tempfile::TempDir;
+
+    fn themed(theme: ThemeSetting) -> Settings {
+        Settings {
+            theme,
+            ..Settings::default()
+        }
+    }
+
+    /// A second display change can issue its write while the first is still
+    /// running. The writes are serialised and ordered, so a write that finishes
+    /// after a newer one does not put the older value back
+    /// (Requirement 23.6).
+    #[test]
+    fn a_write_older_than_the_file_is_dropped() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("settings.toml");
+        let first = ISSUED.fetch_add(2, Ordering::SeqCst) + 1;
+
+        store(&path, &themed(ThemeSetting::Dark), first).expect("the first write");
+        store(&path, &themed(ThemeSetting::Light), first + 1).expect("the second write");
+        store(&path, &themed(ThemeSetting::System), first).expect("the stale write");
+
+        let text = std::fs::read_to_string(&path).expect("the settings file");
+        assert_eq!(
+            parse(&text).expect("the file parses").theme,
+            ThemeSetting::Light,
+            "the newest write is the one on disk"
+        );
+    }
+
+    /// The temporary file is gone after a successful write.
+    #[test]
+    fn a_successful_write_leaves_no_temporary_file() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("settings.toml");
+        let seq = ISSUED.fetch_add(1, Ordering::SeqCst) + 1;
+
+        store(&path, &themed(ThemeSetting::Dark), seq).expect("the write");
+
+        assert!(path.is_file(), "the settings file exists");
+        assert!(!temporary(&path).exists(), "the temporary file is renamed");
+    }
 }

@@ -97,8 +97,6 @@ impl Shell {
 }
 
 /// The Iced message: the cloneable half of `Msg` plus the Command queue.
-///
-/// A template message joins this enum with the template slot in task 10.3.
 #[derive(Clone)]
 enum Message {
     /// A message from the frame.
@@ -339,7 +337,7 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
     let shell = Arc::new(Shell::new(&startup)?);
     let bootstrap = Arc::clone(&shell);
 
-    iced::application(
+    let outcome = iced::application(
         move || {
             let mut app = App::new(Arc::clone(&bootstrap));
             let boot = crate::update::startup(&mut app.state);
@@ -368,12 +366,13 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
     })
     .exit_on_close_request(false)
     .run()
-    .map_err(|error| anyhow::anyhow!("the window loop failed: {error}"))?;
+    .map_err(|error| anyhow::anyhow!("the window loop failed: {error}"));
 
-    // The Async_Runtime shuts down with its own 1-second timeout once the
-    // plugin and operation waits have ended (Requirement 3.3, PD-1).
+    // The Async_Runtime shuts down with its own budget once the plugin and
+    // operation waits have ended (Requirement 3.3, PD-1), whether the window
+    // loop ended cleanly or reported a failure.
     if let Some(runtime) = shell.take_runtime() {
-        runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+        runtime.shutdown_timeout(crate::update::teardown::Budget::default().runtime);
     }
-    Ok(())
+    outcome
 }

@@ -729,7 +729,6 @@ impl Runtime {
         }
     }
 
-    /// The offered views of the open Location_Session, score descending.
     /// Every live entry of the open Location_Session, hidden entries included.
     ///
     /// The Shell uses this to fill the template's `Entry_Store` and to map an

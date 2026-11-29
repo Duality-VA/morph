@@ -23,7 +23,7 @@ grows later, the earlier task says so (for example "task 2.7 adds `config_dir`")
 `Reply`, `Lifecycle` and `Msg` grow by one set of variants per feature task, so the Command
 runner never contains an arm for work that does not exist yet. The e2e test modules are the
 one exception to "created by the task that fills them": task 2.10 creates every module file
-named in this plan as an empty stub and declares it in `tests/e2e/main.rs`, so later test
+named in this plan as an empty stub and declares it in `crates/app/tests/e2e/main.rs`, so later test
 tasks edit only their own file and never share `main.rs`.
 
 Tests that a requirement mandates are required (no `*`). They are the six "FOR ALL"
@@ -109,7 +109,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
 
 - [ ] 2. App crate skeleton, state and test harness
   - [x] 2.1 Split `crates/app` into a library and a binary (new `crates/app/src/lib.rs`, `main.rs`)
-    - `lib.rs` holds every module added later; `main.rs` stays a thin binary that calls into the library; the package name stays `morph`, so `tests/e2e/` can import the `morph` library target
+    - `lib.rs` holds every module added later; `main.rs` stays a thin binary that calls into the library; the package name stays `morph`, so `crates/app/tests/e2e/` can import the `morph` library target
     - `lib.rs` carries a `//!` doc and re-exports nothing yet; later tasks add `pub mod` lines
     - _Requirements: 26.17, 26.18_
   - [x] 2.2 Add the first shell dependencies (`Cargo.toml`, `crates/app/Cargo.toml`)
@@ -158,9 +158,9 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - The Frame shows the loading state; the default close behaviour stays until task 19.1 replaces it
     - `anyhow` appears only in `main.rs` and `app.rs`
     - _Requirements: 2.1, 2.5, 5.2, 27.4_
-  - [x] 2.10 Add the `e2e` test target with the Headless_Driver and the Recording_Vfs (`crates/app/Cargo.toml`, new `tests/e2e/main.rs`, `tests/e2e/support/mod.rs`, `support/recording_vfs.rs`, `support/driver.rs`)
-    - `[[test]] name = "e2e" path = "../../tests/e2e/main.rs"`; dev-dependencies `async-trait`, `tempfile`, `proptest` from the workspace, `engine-fs-local` with its `testing` feature, `plugin-host` with `test-hooks`, and `tokio` with `macros`
-    - `tests/e2e/main.rs` declares, and this task creates as empty files each holding a `//!` line naming the task that fills it, these modules: `startup`, `prop_store`, `navigation_rules`, `recovery`, `prop_filters`, `filter_rules`, `views`, `diagnostics`, `tree`, `fields`, `prop_selection`, `selection_rules`, `prop_select_all`, `clipboard_rules`, `prop_queue`, `prop_cut_remainder`, `prop_names`, `operation_rules`, `opener`, `settings`, `teardown`, `scenario_navigation`, `scenario_hidden_filter`, `scenario_multi_select`, `scenario_copy_paste`, `scenario_cut_paste`, `scenario_rename_new_folder`, `scenario_delete`, `scenario_external_create`, `scenario_no_permission`, `scenario_render_raises`, `scenario_renamed_expanded`, `scenario_recording`
+  - [x] 2.10 Add the `e2e` test target with the Headless_Driver and the Recording_Vfs (`crates/app/Cargo.toml`, new `crates/app/tests/e2e/main.rs`, `crates/app/tests/e2e/support/mod.rs`, `support/recording_vfs.rs`, `support/driver.rs`)
+    - `[[test]] name = "e2e" path = "tests/e2e/main.rs"`; dev-dependencies `async-trait`, `tempfile`, `proptest` from the workspace, `engine-fs-local` with its `testing` feature, `plugin-host` with `test-hooks`, and `tokio` with `macros`
+    - `crates/app/tests/e2e/main.rs` declares, and this task creates as empty files each holding a `//!` line naming the task that fills it, these modules: `startup`, `prop_store`, `navigation_rules`, `recovery`, `prop_filters`, `filter_rules`, `views`, `diagnostics`, `tree`, `fields`, `prop_selection`, `selection_rules`, `prop_select_all`, `clipboard_rules`, `prop_queue`, `prop_cut_remainder`, `prop_names`, `operation_rules`, `opener`, `settings`, `teardown`, `scenario_navigation`, `scenario_hidden_filter`, `scenario_multi_select`, `scenario_copy_paste`, `scenario_cut_paste`, `scenario_rename_new_folder`, `scenario_delete`, `scenario_external_create`, `scenario_no_permission`, `scenario_render_raises`, `scenario_renamed_expanded`, `scenario_recording`
     - `RecordingVfs<V: Vfs>` is `#[async_trait]`, records `std::thread::current().id()` on every `Vfs` method (and on its watch and operation streams), and names any call made on the driving thread
     - `HeadlessDriver` owns an `AppState`, sends `Msg`s to `update` on the driving thread, runs Commands on a tokio runtime, records `Command::RunFrameEffects` instead of running them, and feeds replies back; it has constructors for the Fake_Provider (`LocalFs` over `FakePlatform`) and for a `tempfile` directory, each with a temporary Config_Directory
     - Smoke test: build a driver over the Fake_Provider, send one Frame message, and assert that the Recording_Vfs saw no call on the driving thread; `crates/view-model/tests/dependency_direction.rs` still passes
@@ -176,14 +176,14 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - `Startup.plugin_dirs` replaces the list for tests, with no compile-time switch
     - The resolver is called only from the start thread of task 4.2, because `current_exe()` reads the filesystem on Linux
     - _Requirements: 10.1, 10.6_
-  - [x] 4.2 Start the plugins and pump Responses (`command.rs`, `message.rs`, `update/mod.rs`, new `update/plugins.rs`, new `update/views.rs`, `tests/e2e/support/driver.rs`)
+  - [x] 4.2 Start the plugins and pump Responses (`command.rs`, `message.rs`, `update/mod.rs`, new `update/plugins.rs`, new `update/views.rs`, `crates/app/tests/e2e/support/driver.rs`)
     - Boot issues `Command::StartPlugins`; the runner calls `plugin_host::Runtime::start` on a dedicated `std::thread` with every Plugin_Directory (missing ones included) as `RuntimeConfig::plugin_roots` and `RuntimeConfig::fs` set to `FsAccess { vfs, handle }` built from the same `Arc<dyn Vfs>` and `Handle`
     - `Reply::PluginsStarted { runtime, responses }` moves the Runtime into `state.plugin` and sets `PluginPhase::Ready`; `update` returns `Command::PumpResponses(responses)`, a runner task that yields one `Msg::Response` per `Response` in receive order
     - `Msg::Response` goes to `Runtime::observe`; the returned `LocationEvent`s go to one dispatcher, `handle_location_events` in `update/views.rs`, whose arms later tasks fill in (the enum is `#[non_exhaustive]`, so it keeps a wildcard arm)
     - The Frame keeps the loading state until `Ready`; `AppState` exposes the readiness gate that task 6.4 uses before it opens the first Location_Session
     - The driver accepts Fixture_Plugin directories through `Startup.plugin_dirs` and runs the Response_Pump
     - _Requirements: 2.7, 2.10, 10.2, 10.8, 10.9, 10.10_
-  - [x] 4.3 Write the plugin start tests (`tests/e2e/startup.rs`, new `tests/e2e/fixtures/plugins/`)
+  - [x] 4.3 Write the plugin start tests (`crates/app/tests/e2e/startup.rs`, new `crates/app/tests/e2e/fixtures/plugins/`)
     - Create the Fixture_Plugin `fixture-list` and a duplicate-id copy in a second directory
     - A missing Plugin_Directory adds an `Info` runtime diagnostic and no error; a duplicate id keeps the first and files a diagnostic; the Runtime reaches `AppState` only through `PluginsStarted`; Responses arrive in receive order
     - _Requirements: 10.2, 10.3, 10.4, 10.6, 10.8, 10.10_
@@ -210,7 +210,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - `RescanRequired` is applied, the Location is listed again, and the store is rebuilt when that listing completes (Requirement 8.10), not at the `apply_event` return (see the note on 8.5 vs 8.10); no separate child clearing
     - A stream that returns `None` without a Shell close sends `WatchState::NotLive` and lists the Location again; `Some(Err(_))` is logged and polling continues
     - _Requirements: 8.4, 8.10, 8.11, 8.12, 8.13, 8.15_
-  - [x] 5.5 Write the Shell_Entry_List property test (`tests/e2e/prop_store.rs`)
+  - [x] 5.5 Write the Shell_Entry_List property test (`crates/app/tests/e2e/prop_store.rs`)
     - **Property 4: Shell_Entry_List equivalence under interleaving**; required because 8.14 is a "FOR ALL" criterion
     - Over the Fake_Provider with a plugin Runtime that loads no plugins; sort before comparing; a page applied after `Removed`, or after the `old_id` of a `Renamed`, never resurrects the entry; the store holds exactly the Visible subset
     - **Validates: Requirements 8.4, 8.5, 8.14**
@@ -234,7 +234,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - Once both `Roots` has replied and the plugin readiness gate is open, navigate to Home; if there is no Home root, or the first listing of Home fails, navigate to the first other root
     - On window focus (a new `Lifecycle` variant from an Iced window-event subscription), call `roots()` again and send `Places` only when the result differs; a `roots()` failure keeps the old Places and raises a notification
     - _Requirements: 2.2, 2.3, 6.1, 6.2, 6.3, 6.4, 10.10_
-  - [x] 6.5 Write the navigation and startup tests (`tests/e2e/navigation_rules.rs`)
+  - [x] 6.5 Write the navigation and startup tests (`crates/app/tests/e2e/navigation_rules.rs`)
     - Home is chosen when present; the fallback applies when there is no Home root and when listing Home fails
     - Same-location is a Refresh without `Navigated`; the Frame's `can_go_back` and `can_go_forward` follow the Shell's stacks
     - Typed-path rejections carry the right reason (empty, invalid path, `stat` error, not a folder); Places are re-sent on focus only when they change; a `roots()` failure keeps the old Places
@@ -250,7 +250,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - **Property 3: Nearest existing directory ancestor**
     - Would otherwise cover 7.2, which the required test of task 7.3 covers instead
     - **Validates: Requirements 7.2**
-  - [x] 7.3 Write the recovery test (`tests/e2e/recovery.rs`)
+  - [x] 7.3 Write the recovery test (`crates/app/tests/e2e/recovery.rs`)
     - Delete the Location from outside on the Fake_Provider; the Shell moves to the parent, raises the notification and records a new History entry; a deeper missing chain moves to the nearest existing ancestor
     - _Requirements: 7.1, 7.2, 7.3, 7.4_
 
@@ -262,10 +262,10 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - Update `state.filters`, pass them to `Runtime::set_filters` (an `Err` for no open session is ignored), and call `rebuild_store` from the Shell_Entry_List, with no filesystem call; `rebuild_store` already sends the `Listing` item count
     - Task 18.3 stores the show-hidden flag in the Settings_File
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.6_
-  - [x] 9.2 Write the store-equals-data test (`tests/e2e/prop_filters.rs`, new `tests/e2e/fixtures/plugins/data-probe/`)
+  - [x] 9.2 Write the store-equals-data test (`crates/app/tests/e2e/prop_filters.rs`, new `crates/app/tests/e2e/fixtures/plugins/data-probe/`)
     - Required because 9.8 is a "FOR ALL" criterion; the plugin-host side is the property of task 1.2. For any Shell_Entry_List and Filters, the Entry_Store's ids equal the `data.entries` ids the `data-probe` Fixture_Plugin received (read with `Runtime::test_data`), and each folder's stored children equal its `data.children`
     - _Requirements: 9.8, 9.6_
-  - [x] 9.3 Write the hidden and filter tests (`tests/e2e/filter_rules.rs`)
+  - [x] 9.3 Write the hidden and filter tests (`crates/app/tests/e2e/filter_rules.rs`)
     - Hidden entries are in the Shell_Entry_List and out of the store while show-hidden is off; both rules combine; the `Listing` count equals the visible location entries; no filesystem call runs while toggling
     - A navigation clears the name filter and keeps show-hidden (9.9), and the Frame's filter text is cleared by `Navigated`
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.9_
@@ -285,7 +285,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - `refresh(store, selection)` runs inside `rebuild_store`; `discard` runs inside `leave_location` and on a view change; `Msg::Template` goes to `TemplateState::update`
     - A `TemplateOutput` dispatcher handles `Frame` (to `reduce`) and `Note` (to a diagnostic); later tasks fill in the `Action`, `Selection`, `Expand` and `Collapse` arms
     - _Requirements: 11.6, 11.7, 11.8, 11.9_
-  - [x] 10.4 Write the view tests (`tests/e2e/views.rs`, new `tests/e2e/fixtures/plugins/two-views/`)
+  - [x] 10.4 Write the view tests (`crates/app/tests/e2e/views.rs`, new `crates/app/tests/e2e/fixtures/plugins/two-views/`)
     - `Views` keeps the offered order and titles and sets `active`; an unknown `SwitchView` id changes nothing; after a switch the switcher shows the new view as active; a remembered view returns on re-open; `create`, `keep` and `discard` happen at the right points
     - _Requirements: 10.5, 11.1, 11.2, 11.4, 11.6, 11.7, 11.9_
 
@@ -300,7 +300,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - `HostRequest::OpenDiagnostics` sends `HostUpdate::Diagnostics` with one `DiagnosticRow` per diagnostic and sets `diagnostics_open`; while it is open and the set changed, send a fresh `Diagnostics`
     - `RetryPlugin` finds the `PluginId` by `as_str()` and calls `Runtime::reload` directly from `update` (a non-blocking Location_API method per Requirement 2.6), with no Command; `UseDefaultExplorer` calls `choose_view` for the highest-scoring offered `default-explorer` view, if one is offered
     - _Requirements: 12.5, 12.6, 12.7, 12.12, 12.13_
-  - [x] 11.3 Write the action and diagnostics tests (`tests/e2e/diagnostics.rs`)
+  - [x] 11.3 Write the action and diagnostics tests (`crates/app/tests/e2e/diagnostics.rs`)
     - An `Info` diagnostic adds nothing to the count; `OpenDiagnostics` fills the drawer; a new diagnostic refreshes the open drawer; an unknown `host.*` action is dropped with the host's diagnostic and no further update; a `deliver_action` error files a `Warning`; `UseDefaultExplorer` with no such view changes nothing
     - _Requirements: 10.3, 12.5, 12.7, 12.10, 12.11, 12.12, 12.13_
 
@@ -312,7 +312,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - After `apply_event`, `drop_children` for every expanded id no longer in `Runtime::entries()`; a `Renamed` expanded folder gets its new id by `Entry.id`, is listed again at `new_entry.path` through `add_child_page` under the new id, and then receives `TemplateMessage::ChevronToggled(new id)` so it stays expanded
     - No watch on an expanded folder; leaving the Location is already handled by task 5.3
     - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.8_
-  - [x] 12.2 Write the tree tests (`tests/e2e/tree.rs`)
+  - [x] 12.2 Write the tree tests (`crates/app/tests/e2e/tree.rs`)
     - A collapse drops nested children, also when `Runtime::collapse` returns an `Err`; the 16-level refusal and a listing error each file one `Warning` naming the folder and leave other rows unchanged; a removed expanded folder loses its children; a renamed expanded folder keeps its children under the new id
     - _Requirements: 13.2, 13.3, 13.4, 13.5, 13.6_
 
@@ -322,7 +322,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - `LocationEvent::ScrapeProgress { instance, progress, .. }` sends `HostUpdate::Scrape(Some(ScrapeStatus { view_title, done, total }))`, with `view_title` from the `ViewInfo` of `Runtime::views()` for that instance's address and the `u32` counters widened to `u64`; once `progress.stopped` is `Some` and the final `Fields` batch is applied, send `Scrape(None)`
     - `rebuild_store` drops the stored values of every id missing from `Runtime::entries()`, and `leave_location` discards the whole map
     - _Requirements: 21.1, 21.2, 21.3, 21.4, 21.5_
-  - [x] 13.2 Write the scraped-value tests (`tests/e2e/fields.rs`, new `tests/e2e/fixtures/plugins/scraper/`)
+  - [x] 13.2 Write the scraped-value tests (`crates/app/tests/e2e/fields.rs`, new `crates/app/tests/e2e/fixtures/plugins/scraper/`)
     - **Property 13: Scraped values survive every rebuild**; required because 21.6 is a "FOR ALL" criterion. For any sequence of `Fields` batches and store rebuilds, each visible `StoreEntry.fields` equals the last `FieldSet` reported for that id, and an id that leaves `Runtime::entries()` leaves no value behind
     - Examples: `Scrape` is sent with the view title and cleared after the stop; leaving the Location discards every value
     - **Validates: Requirements 21.1, 21.4, 21.6**
@@ -337,14 +337,14 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
   - [x] 14.2 Implement select all (`update/selection.rs`)
     - With a Template_State, `view_model::selection::select_all(&current, &order)` over `state.display().entry_ids`; without one, select every visible location entry
     - _Requirements: 15.7, 15.8_
-  - [x] 14.3 Write the selection property test (`tests/e2e/prop_selection.rs`)
+  - [x] 14.3 Write the selection property test (`crates/app/tests/e2e/prop_selection.rs`)
     - **Property 6: Selection is always a subset of live ids**; required because 15.12 is a "FOR ALL" criterion
     - **Validates: Requirements 15.2, 15.4, 15.5, 15.6, 15.12**
     - _Requirements: 15.12, 15.2, 15.4, 15.5, 15.6_
-  - [x] 14.4 Write the selection example tests (`tests/e2e/selection_rules.rs`)
+  - [x] 14.4 Write the selection example tests (`crates/app/tests/e2e/selection_rules.rs`)
     - `SelectAll` with and without a Template_State; the summary counts files, folders and bytes; a renamed selected id is replaced; the plugin's `data.selection` equals the Shell's Selection
     - _Requirements: 15.3, 15.7, 15.8, 15.11, 15.13_
-  - [x]* 14.5 Write property test for select all (`tests/e2e/prop_select_all.rs`)
+  - [x]* 14.5 Write property test for select all (`crates/app/tests/e2e/prop_select_all.rs`)
     - **Property 7: Select-all covers exactly the visible entries**
     - Would otherwise cover 15.7 and 15.8, which the required example tests of task 14.4 and the scenario of task 22.4 cover instead
     - **Validates: Requirements 15.7, 15.8**
@@ -355,7 +355,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - In `Cut` mode, `rebuild_store` calls `set_cut` with the ids whose `Entry.path` is in the Clipboard; replacing the Clipboard clears the old dimming; the system clipboard is never touched
     - Task 16.5 adds the rules that apply after a paste
     - _Requirements: 16.1, 16.2, 16.3, 16.4, 16.7, 16.8_
-  - [x] 15.2 Write the clipboard tests (`tests/e2e/clipboard_rules.rs`)
+  - [x] 15.2 Write the clipboard tests (`crates/app/tests/e2e/clipboard_rules.rs`)
     - Copy and Cut set mode and paths; an empty Selection changes nothing; `set_cut` ids follow store rebuilds; replacing the Clipboard clears the dimming; nothing reads or writes the system clipboard
     - _Requirements: 16.1, 16.2, 16.3, 16.4, 16.7, 16.8_
 
@@ -369,7 +369,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - Send `HostUpdate::Operation { status: Some(OperationStatus { kind: OperationLabel, items_total, items_done, bytes_total, bytes_done }), queued }` from each `Progress` event and on enqueue; the Frame renders `+N queued` and the percentage (`view_host::frame::status`), so the Shell computes no percentage; accept growing totals and missing `Progress`
     - Collect `ItemFailed` and `Skipped` into the Operation_Report; on `Finished`, raise `view_host::notify::result_notification(kind, completed, failed, skipped, cancelled, raised_at, style)` with `view_host::notify::FailedItem` lists; its Details name each failed source, then each skipped path, then each `remaining` path
     - _Requirements: 17.6, 17.7, 17.8, 17.10, 17.11, 17.12_
-  - [x]* 16.3 Write property test for the queue (`tests/e2e/prop_queue.rs`)
+  - [x]* 16.3 Write property test for the queue (`crates/app/tests/e2e/prop_queue.rs`)
     - **Property 9: Operation queue runs one at a time in order**
     - Would otherwise cover 17.1, 17.3 and 17.4, which the required example tests of task 16.10 and the scenarios of tasks 22.5 to 22.8 cover instead
     - **Validates: Requirements 17.1, 17.3, 17.4**
@@ -382,7 +382,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - At enqueue time, refuse a Location that equals or lies inside a Clipboard path (PD-5) with the `DestinationInsideSource` notification; a `DestinationInsideSource` from `start` gets the same notification and the next operation starts
     - On `Finished`, select the `Entry.id` matches of every `CompletedItem.result` once `entries()` holds them (after the re-list of task 16.1 when the Live_State is not `Live`); clear the Clipboard after a clean cut, otherwise keep the paths that were not completed (PD-6, a `cut_remainder` helper in `clipboard.rs`); a `NotFound` source reads "It no longer exists"; a move already in place counts as completed
     - _Requirements: 16.5, 16.6, 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 18.12_
-  - [x]* 16.6 Write property test for the cut remainder (`tests/e2e/prop_cut_remainder.rs`)
+  - [x]* 16.6 Write property test for the cut remainder (`crates/app/tests/e2e/prop_cut_remainder.rs`)
     - **Property 8: Cut-paste clipboard remainder**
     - Would otherwise cover 16.5 and 16.6, which the required example tests of task 16.10 and the scenario of task 22.6 cover instead
     - **Validates: Requirements 16.5, 16.6**
@@ -396,11 +396,11 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - `CreateFolder` calls `create_dir` with the name as given; `AlreadyExists` on the prefilled name retries with the next name, up to 99 attempts (PD-4), then sends `DialogRejected`; any other error keeps the dialog open with `DialogRejected`; success sends `DialogClosed`, re-lists the Location when the Live_State is not `Live`, and selects the new entry once `Runtime::entries()` holds an entry with the returned `Entry.id`
     - `HostRequest::Rename` requires exactly one selected entry and opens `DialogRequest::Rename { name, is_folder }`; `SubmitRename` calls `rename(path, name)` with the name as given; success closes the dialog, re-lists when not `Live`, and selects the entry with the new `EntryId`; errors keep the dialog open; the Engine's no-op, case-only and no-overwrite rules are relied on
     - _Requirements: 18.1, 18.2, 18.3, 18.4, 18.5, 18.6, 18.7, 18.8, 18.9, 18.10, 18.11, 18.12_
-  - [x]* 16.9 Write property test for the New-folder name (`tests/e2e/prop_names.rs`)
+  - [x]* 16.9 Write property test for the New-folder name (`crates/app/tests/e2e/prop_names.rs`)
     - **Property 11: The prefilled New-folder name never collides**
     - Would otherwise cover 18.1 and 18.3, which the required example tests of task 16.10 cover instead
     - **Validates: Requirements 18.1, 18.3**
-  - [x] 16.10 Write the operation rule tests (`tests/e2e/operation_rules.rs`)
+  - [x] 16.10 Write the operation rule tests (`crates/app/tests/e2e/operation_rules.rs`)
     - Queue: one running, FIFO start order, cancel keeps the queue, a `start` error starts the next operation; `Progress` maps to `HostUpdate::Operation` with growing totals
     - Clipboard after paste: a clean cut clears it, a partial or cancelled cut keeps the paths that did not complete; paste refused inside a Clipboard folder; a `NotFound` source reads "It no longer exists"
     - Trash: `NoTrash` after an `Unsupported { operation: "trash" }` Item and the retry for exactly those Items
@@ -408,14 +408,14 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - _Requirements: 8.6, 16.5, 16.6, 17.1, 17.3, 17.4, 17.5, 17.8, 17.9, 18.1, 18.3, 18.4, 18.12, 19.4, 19.5, 19.6, 20.5, 20.6_
 
 - [ ] 17. Opening files (new `opener_impl.rs`, `update/opener.rs`)
-  - [x] 17.1 Implement the Opener and `OpenRequested` (`crates/app/src/opener_impl.rs`, `update/opener.rs`, `update/views.rs`, `update/diagnostics.rs`, `command.rs`, `crates/app/Cargo.toml`, `tests/e2e/support/mod.rs`, new `support/opener.rs`, `support/driver.rs`)
+  - [x] 17.1 Implement the Opener and `OpenRequested` (`crates/app/src/opener_impl.rs`, `update/opener.rs`, `update/views.rs`, `update/diagnostics.rs`, `command.rs`, `crates/app/Cargo.toml`, `crates/app/tests/e2e/support/mod.rs`, new `support/opener.rs`, `support/driver.rs`)
     - The `Opener` trait, and a default implementation over the `opener` crate (OD1) that passes the native path of the resolved `VfsPath` as one argument, never a command line; `opener` is new, so look up its current version on crates.io
     - Add `opener: Arc<dyn Opener>` to `RunnerCtx`; the driver installs a recording fake
     - The `OpenRequested` arm resolves the id with `Runtime::resolve`: a non-directory goes to `Command::OpenInDefaultApp` on the Async_Runtime, and a directory is navigated into; `None` or `Some((path, None))` is dropped with a `Warning` filed through `record_runtime_diagnostic`; an Opener failure raises a danger notification
     - `HostRequest::OpenPluginDirectory` opens `ConfigDir.user_plugins` through the Opener
     - No Opener code in `engine-core`; no plugin-supplied string reaches the OS
     - _Requirements: 12.8, 12.9, 22.1, 22.2, 22.3, 22.4, 22.5, 22.6, 22.8_
-  - [x] 17.2 Write the Opener tests (`tests/e2e/opener.rs`)
+  - [x] 17.2 Write the Opener tests (`crates/app/tests/e2e/opener.rs`)
     - A file reaches the fake with the resolved path; a folder navigates; a failure raises the notification and leaves the state unchanged; a stale id files a `Warning`; `OpenPluginDirectory` reaches the fake with the user plugin directory
     - _Requirements: 12.8, 12.9, 22.1, 22.2, 22.3, 22.5, 22.8_
 
@@ -436,7 +436,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - Detect a display-settings change by copying `state.frame.settings` before each `view_host::reduce` call and comparing it with the value after, because `SetTheme`, `SetFontScale` and `SetDensity` assign the field and emit no request; on a difference, update `Settings` and issue `StoreSettings`
     - `sidebar_width` changes on every drag move: while `frame.sidebar_dragging` is true, store nothing; on `DragEnded`, compare against the last stored `Settings` and issue one `StoreSettings` for the whole drag
     - _Requirements: 9.7, 23.1, 23.2, 23.3, 23.4, 23.5, 23.6, 23.7, 23.11_
-  - [x] 18.4 Write the settings tests (`tests/e2e/settings.rs`)
+  - [x] 18.4 Write the settings tests (`crates/app/tests/e2e/settings.rs`)
     - In a temporary Config_Directory: a missing file gives defaults; `.bad` recovery with a warning; a write failure keeps the in-memory value; a failed rename leaves the old file intact; nothing is written outside the temporary directory
     - Defaults apply until the read completes and the read values replace them; a theme change issues one `StoreSettings`; a sidebar drag with many moves issues no write while dragging and exactly one write on `DragEnded`; `ShowHiddenChanged` stores the flag
     - _Requirements: 9.7, 23.1, 23.2, 23.3, 23.4, 23.5, 23.6, 23.7, 23.11_
@@ -447,7 +447,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
     - Concurrently from window close: take `state.plugin` and call `shutdown_with_deadline(close + 2 s)` on a `std::thread` (PD-1), logging `live_workers` when above 0; cancel the running operation and wait for `Finished` until close + 3 s (PD-2), else log the kind and the latest `Progress.current`; close every Watch and complete or abandon a pending settings write
     - Then call `iced::exit()`; after the Iced loop returns, `main.rs` calls the Async_Runtime's `shutdown_timeout(1 s)`; the total stays within 5 s
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.8_
-  - [x] 19.2 Write the teardown tests with a hung read (`tests/e2e/teardown.rs`)
+  - [x] 19.2 Write the teardown tests with a hung read (`crates/app/tests/e2e/teardown.rs`)
     - A worker blocked in a fake hung `require` read (the `test-hooks` seams of task 1.5) and an operation held by `GatedPlatform`: teardown ends within 5 s, logs `live_workers > 0`, and logs the operation kind and current source; required because 3.7 mandates this test
     - _Requirements: 3.2, 3.5, 3.6, 3.7, 14.4_
 
@@ -462,8 +462,8 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
 - [x] 21. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 22. End-to-end suite (`tests/e2e/`)
-  - [x] 22.1 Build the scenario harness (`tests/e2e/support/mod.rs`, new `support/scenario.rs`)
+- [ ] 22. End-to-end suite (`crates/app/tests/e2e/`)
+  - [x] 22.1 Build the scenario harness (`crates/app/tests/e2e/support/mod.rs`, new `support/scenario.rs`)
     - A helper runs each scenario against the Fake_Provider (wrapped in the Recording_Vfs, asserting no call on the driving thread) and against a real temporary directory, always with a temporary Config_Directory
     - A `sorted()` helper is used before every assertion; a skip-with-reason helper covers OS features that are absent
     - _Requirements: 26.1, 26.2, 26.13, 26.14, 25.2_
@@ -487,7 +487,7 @@ desktop, or a pushed branch. Each is marked **Not automatable by the agent**.
   - [x] 22.10 Scenario: a folder without permission shows the cannot-open state with Back enabled (`scenario_no_permission.rs`)
     - Skipped with a reason where the OS cannot deny access to the test user
     - _Requirements: 26.11_
-  - [x] 22.11 Scenario: a Fixture_Plugin whose `render` raises shows the failure state while the Frame keeps responding (`scenario_render_raises.rs`, new `tests/e2e/fixtures/plugins/raising-render/`)
+  - [x] 22.11 Scenario: a Fixture_Plugin whose `render` raises shows the failure state while the Frame keeps responding (`scenario_render_raises.rs`, new `crates/app/tests/e2e/fixtures/plugins/raising-render/`)
     - _Requirements: 26.12_
   - [x] 22.12 Scenario: an expanded tree folder renamed from outside stays expanded with children from the new path (`scenario_renamed_expanded.rs`)
     - _Requirements: 26.16_

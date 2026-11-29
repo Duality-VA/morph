@@ -160,6 +160,7 @@ pub fn child_listed(
         Ok(page) => page,
         Err(error) => {
             let reason = view_host::wording::short_reason(&error, LocationPath::host_style());
+            forget_expansion(state, &dir);
             return warning(state, &path, reason);
         }
     };
@@ -169,6 +170,7 @@ pub fn child_listed(
     {
         // The host refused the page (a folder deeper than 16 levels, for
         // example); only that row is affected (Requirement 13.3).
+        forget_expansion(state, &dir);
         return warning(state, &path, error.to_string());
     }
 
@@ -190,6 +192,13 @@ pub fn child_listed(
     commands
 }
 
+/// Drops a folder's expansion once its listing failed, so the next chevron
+/// press lists it again instead of doing nothing (Requirement 13.2).
+fn forget_expansion(state: &mut AppState, dir: &HostSessionId) {
+    state.expanded.remove(dir);
+    state.store.drop_children(&ViewSessionId::from(dir.clone()));
+}
+
 /// Records one `Warning` naming the folder, and raises no notification
 /// (Requirements 13.2, 13.3).
 fn warning(state: &mut AppState, path: &VfsPath, reason: String) -> Vec<Command> {
@@ -203,6 +212,13 @@ fn warning(state: &mut AppState, path: &VfsPath, reason: String) -> Vec<Command>
 /// Collapses an expanded folder and drops its children, nested ones included
 /// (Requirement 13.4).
 pub fn collapse(state: &mut AppState, id: HostSessionId) -> Vec<Command> {
+    if !state.expanded.contains(&id) {
+        // A folder whose listing failed was never expanded as far as the host
+        // is concerned, so the template's Collapse only has to be honoured.
+        state.store.drop_children(&ViewSessionId::from(id));
+        return Vec::new();
+    }
+
     let subtree = subtree(state, &id);
 
     if let Some(plugin) = state.plugin.as_mut()

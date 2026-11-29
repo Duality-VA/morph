@@ -26,7 +26,7 @@ The shell is `crates/app`, which builds two targets from one package named
 `morph`:
 
 - `crates/app/src/lib.rs` — the library. An integration test target under
-  `tests/e2e/` can import only a library, so `AppState`, `update`, `Command`,
+  `crates/app/tests/e2e/` can import only a library, so `AppState`, `update`, `Command`,
   the provider constructor and `Startup` are public here.
 - `crates/app/src/main.rs` — a thin binary that calls `morph::run` with the
   `Startup` parsed from `--config-dir`.
@@ -396,7 +396,7 @@ to 3.8).
 Requirement 25 asks the e2e suite to prove that no `Vfs` method runs on the
 thread that drives the `Update_Function`. The driver wraps every provider —
 the Fake_Provider and the real temporary directory alike — in
-`tests/e2e/support/recording_vfs.rs`. That wrapper records
+`crates/app/tests/e2e/support/recording_vfs.rs`. That wrapper records
 `std::thread::current().id()` on every `Vfs` method and on each step of a watch
 or operation stream; `Headless_Driver::assert_vfs_idle_on_driving_thread` fails
 the test and names each offending call. `scenario_recording.rs` proves the check
@@ -421,7 +421,7 @@ Requirement 28.7:
 
 ## 13. End-to-end suite (Requirement 26)
 
-`tests/e2e/` is the `e2e` test target of `crates/app`. `support/scenario.rs`
+`crates/app/tests/e2e/` is the `e2e` test target of `crates/app`. `support/scenario.rs`
 materialises one `Tree` twice: over the Fake_Provider (wrapped in the
 Recording_Vfs) and over a real `tempfile` directory (whose `roots()` reports the
 fixture as the only Home root). Both variants use a temporary Config_Directory,

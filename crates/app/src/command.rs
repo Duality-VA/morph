@@ -149,6 +149,9 @@ pub enum Command {
         path: PathBuf,
         /// The accepted values to write.
         settings: crate::settings::Settings,
+        /// The write's position in the write order, so a write that finished
+        /// after a newer one cannot replace it.
+        seq: u64,
     },
 }
 
@@ -156,8 +159,8 @@ pub enum Command {
 ///
 /// The `Vfs` is the Shell's one engine and the `Handle` belongs to the
 /// Async_Runtime the Shell owns outside `AppState`. A raw platform handle and
-/// an `mlua::Lua` value never appear here (Requirement 2.9); task 17.1 adds
-/// the Opener.
+/// an `mlua::Lua` value never appear here (Requirement 2.9); the Opener is the
+/// only way a path is handed to the platform.
 #[derive(Clone)]
 pub struct RunnerCtx {
     /// The engine every filesystem Command uses.
@@ -496,16 +499,23 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::SettingsLoaded { outcome }));
             });
         }
-        Command::StoreSettings { path, settings } => {
+        Command::StoreSettings {
+            path,
+            settings,
+            seq,
+        } => {
             ctx.handle.spawn_blocking(move || {
-                let result = crate::update::settings::store(&path, &settings)
+                let result = crate::update::settings::store(&path, &settings, seq)
                     .map_err(|error| error.to_string());
                 let _ = sink.send(Msg::Reply(Reply::SettingsStored { result }));
             });
         }
-        // Frame effects run as Iced widget `Task`s (`view_host::run_effects`);
-        // the Iced wiring and the headless driver own that, not the runner.
-        Command::RunFrameEffects(_) | Command::RunRestore(_) => {}
+        // Frame effects and restore operations are Iced widget tasks
+        // (`view_host::run_effects`, `restore_task`): the Iced wiring and the
+        // headless driver run them, so reaching the runner is a wiring bug.
+        Command::RunFrameEffects(_) | Command::RunRestore(_) => {
+            debug_assert!(false, "a widget task reached the Command runner");
+        }
     }
 }
 

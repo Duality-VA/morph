@@ -1,7 +1,7 @@
 //! The shell's own data models (design "Application state").
 //!
-//! Everything here is plain data: only the `Option<plugin_host::Runtime>` a later
-//! task adds is a handle, and it is taken out of the state at teardown.
+//! Everything here is plain data: the one handle is the
+//! `Option<plugin_host::Runtime>`, and it is taken out of the state at teardown.
 
 use std::collections::VecDeque;
 

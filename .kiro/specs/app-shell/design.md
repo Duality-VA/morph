@@ -124,7 +124,7 @@ Findings that shaped the decisions below, with sources checked during design:
 - Bounded startup and teardown even when a plugin read or filesystem read hangs
   (Requirements 3, 14).
 - `make run` and README "Getting started" from a clean checkout (Requirement 24).
-- A headless end-to-end suite under `tests/e2e/` (Requirement 26) and the quality gates
+- A headless end-to-end suite under `crates/app/tests/e2e/` (Requirement 26) and the quality gates
   on both platforms (Requirement 27).
 
 **Non-goals**
@@ -185,14 +185,14 @@ crates/app/
     e2e/                     the E2E_Suite (a test target of crates/app; see below)
 ```
 
-`tests/e2e/` is wired as a **test target of `crates/app`**, not a new crate, so
-`structure.md`'s "do not add a crate without a spec that names it" holds. Cargo accepts a
-`[[test]]` entry with a `path` pointing at the repository-root `tests/e2e/` directory that
-Requirement 26.1 names, compiled against `morph`'s library crate. To make that work,
-`crates/app` becomes a library **and** a binary: `src/lib.rs` exposes `App_State`, the
+`crates/app/tests/e2e/` is wired as a **test target of `crates/app`**, not a new crate, so
+`structure.md`'s "do not add a crate without a spec that names it" holds. The suite lives
+inside the package so `cargo package`, `cargo nextest` and editor tooling all see it, and
+its `[[test]]` entry names `tests/e2e/main.rs` relative to the package root. To make that
+work, `crates/app` becomes a library **and** a binary: `src/lib.rs` exposes `App_State`, the
 `Update_Function` and `Command`; `src/main.rs` is a thin binary that calls into the library
 and runs Iced. The `Headless_Driver` and the recording `Vfs` wrapper do **not** live in the
-library: they are support modules of the e2e test target under `tests/e2e/`
+library: they are support modules of the e2e test target under `crates/app/tests/e2e/`
 (Requirement 26.17), so the `morph` binary and library contain no test-only code. The
 library target carries no Iced-free constraint — `view-host` already depends on Iced — but
 the `Update_Function` itself references no Iced type, which is what the recording test
@@ -358,7 +358,7 @@ constructs `Command` descriptions. This is enforced two ways:
   Requirement 2.6), because those methods only update in-memory state, take short internal
   locks and queue messages to Plugin_Workers — they perform no filesystem call and no
   blocking wait (Requirement 28.6).
-- A **Recording_Vfs** wrapper, a support module of the e2e test target under `tests/e2e/`
+- A **Recording_Vfs** wrapper, a support module of the e2e test target under `crates/app/tests/e2e/`
   (not in the `morph` library — Requirement 26.17), wraps any `Vfs` and records
   `std::thread::current().id()` on every trait method; its trait is `#[async_trait]`, so
   the e2e target depends on `async-trait`. The e2e harness builds the shell with a
@@ -1221,7 +1221,7 @@ pub struct RecordingVfs<V: Vfs> { inner: V, update_thread: ThreadId, /* recorded
 pub struct HeadlessDriver { state: AppState, runner: RunnerCtx /* over a chosen provider */ }
 ```
 
-Both live in a support module of the e2e test target under `tests/e2e/`, not in the `morph`
+Both live in a support module of the e2e test target under `crates/app/tests/e2e/`, not in the `morph`
 library, so the binary and library carry no test-only code (Requirement 26.17). The e2e
 target imports the `Update_Function`, `AppState` and `Command` from the `morph` library. The
 property tests that drive pure helpers (the history model, the visible-set computation, the
@@ -1586,7 +1586,7 @@ recovery (Requirement 23.5), the `NoTrash` dialog after an `Unsupported { operat
 item (Requirement 20.5), the scrape-map merge into the Entry_Store (Requirement 21), and the
 stale-generation drop.
 
-**End-to-end suite (Requirement 26).** Under `tests/e2e/`, wired as a test target of
+**End-to-end suite (Requirement 26).** Under `crates/app/tests/e2e/`, wired as a test target of
 `crates/app`, driving the `Update_Function` through a `Headless_Driver` that sends messages,
 runs the returned Commands against a provider, and asserts on `App_State` and `FrameState`
 without a window. Each scenario runs against the Fake_Provider and against a real temporary

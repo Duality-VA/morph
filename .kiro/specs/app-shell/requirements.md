@@ -82,7 +82,7 @@ Out of scope: shipping `default-explorer` and `notes` (MOR-26); persisting the p
 - **Session_View_Choice**: the per-folder view choice the Plugin_Runtime remembers for each Location until the app exits (`Runtime::choose_view`).
 - **Diagnostic_Set**: the diagnostics of `Runtime::runtime_diagnostics()` together with `Runtime::diagnostics(id)` for every plugin `Runtime::plugins()` lists.
 - **Issue_Count**: the number of diagnostics in the Diagnostic_Set whose severity is `Warning` or `Error` (proposed default PD-10). `view-host` draws whatever count the Shell sends in `HostUpdate::Issues` and counts nothing itself (`frame/reduce.rs`, `frame/status.rs`).
-- **Headless_Driver**: a test harness that sends Shell messages to the Update_Function, runs the returned Commands against a provider, and asserts on App_State and Frame_State without opening a window. It lives in a support module of the e2e test target under `tests/e2e/`.
+- **Headless_Driver**: a test harness that sends Shell messages to the Update_Function, runs the returned Commands against a provider, and asserts on App_State and Frame_State without opening a window. It lives in a support module of the e2e test target under `crates/app/tests/e2e/`.
 - **Recording_Vfs**: a `Vfs` wrapper around a provider, in the same support module as the Headless_Driver, whose methods record the calling thread and fail the test when a call runs on the thread that drives the Update_Function.
 - **E2E_Suite**: the scenarios of Requirement 26, run through the Headless_Driver.
 - **Integration_Spec**: `docs/specs/integration.md`.
@@ -487,7 +487,7 @@ The Plugin_Host scrapes asynchronously and reports results in `LocationEvent::Fi
 
 #### Acceptance Criteria
 
-1. THE Repository SHALL contain the E2E_Suite under `tests/e2e/`, driving the Update_Function through the Headless_Driver.
+1. THE Repository SHALL contain the E2E_Suite under `crates/app/tests/e2e/`, driving the Update_Function through the Headless_Driver.
 2. THE E2E_Suite SHALL run each scenario against the Fake_Provider and against a real temporary directory.
 3. THE E2E_Suite SHALL include a scenario that navigates via Places, breadcrumbs, Back, Forward and Up, and asserts on the Location and History after each step.
 4. THE E2E_Suite SHALL include a scenario that toggles hidden entries and then filters by name, and asserts on the Visible_Entries.
@@ -503,8 +503,8 @@ The Plugin_Host scrapes asynchronously and reports results in `LocationEvent::Fi
 14. THE E2E_Suite SHALL pass on Linux and on the Windows_Machine or, as fallback, the Windows_VM, with scenarios that need an OS feature absent on one platform marked skipped with a reason.
 15. WHERE the target OS is Windows, THE E2E_Suite SHALL run the real-directory variant of the Trash scenario only when `MORPH_WINDOWS_TRASH_TESTS=1` is set, as the Recycle Bin group of `AGENTS.md` requires.
 16. THE E2E_Suite SHALL include a scenario that expands a tree folder, renames it from outside Morph, and asserts that it stays expanded with its children listed from the new path.
-17. THE Headless_Driver and the Recording_Vfs SHALL live in a support module of the e2e test target under `tests/e2e/`, so that the `morph` library and binary contain no test-only code.
-18. THE Shell SHALL expose App_State, the Update_Function, `Command`, the provider constructors and the `Startup` configuration in a `morph` library target of `crates/app`, because an integration test target under `tests/e2e/` can import only a library, and `crates/app` is a binary crate with an empty `main()` today.
+17. THE Headless_Driver and the Recording_Vfs SHALL live in a support module of the e2e test target under `crates/app/tests/e2e/`, so that the `morph` library and binary contain no test-only code.
+18. THE Shell SHALL expose App_State, the Update_Function, `Command`, the provider constructors and the `Startup` configuration in a `morph` library target of `crates/app`, because an integration test target under `crates/app/tests/e2e/` can import only a library, and `crates/app` is a binary crate with an empty `main()` today.
 
 ### Requirement 27: Quality gates
 
