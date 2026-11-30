@@ -1231,7 +1231,7 @@ mod tests {
             show_hidden in any::<bool>(),
             names in prop::collection::vec("[a-zA-Z0-9.]{1,12}", 0..120),
         ) {
-            let native = std::path::Path::new("/tmp").join(segments.join("/"));
+            let native = std::env::temp_dir().join(segments.join("/"));
             let scope = engine_core::VfsPath::new(
                 engine_core::ProviderId::new(provider),
                 &native,

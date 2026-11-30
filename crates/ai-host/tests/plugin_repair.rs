@@ -11,7 +11,11 @@ use proptest::prelude::*;
 use view_model::assistant::{ConversationId, InstallId};
 
 fn root() -> VfsPath {
-    VfsPath::new(ProviderId::new("local"), "/plugins").expect("absolute")
+    VfsPath::new(
+        ProviderId::new("local"),
+        std::env::temp_dir().join("morph-ai-plugins"),
+    )
+    .expect("absolute")
 }
 
 fn permit() -> PluginInstallPermit {

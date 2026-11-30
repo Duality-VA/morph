@@ -12,7 +12,11 @@ use engine_core::{ProviderId, VfsPath};
 use proptest::prelude::*;
 
 fn root() -> VfsPath {
-    VfsPath::new(ProviderId::new("local"), "/plugins").expect("absolute")
+    VfsPath::new(
+        ProviderId::new("local"),
+        std::env::temp_dir().join("morph-ai-plugins"),
+    )
+    .expect("absolute")
 }
 
 fn package() -> impl Strategy<Value = ProposePluginArgs> {

@@ -807,12 +807,26 @@ fn classify_transport(provider: Provider, report: &ErrorReport, transport: &str)
     if text.contains("timed out") || text.contains("timeout") {
         return ProviderError::Timeout { provider };
     }
-    if text.contains("connection refused") || text.contains("refused to connect") {
+    if refused_by_wording(&text) {
         return ProviderError::RefusedHost { provider };
     }
     // A redirect refused by the policy, a DNS failure and every other
     // response-less transport failure all mean the host was not reached.
     ProviderError::Unreachable { provider }
+}
+
+/// Whether a lowercased transport text names a refused connection.
+///
+/// POSIX says "connection refused" (ECONNREFUSED). Windows says "No connection
+/// could be made because the target machine actively refused it" (WSAECONNREFUSED,
+/// 10061) and does not use the POSIX phrase, so it needs its own wording here;
+/// Requirement 23.2 cares that a local server which is not running is reported
+/// as refused rather than merely unreachable.
+fn refused_by_wording(text: &str) -> bool {
+    text.contains("connection refused")
+        || text.contains("refused to connect")
+        || text.contains("actively refused")
+        || text.contains("os error 10061")
 }
 
 /// Whether Rig's classification says the model refused tool calls.
@@ -1023,5 +1037,22 @@ mod tests {
         assert!(!same_origin(&origin, &other_port));
         assert!(!same_origin(&origin, &other_host));
         assert!(!same_origin(&origin, &other_scheme));
+    }
+
+    #[test]
+    fn a_refused_connection_is_recognized_on_both_hosts() {
+        // POSIX wording.
+        assert!(refused_by_wording(
+            "error sending request: tcp connect error: connection refused"
+        ));
+        assert!(refused_by_wording("refused to connect"));
+        // Windows wording (WSAECONNREFUSED), which has no POSIX phrase.
+        assert!(refused_by_wording(
+            "no connection could be made because the target machine actively refused it. (os error 10061)"
+        ));
+        assert!(refused_by_wording("os error 10061"));
+        // Everything else stays unreachable.
+        assert!(!refused_by_wording("dns error: failed to lookup address"));
+        assert!(!refused_by_wording("connection reset by peer"));
     }
 }

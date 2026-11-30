@@ -190,10 +190,11 @@ mod tests {
 
     #[test]
     fn relative_paths_resolve_against_the_scope() {
+        let expected = scope().join("a.txt").expect("a relative name");
         let request =
             validate("read_file", r#"{"path":"a.txt"}"#, &scope(), false).expect("a valid read");
         assert!(
-            matches!(request, ReadRequest::Read { path, max_bytes } if path.display().ends_with("work/a.txt") && max_bytes == MAX_READ_BYTES)
+            matches!(request, ReadRequest::Read { path, max_bytes } if path == expected && max_bytes == MAX_READ_BYTES)
         );
     }
 

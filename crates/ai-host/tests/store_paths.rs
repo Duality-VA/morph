@@ -39,7 +39,7 @@ proptest! {
         data_dir in "[a-z/]{1,20}",
         conversation in conversation(),
     ) {
-        let root = Path::new("/").join(&data_dir);
+        let root = std::env::temp_dir().join(&data_dir);
         let store = ChatStore::new(&root, Redactor::new(Vec::new()));
         let path = store.path_for(&conversation.id).expect("a path");
 

@@ -136,7 +136,20 @@ pub(crate) fn create_new(path: &Path) -> PlatformResult<Box<dyn PlatformWriter>>
         .write(true)
         .create_new(true)
         .open(native.as_ref())
-        .map_err(|err| platform_error(&err))?;
+        .map_err(|err| {
+            // Windows reports an existing directory as ERROR_ACCESS_DENIED, so
+            // an existing entry has to be recognised by asking the filesystem
+            // rather than by the error code alone. `CreateNew` promises to
+            // refuse an existing entry with `AlreadyExists`
+            // (Requirement 25.4).
+            if err.kind() == std::io::ErrorKind::AlreadyExists
+                || std::fs::symlink_metadata(native.as_ref()).is_ok()
+            {
+                PlatformError::AlreadyExists
+            } else {
+                platform_error(&err)
+            }
+        })?;
     Ok(Box::new(FileWriter { file }))
 }
 
