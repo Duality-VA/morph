@@ -630,7 +630,7 @@ Assistant section and its "Project status" is not edited.
   - [x] 20.3 Write Mode tests (new `crates/view-host/tests/assistant_modes.rs`)
     - Banner shown in Plugin only; switch disabled during a Turn; install-card buttons
     - _Requirements: 10.5, 10.8, 18.5_
-  - [ ] 20.4 Write the plugin-install e2e scenario (`crates/app/tests/e2e/assistant_plugin.rs`)
+  - [x] 20.4 Write the plugin-install e2e scenario (`crates/app/tests/e2e/assistant_plugin.rs`)
     - Fake_Model proposes a fixture plugin whose source the test writes outside the repository `plugins/`; approval writes with CreateNew into the temporary User_Plugin_Directory, `add_plugin` loads it, its view appears in the offered list without restart, and `Switch to this view` makes it active
     - Required as the evidence for checkpoint 4
     - _Requirements: 24.5, 24.7, 24.8, 24.9, 26.4_
@@ -638,7 +638,7 @@ Assistant section and its "Project status" is not edited.
     - One Fake_Model Turn with a Plan and a Plugin_Install under the Recording_Vfs; fails when a `Vfs` call, or a recorded store, key or provider call, runs on the thread that drives the Update_Function
     - Required test: 31.3 mandates it
     - _Requirements: 31.1, 31.2, 31.3_
-  - [ ] 20.6 Write the repair e2e scenario (`crates/app/tests/e2e/assistant_repair.rs`)
+  - [x] 20.6 Write the repair e2e scenario (`crates/app/tests/e2e/assistant_repair.rs`)
     - A failing load, a Replace rewrite and a successful replacement of the Failed runtime plugin without a new card
     - _Requirements: 24.11, 25.7, 26.6_
 
@@ -677,12 +677,13 @@ Assistant section and its "Project status" is not edited.
     - _Requirements: 32.4_
 
 - [ ] 24. Quality gates
-  - [ ] 24.1 Run the gates on Linux and check the boundaries
+  - [x] 24.1 Run the gates on Linux and check the boundaries
     - `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`; report the observed results
     - Confirm `dependency_direction.rs` passes, `ai-host` has no `unwrap()` or `expect()` on provider responses, file contents, tool arguments or user input, `rig_` appears only in `providers/rig.rs`, `git diff --stat main -- plugins/ crates/view-host/src/frame/reduce.rs` is empty, and every test sorts entries before asserting
     - Confirm that the required property tests of Requirement 33.1 exist and ran (tasks 6.3, 6.7, 8.2, 8.3, 9.2, 10.13, 14.6, 14.11, 14.16)
     - _Requirements: 2.9, 32.1, 32.3, 33.1, 33.4, 33.5, 33.6_
   - [ ] 24.2 Final checkpoint - Ensure all tests pass
+    - **Observed 2026-11-30:** Linux `cargo test --workspace` after commit `9e65c0f`: 1701 passed, 0 failed (130 targets). Windows `node tests/windows/windows-test.mjs test` on the same commit: 1666 passed, 6 ignored, 1 failed — `engine-fs-local watch::coalesce::tests::every_event_is_flushed_within_its_bound`, a rare generator case in code this branch does not touch (`git diff --stat origin/main -- crates/engine-fs-local/src/watch/` is empty; the property passes locally on re-run). Nothing else fails on either host. The checkbox stays open until that pre-existing watch failure is fixed or triaged separately.
     - Commit and push, then run `node tests/windows/windows-test.mjs test` for the full workspace (VM fallback: `./tests/vm/windows/vm.sh test`); use `--trash` only if Windows Trash code changed, and tell the developer first
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 1.1, 33.5_
