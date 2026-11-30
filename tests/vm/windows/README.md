@@ -14,8 +14,8 @@ Windows-host path. This is not part of `make test`, because `make test` must
 stay runnable everywhere.
 
 **If you are on Windows, none of this is needed** — the host already *is* Windows,
-so `cargo test --workspace` tests the real thing. The VM exists only to give a
-Linux host the Windows behaviour it cannot otherwise execute.
+so `cargo nextest run --workspace` tests the real thing. The VM exists only to give
+a Linux host the Windows behaviour it cannot otherwise execute.
 
 ## Why a VM at all
 
@@ -87,8 +87,11 @@ Equivalent `make` targets: `test-windows-vm` (with `ARGS="..."`), `vm-status`,
 
 `vm.sh test` boots the VM if needed, packs `HEAD` into a git bundle, scp's it in,
 fetches it into the guest clone, runs `cargo test --no-fail-fast`, and prints a
-per-target summary with the failing test names. It exits non-zero when anything
-failed, so `make test-windows-vm && git push` is a safe gate. Full logs land in
+per-target summary with the failing test names. It stays on plain `cargo test` on
+purpose: it reads that per-target output, and it is the fallback path rather than
+the daily loop, so `docs/references/testing.md` applies to `make test` and the `hc`
+harness, not to this script. It exits non-zero when anything failed, so
+`make test-windows-vm && git push` is a safe gate. Full logs land in
 `$VM/logs/test-*.log`.
 
 The overlay is **reused** between runs so `target/` stays warm; `--fresh` throws

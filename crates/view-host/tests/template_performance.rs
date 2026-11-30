@@ -47,7 +47,7 @@ fn viewport() -> ViewportReport {
 }
 
 #[test]
-#[ignore = "release-only performance budget, run with --release -- --ignored"]
+#[ignore = "release-only performance budget, run with cargo nextest run -p view-host --release --run-ignored all"]
 fn display_order_10000_under_budget() {
     let store = store();
     let columns = TableSpec::default_columns();
@@ -77,7 +77,7 @@ fn display_order_10000_under_budget() {
 }
 
 #[test]
-#[ignore = "release-only performance budget, run with --release -- --ignored"]
+#[ignore = "release-only performance budget, run with cargo nextest run -p view-host --release --run-ignored all"]
 fn scroll_frame_10000_under_budget() {
     let assets = Assets::load().expect("assets");
     let store = store();

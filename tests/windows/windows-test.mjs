@@ -3,7 +3,7 @@
 // through `hc` (herdr-core), inside a session a person can watch live.
 //
 //   node tests/windows/windows-test.mjs status
-//   node tests/windows/windows-test.mjs test [--trash] [cargo test args...]
+//   node tests/windows/windows-test.mjs test [--trash] [test args...]
 //   node tests/windows/windows-test.mjs run [--cwd DIR] -- <command...>
 //   node tests/windows/windows-test.mjs show [ID] | logs [N] | wait ID | screen [N] | sync
 //
@@ -43,8 +43,15 @@ const LOGS = `${ROOT}\\logs`;
 
 // The Recycle Bin tests: they rewrite the user's Recycle Bin settings and can
 // open a confirmation dialog on the desktop, so they run only on request.
+// The two runners select a test binary differently — `-E binary(=recycle_bin)`
+// is nextest's filter language, `--test recycle_bin` is cargo's target selector —
+// so the fallback needs its own spelling. nextest schedules the binary one test
+// at a time through the `recycle-bin` group in .config/nextest.toml.
 const TRASH_GATE = 'MORPH_WINDOWS_TRASH_TESTS';
-const TRASH_ARGS = ['-p', 'engine-platform-windows', '--test', 'recycle_bin'];
+const TRASH_RUN = {
+  nextest: ['-p', 'engine-platform-windows', '-E', 'binary(=recycle_bin)'],
+  cargo: ['-p', 'engine-platform-windows', '--test', 'recycle_bin'],
+};
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code) => (s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -252,8 +259,9 @@ const logPath = (id) => `${LOGS}\\${id}.log`;
 const endOf = (log, id) => log?.match(new RegExp(`^=== END ${id} exit (\\S+)`, 'm'))?.[1] ?? null;
 
 /** Writes the job, types it into the session, and returns its id. */
-function startJob({ kind, command, cwd = WIN_REPO, trash = false, session }) {
+function startJob({ kind, command, fallback, cwd = WIN_REPO, trash = false, session }) {
   checkCommandScope(command, cwd);
+  if (fallback) checkCommandScope(fallback, cwd);
   const address = findSession(session);
   const busy = sessionBusy(address);
   if (busy) throw new Fail(`session ${address} is busy (${busy}); wait for it or stop it, then retry`);
@@ -265,14 +273,33 @@ function startJob({ kind, command, cwd = WIN_REPO, trash = false, session }) {
     `cd /d "${cwd}" || exit /b 1`,
     // rustup's shims in .cargo\bin are links that some logons cannot traverse
     // (os error 448); the toolchain's own bin directory always works.
-    'set "PATH=%USERPROFILE%\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin;%PATH%"',
+    // .cargo\bin comes first because cargo-nextest.exe is installed there, and
+    // the session starts from a logon whose PATH may not have it.
+    'set "PATH=%USERPROFILE%\\.cargo\\bin;%USERPROFILE%\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin;%PATH%"',
     'set "CARGO_TERM_COLOR=never"',
     trash ? `set "${TRASH_GATE}=1"` : `set "${TRASH_GATE}="`,
-    command,
+    // `nextest --version && nextest run || cargo test` would run the fallback
+    // when the *run* failed, which is exactly when it must not: detect the
+    // command first, then run one of the two.
+    ...(fallback
+      ? [
+          'cargo nextest --version >nul 2>&1',
+          'if errorlevel 1 goto plain_test',
+          command,
+          'exit /b %ERRORLEVEL%',
+          ':plain_test',
+          'echo cargo-nextest is not on this machine; running plain cargo test',
+          fallback,
+        ]
+      : [command]),
     'exit /b %ERRORLEVEL%',
     '',
   ].join('\r\n');
-  const shown = trash ? `${command}   [trash group: answer any Recycle Bin dialog on this machine]` : command;
+  const shown = [
+    command,
+    fallback && `[fallback: ${fallback}]`,
+    trash && "[trash group: answer any Recycle Bin dialog on this machine]",
+  ].filter(Boolean).join('   ');
 
   writeRemote(RUNNER, readFileSync(path.join(HERE, 'run.ps1'), 'utf8').replace(/\r?\n/g, '\r\n'));
   writeRemote(`${JOBS}\\${id}.cmd`, job);
@@ -357,17 +384,94 @@ function parseCargo(log) {
   return targets.filter((t) => t.status !== undefined);
 }
 
+/** Whether a log came from nextest — it names its run — or from plain cargo test. */
+const runnerOf = (log) => (/^ Nextest run ID /m.test(log) ? 'nextest' : 'cargo');
+
+/** The Recycle Bin binary, whichever runner wrote the log. */
+const isRecycleBin = (name) => /(^|::)recycle_bin$/.test(name);
+
+const NEXTEST_STATUS = /^\s+(TRY \d+ )?(PASS|FAIL|LEAK|TERM|SKIP|SLOW)\s+\[\s*>?\s*([\d.]+)s\]\s+\(\s*\d+\/\d+\)\s+(\S+)\s+(.*)$/;
+
+/** One nextest status line as data, or null when the line is something else. */
+function nextestStatus(line) {
+  const m = line.match(NEXTEST_STATUS);
+  if (!m) return null;
+  const [, attempt, status, secs, binary, name] = m;
+  return { attempt: Boolean(attempt), status, secs: Number(secs), binary, name };
+}
+
+/**
+ * Per-binary nextest results and failing test names, from a log.
+ *
+ * nextest reports one line per test, not one line per test binary, so the rows
+ * are rebuilt from the binary id it prints: `crate` for a lib target and
+ * `crate::target` for an integration test. The time shown is the slowest test in
+ * that binary, because a binary's tests run concurrently and a total would say
+ * less here than it does for cargo test. `skipped` is nextest's word for the
+ * tests cargo calls `ignored`.
+ *
+ * Failures are re-listed after the summary line with the same shape as a status
+ * line, so parsing stops at the summary to avoid counting them twice.
+ */
+function parseNextest(log) {
+  const bins = new Map();
+  let runTime = null;
+  let done = false;
+  for (const raw of log.split(/\r?\n/)) {
+    const line = raw.replace(/\x1b\[[0-9;]*m/g, '');
+    const summary = line.match(/^\s*Summary \[\s*([\d.]+)s\]\s+\d+ tests run:/);
+    if (summary) {
+      runTime = `${summary[1]}s`;
+      done = true;
+      continue;
+    }
+    if (done) continue;
+    const st = nextestStatus(line);
+    // A retried attempt reports again when it settles, and SLOW is a progress
+    // notice about a test still running: neither is a result.
+    if (!st || st.attempt || st.status === 'SLOW') continue;
+    if (!bins.has(st.binary)) {
+      bins.set(st.binary, { name: st.binary, passed: 0, failed: 0, ignored: 0, failures: [], slowest: 0 });
+    }
+    const bin = bins.get(st.binary);
+    bin.slowest = Math.max(bin.slowest, st.secs);
+    if (st.status === 'PASS') bin.passed += 1;
+    else if (st.status === 'SKIP') bin.ignored += 1;
+    else {
+      bin.failed += 1;
+      bin.failures.push(st.name);
+    }
+  }
+  const targets = [...bins.values()].map((b) => ({
+    name: b.name,
+    passed: b.passed,
+    failed: b.failed,
+    ignored: b.ignored,
+    failures: b.failures,
+    time: `${b.slowest.toFixed(2)}s`,
+    status: b.failed ? 'FAILED' : 'ok',
+  }));
+  return { targets, runTime };
+}
+
+/** nextest's own exit codes, spelled out for the log reader. */
+const EXIT_NOTE = { 4: 'no test matched', 100: 'tests failed', 101: 'build failed' };
+
 /** Prints the outcome of a finished job; returns its exit code. */
 function report(id, log) {
   const code = endOf(log, id);
   const ok = code === '0';
+  const runner = runnerOf(log);
   console.log();
   if (/-(test|trash)$/.test(id)) {
-    const targets = parseCargo(log);
+    const { targets, runTime } = runner === 'nextest'
+      ? parseNextest(log)
+      : { targets: parseCargo(log), runTime: null };
+    step('runner', runner === 'nextest' ? 'cargo nextest run' : 'cargo test');
     let p = 0, f = 0, i = 0;
     for (const t of targets) {
       p += t.passed; f += t.failed; i += t.ignored;
-      if (t.name === 'recycle_bin' && id.endsWith('-test') && t.failed === 0) {
+      if (isRecycleBin(t.name) && id.endsWith('-test') && t.failed === 0) {
         console.log(`    ${t.name.padEnd(34)} ${yellow('skip')}  trash group, not requested (test --trash runs it)`);
         p -= t.passed;
         continue;
@@ -381,12 +485,12 @@ function report(id, log) {
       for (const e of log.split(/\r?\n/).filter((l) => /^error(\[|:)/.test(l)).slice(0, 8)) console.log(`    ${e}`);
     }
     const summary = f ? red(`${p} passed, ${f} failed`) : green(`${p} passed`);
-    step('summary', `${summary}${i ? `, ${i} ignored` : ''}`);
+    step('summary', `${summary}${i ? `, ${i} ignored` : ''}${runTime ? dim(`  in ${runTime}`) : ''}`);
   } else {
     const body = log.split(/\r?\n/).filter((l) => !l.startsWith('=== '));
     for (const l of body.slice(-40)) console.log(`    ${l}`);
   }
-  step('exit', ok ? green(code) : red(code ?? 'unknown'));
+  step('exit', `${ok ? green(code) : red(code ?? 'unknown')}${runner === 'nextest' && EXIT_NOTE[code] ? dim(`  ${EXIT_NOTE[code]}`) : ''}`);
   step('log', `${logPath(id)}  (copy: ${path.relative(process.cwd(), path.join(LOCAL_LOGS, `${id}.log`))})`);
   return ok ? 0 : 1;
 }
@@ -419,13 +523,29 @@ function options(args, spec) {
 
 const quoteCmd = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
 
+/** Adds flags before a `--` separator, so libtest-style arguments stay last. */
+function insertFlags(args, ...flags) {
+  const missing = flags.filter((f) => !args.includes(f));
+  if (missing.length === 0) return args;
+  const cut = args.indexOf('--');
+  return cut < 0 ? [...args, ...missing] : [...args.slice(0, cut), ...missing, ...args.slice(cut)];
+}
+
 function cmdTest(args) {
   const { opts, rest } = options(args, { trash: 'flag', 'no-sync': 'flag', 'no-wait': 'flag', session: 'value', minutes: 'value' });
-  let cargo = rest.length ? rest : opts.trash ? TRASH_ARGS : ['--workspace'];
-  if (!cargo.includes('--no-fail-fast')) {
-    const cut = cargo.indexOf('--');
-    cargo = cut < 0 ? [...cargo, '--no-fail-fast'] : [...cargo.slice(0, cut), '--no-fail-fast', ...cargo.slice(cut)];
-  }
+  // Arguments a person types are theirs to spell: they are handed to whichever
+  // runner ends up running, so they must work in both. Only the two built-in
+  // selections are spelled per runner.
+  const picked = rest.length
+    ? { nextest: rest, cargo: rest }
+    : opts.trash
+      ? TRASH_RUN
+      : { nextest: ['--workspace'], cargo: ['--workspace'] };
+  // nextest treats a run that matches no test as an error (exit 4), which would
+  // read as a failure for a mistyped filter; --no-tests=pass leaves that to the
+  // summary. cargo test knows neither the flag nor the problem.
+  const nextest = insertFlags(picked.nextest, '--no-fail-fast', '--no-tests=pass');
+  const cargo = insertFlags(picked.cargo, '--no-fail-fast');
   if (opts.trash) {
     console.log(`  ${yellow('trash')}      the Recycle Bin tests rewrite this user's Recycle Bin settings (restored afterwards)`);
     console.log(`             and can open a confirmation dialog on the Windows desktop that someone must answer.`);
@@ -433,7 +553,8 @@ function cmdTest(args) {
   if (!opts['no-sync']) sync();
   const { id } = startJob({
     kind: opts.trash ? 'trash' : 'test',
-    command: ['cargo', 'test', ...cargo].map(quoteCmd).join(' '),
+    command: ['cargo', 'nextest', 'run', ...nextest].map(quoteCmd).join(' '),
+    fallback: ['cargo', 'test', ...cargo].map(quoteCmd).join(' '),
     trash: !!opts.trash,
     session: opts.session,
   });
@@ -529,7 +650,8 @@ const USAGE = `Windows tests on the developer's Windows machine, through hc.
 
   status                         machine, session, both commits, last job
   sync                           put ${WIN_REPO} on the local HEAD (pushed commits only)
-  test [opts] [cargo args]       sync, then cargo test (default: --workspace) in the session
+  test [opts] [test args]        sync, then cargo nextest run in the session, or plain
+                                 cargo test where nextest is missing (default: --workspace)
       --trash                    the Recycle Bin group only; may need a person at the machine
       --no-sync                  test whatever ${WIN_REPO} has checked out
   run [--cwd DIR] [--sync] -- <command...>
@@ -542,6 +664,7 @@ const USAGE = `Windows tests on the developer's Windows machine, through hc.
 Common options: --session ADDR (instead of finding "${SESSION}"), --no-wait, --minutes N (default 60).
 Environment: MORPH_WINDOWS_MACHINE (windows), MORPH_WINDOWS_SESSION (morph).
 Exit codes: 0 passed, 1 failed, 2 tool or usage error, 3 still running.
+A nextest job's own exit code is in the log: 100 tests failed, 101 the build failed.
 
 Examples:
   node tests/windows/windows-test.mjs test -p engine-fs-local

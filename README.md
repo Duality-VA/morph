@@ -284,8 +284,11 @@ cargo run -p morph
 ```
 
 `cargo build --release -p morph` writes the binary to `target/release/morph`
-(`morph.exe` on Windows). `make test` runs the workspace tests; on Windows use
-`cargo test --workspace`.
+(`morph.exe` on Windows). `make test` runs the workspace tests with
+[cargo-nextest](https://nexte.st) and the doctests with `cargo test --doc`; on
+Windows, `cargo nextest run --workspace` followed by `cargo test --doc --workspace`
+is the same thing, and plain `cargo test --workspace` still works when nextest is
+not installed. [Testing](docs/references/testing.md) has the details.
 
 ### Performance check
 

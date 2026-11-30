@@ -39,7 +39,8 @@ inclusion: always
 - Property-based tests cover path normalisation, pagination invariants, and error mapping.
 - Tests never rely on OS enumeration order: sort before asserting.
 - CI has Linux and Windows jobs; strict Windows checks use `tests/windows/windows-test.mjs` (fallback: `tests/vm/windows/vm.sh`). The Recycle Bin tests run only with `--trash`, when Windows trash code changes.
+- Locally the suite runs under `cargo-nextest`, which gives every test its own process; a test that relies on a process-local lock to serialise with another test does not get that protection. Doctests are not nextest's job, so `cargo test --doc` runs beside it. See `docs/references/testing.md`.
 
 ## Quality gates
 
-`cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` must pass before a change is described as done. Report the actual result; never assume.
+`cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `make test` (nextest, or plain `cargo test --workspace` where nextest is absent) must pass before a change is described as done. Report the actual result; never assume.

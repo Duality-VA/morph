@@ -1,4 +1,5 @@
-# cargo-nextest configuration, used by `make test`.
+# cargo-nextest configuration, used by `make test` and
+# `node tests/windows/windows-test.mjs test`.
 # https://nexte.st/docs/configuration/
 
 [profile.default]
@@ -6,3 +7,16 @@
 # for four minutes is killed with its output captured, instead of stalling
 # the whole run.
 slow-timeout = { period = "60s", terminate-after = 4 }
+
+# nextest gives every test its own process, so tests that share a machine-wide
+# setting cannot be serialised with a process-local lock: the lock would be
+# taken in a different process each time and guard nothing. The Recycle Bin
+# tests rewrite registry settings the whole user profile sees, and a pinning
+# test's rewrite must not reach another test's Trash call, so they get a group
+# that runs one at a time.
+[test-groups.recycle-bin]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary(recycle_bin)'
+test-group = 'recycle-bin'

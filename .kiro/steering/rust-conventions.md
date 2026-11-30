@@ -38,6 +38,12 @@ fileMatchPattern: "**/*.rs"
 - Deterministic: sort before asserting; never assert on OS enumeration order.
 - Use the fake provider for logic and the real filesystem only for integration fixtures.
 - Property-based tests belong where invariants matter: path normalisation round-trips, pagination coverage, error mapping totality.
+- Run them with `make test`, or `make test ARGS="-p <crate>"` for one crate. One test by name:
+  `cargo nextest run -p <crate> <fragment>`; the deeper mapping from `cargo test` flags
+  is in `docs/references/testing.md`.
+- Never rely on a process-local lock (`static Mutex`, `serial_test`) to keep two tests
+  apart: nextest runs each test in its own process, so the lock guards nothing. Ask for
+  a test group in `.config/nextest.toml` instead, as `recycle_bin.rs` does.
 
 ## Comments
 

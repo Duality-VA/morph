@@ -5,6 +5,9 @@
 - [docs/references/](docs/references/) — project references and supporting documentation.
 - [Collaboration guide](docs/references/collaboration-guide.md) — read before substantive
   explanations or reviews: domain background, explanation rules, filesystem glossary.
+- [Testing](docs/references/testing.md) — read before running or changing how tests
+  run: nextest as the default runner and `cargo test` as the fallback, the doctest
+  step, the argument mapping, and the test groups that keep machine-wide suites serial.
 - [Windows test environment](docs/references/windows-test-environment.md) — read
   **before running Windows tests** or touching `tests/windows/` or `tests/vm/`: how
   Windows tests reach the developer's Windows machine through `hc`, the Recycle Bin
@@ -12,6 +15,21 @@
 - [Property-test evidence](docs/references/property-test-evidence.md) — the property
   test from MOR-17 to MOR-25 that caught a defect the unit tests missed, with the
   shrunk input and fixing commit, plus the candidates that remain unconfirmed.
+
+## Local tests
+
+Run `make test`. It runs `cargo nextest run --workspace` and then
+`cargo test --doc --workspace`, and falls back to plain `cargo test --workspace`
+when nextest is not installed. Do not substitute `cargo test --workspace` for a
+full check by hand: it runs one test binary at a time and takes about three and a
+half times as long (172 s against 50 s on a 16-thread machine).
+
+`make test ARGS="-p engine-fs-local"` is the fast loop for one crate. Read
+[Testing](docs/references/testing.md) before using other `cargo test` flags: some
+spell differently, and the doctest step always covers the whole workspace.
+
+CI and the QEMU VM harness still run plain `cargo test`; leave them alone in a
+change that only touches the local loop.
 
 ## Windows tests
 

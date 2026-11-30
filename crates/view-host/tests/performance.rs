@@ -86,7 +86,7 @@ fn content_frame() -> FrameState {
 }
 
 #[test]
-#[ignore = "release-only performance budget, run with --release -- --ignored"]
+#[ignore = "release-only performance budget, run with cargo nextest run -p view-host --release --run-ignored all"]
 fn render_5000_nodes_under_budget() {
     let assets = Assets::load().expect("assets");
     let frame = content_frame();
@@ -111,7 +111,7 @@ fn render_5000_nodes_under_budget() {
 }
 
 #[test]
-#[ignore = "release-only performance budget, run with --release -- --ignored"]
+#[ignore = "release-only performance budget, run with cargo nextest run -p view-host --release --run-ignored all"]
 fn layout_5000_nodes_under_budget() {
     use iced::advanced::renderer::Headless;
     use iced_test::futures::futures::executor::block_on;

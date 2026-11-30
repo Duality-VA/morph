@@ -123,7 +123,7 @@ The Makefile is the daily entry point and wraps the flake where needed.
 | `make check-windows` | Cross-check the Windows target in `.#cross` |
 | `make fmt` / `make fmt-check` | Format or verify formatting |
 | `make clippy` | Clippy with warnings denied |
-| `make test` | `cargo test --workspace` |
+| `make test` | `cargo nextest run --workspace`, then `cargo test --doc --workspace`; plain `cargo test --workspace` when nextest is missing |
 | `make build-linux` | Release build for Linux |
 | `make build-windows` | Cross release build for Windows |
 | `make run` | Run the app |
@@ -150,7 +150,7 @@ These are intentionally not created yet:
 - `Makefile` exists and `make help` works.
 - Empty module, asset, packaging, script, test, and workflow directories contain `.gitkeep` placeholders.
 - No implementation modules exist yet.
-- `cargo check --workspace` and `cargo test --workspace` pass.
+- `cargo check --workspace` passes, and `make test` — nextest plus the doctest step — passes.
 - The engine data-layer spec lives at [docs/specs/engine.md](../specs/engine.md).
 - The references index lives at [docs/references/README.md](README.md).
 

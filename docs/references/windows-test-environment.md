@@ -18,7 +18,7 @@ Read this before running Windows tests or touching `tests/windows/` or `tests/vm
 
 | Host you are running on | What to do |
 | --- | --- |
-| **Windows** | Nothing in this document applies. The host *is* Windows: `cargo test --workspace` in the repository is the entire procedure. This is the maintainer's normal setup. |
+| **Windows** | Nothing in this document applies. The host *is* Windows: `cargo nextest run --workspace` then `cargo test --doc --workspace` in the repository is the entire procedure, which is what `make test` does. This is the maintainer's normal setup. |
 | **Linux** | Use `tests/windows/windows-test.mjs` (the `hc` path); fall back to `tests/vm/windows/vm.sh`. Linux cannot execute Windows binaries natively. |
 | **macOS** | Neither is set up: no `hc` machine and no KVM. Windows verification needs a real Windows machine or CI. |
 
@@ -34,7 +34,7 @@ Check with `uname -s` (`Linux`, `Darwin`, `MINGW64_NT-*`, `MSYS_NT-*`,
 | `hc` machine | `windows` (`hc machine ls`), reached over SSH as `cryonb@100.121.123.2` |
 | Session | the live terminal in the herdr space `morph` on that machine (pwsh), found by name, never by address |
 | Operating system | Windows 11, build 26200 |
-| Toolchain | rustc and cargo 1.100.0, `stable-x86_64-pc-windows-msvc`; Git for Windows |
+| Toolchain | rustc and cargo 1.100.0, `stable-x86_64-pc-windows-msvc`; Git for Windows; `cargo-nextest` for the test runs, with plain `cargo test` as the fallback |
 | Account | `cryonb`, a member of Administrators; `hc` processes run at **medium integrity** (not elevated), so symlink behaviour matches a standard user |
 | Scope | `D:\Projects`. The repository is `D:\Projects\morph`, a clone of `origin` |
 | Tool state | `D:\Projects\.morph-test\` (runner and job files), `D:\Projects\logs\<id>.log` |
@@ -64,18 +64,27 @@ node tests/windows/windows-test.mjs screen                  # what the session s
    fast-forward it to the local `HEAD`. A commit that is not on `origin` is
    refused with the `git push` to run; uncommitted local changes are not tested.
 2. **Job.** Writes `D:\Projects\.morph-test\jobs\<id>.cmd` (working directory,
-   toolchain `PATH`, `CARGO_TERM_COLOR=never`, the Recycle Bin gate, the command)
-   and the runner `run.ps1` from `tests/windows/`.
+   `cargo` and `cargo-nextest` on `PATH`, `CARGO_TERM_COLOR=never`, the Recycle Bin
+   gate, then `cargo nextest run`; a `nextest --version` probe at the top of the file
+   sends it to plain `cargo test` on a machine where nextest is missing) and the
+   runner `run.ps1` from `tests/windows/`.
 3. **Session.** Types `& 'D:\Projects\.morph-test\run.ps1' -Id <id>` into the
    `morph` session. The output appears in that pane and in
    `D:\Projects\logs\<id>.log`, which ends with `=== END <id> exit <code>`,
    also when someone presses Ctrl+C (`exit interrupted`).
 4. **Report.** Waits for that line, copies the log to `target/windows-test/`, and
-   prints a per-target summary with failing test names.
+   prints a per-binary summary with failing test names. The first summary line names
+   the runner that actually ran, because the batch file falls back on its own.
 
 Exit codes: 0 passed, 1 failed, 2 tool or usage error, 3 still running after
 `--minutes` (default 60). `--no-wait` starts a job and returns; `wait [ID]`
-collects it.
+collects it. The runner's own code is in the log, and the report prints what it
+means: 100 is failing tests, 101 is a failed build, 4 is a run that matched no test
+(the harness passes `--no-tests=pass`, so a mistyped filter does not become one).
+A nextest log is summarised from its per-test lines, so the time shown beside each
+binary is its slowest test, not a total; a cargo test log keeps its per-target
+times. `show` and `wait` read logs already on disk, including ones written before
+the harness moved to nextest, and parse either shape.
 
 ### Rules
 
@@ -101,8 +110,16 @@ shell call blocks on a dialog until a person answers it at the desktop. The file
 is gated by `MORPH_WINDOWS_TRASH_TESTS=1`:
 
 - `test` clears the variable; the summary lists `recycle_bin` as `skip`.
-- `test --trash` (`make test-windows-trash`) sets it and, without other cargo
-  arguments, runs only `-p engine-platform-windows --test recycle_bin`.
+- `test --trash` (`make test-windows-trash`) sets it and, without other test
+  arguments, runs only the Recycle Bin binary: `-p engine-platform-windows -E
+  binary(=recycle_bin)` under nextest, or `-p engine-platform-windows --test
+  recycle_bin` if the machine has no nextest and the job falls back.
+
+nextest runs every test in its own process, so the `Mutex` in that file — which
+serialised the eight tests when one process ran them on threads — serialises
+nothing. The `recycle-bin` test group in `.config/nextest.toml` replaces it: it is
+filtered to that binary and given `max-threads = 1`. A new suite that changes a
+machine-wide setting during a test needs the same treatment.
 
 Run the group only when a change touches Windows trash behaviour:
 `engine-platform-windows/src/trash.rs`, `trash_error.rs`, `recycle_policy.rs`,
@@ -194,8 +211,10 @@ reuse them anywhere real.
 
 `vm.sh test` boots the VM on demand, packs `HEAD` into a git bundle, copies it in,
 fetches it into the guest clone, runs `cargo test --no-fail-fast` through
-`cmd.exe`, and prints a per-target summary. Exit code is non-zero when anything
-failed. Full logs: `~/VMs/morph-windows/logs/test-*.log`.
+`cmd.exe`, and prints a per-target summary. It stays on plain `cargo test`: it
+parses that output, and it is the fallback path rather than the daily loop. Exit
+code is non-zero when anything failed. Full logs:
+`~/VMs/morph-windows/logs/test-*.log`.
 
 ### Invariants — things that break the environment
 

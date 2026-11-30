@@ -369,7 +369,7 @@ fn a_modified_entry_keeps_the_identity_of_an_untouched_one() {
 }
 
 #[test]
-#[ignore = "reports the Lua cost of Data; run with --ignored --nocapture"]
+#[ignore = "reports the Lua cost of Data; run with cargo nextest run -p plugin-host --run-ignored all --no-capture"]
 fn measure_the_lua_cost_of_data() {
     for count in [10_000_usize, 50_000] {
         let (mut runtime, mut responses) = start();

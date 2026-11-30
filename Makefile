@@ -30,7 +30,8 @@ help:
 		'  make fmt              Format Rust sources' \
 		'  make fmt-check        Check formatting' \
 		'  make clippy           Run Clippy with warnings as errors' \
-		'  make test             Run workspace tests (nextest: all cores)' \
+		'  make test             Run workspace tests + doctests (nextest: all cores)' \
+		'                        ARGS="-p engine-fs-local" for a fast loop' \
 		'  make test-windows     Run tests on the Windows dev machine (hc session)' \
 		'                        ARGS="-p engine-fs-local" for a fast loop' \
 		'  make test-windows-trash  Recycle Bin tests only; may need you at the machine' \
@@ -68,17 +69,31 @@ fmt-check:
 clippy:
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 
-# cargo-nextest runs every test as its own process and schedules all test
-# binaries concurrently across every core. Plain `cargo test` runs one test
-# binary at a time, which leaves cores idle while a long test finishes.
-# Falls back to cargo test when nextest is not installed (in the Nix dev
-# shell it is: flake.nix adds pkgs.cargo-nextest).
+# cargo-nextest runs every test as its own process and schedules all of them
+# concurrently across every core. Plain `cargo test` runs one test binary at a
+# time and the tests inside it on threads, so one slow test leaves the other
+# cores idle. On a 16-thread machine the workspace goes from ~172s to ~50s,
+# and that floor is one 48s test, not the runner (docs/references/testing.md).
+#
+# nextest does not run doctests, and never will (nextest-rs/nextest#16). So
+# `cargo test --doc` runs beside it, or the three examples in engine-fs-local stop
+# being tested. That step is not free: rustdoc rebuilds a doctest binary per crate
+# every time, 10.5s warm, which is why the honest total is ~60s, not ~50s.
+#
+# Falls back to plain cargo test when nextest is not installed, which is the
+# case in CI and in a fresh clone without the Nix shell (flake.nix adds
+# pkgs.cargo-nextest).
+#
+# Neither runner needs `--workspace` here: the root manifest is virtual, so both
+# select every member by default and ARGS can simply be appended. Do not add
+# `--workspace` to the recipe: `--workspace -p crate` selects everything, which
+# silently turns the one-crate loop into a full run.
 test:
 	if $(CARGO) nextest --version >/dev/null 2>&1; then \
-		$(CARGO) nextest run --workspace; \
+		$(CARGO) nextest run $(ARGS) && $(CARGO) test --doc --workspace; \
 	else \
 		echo 'cargo-nextest not found; falling back to plain cargo test'; \
-		$(CARGO) test --workspace; \
+		$(CARGO) test $(ARGS); \
 	fi
 
 # Windows tests need a real Windows kernel. The default is the developer's
