@@ -484,7 +484,14 @@ fn a_dialog_blocks_the_toolbar_and_the_view_area() {
         })),
     );
     let area = simple_area();
-    let mut ui = render(&frame, &assets, &area);
+    let map: &'static dyn Fn(ViewAreaMessage) -> TestMessage = &view_message;
+    let area_element = area.view(&frame, &assets, map, None);
+    // The labelled toolbar (including the Assistant control) needs 1200 px.
+    let mut ui = Simulator::with_size(
+        Settings::default(),
+        Size::new(1200.0, 760.0),
+        view_host::view(&frame, &assets, area_element, TestMessage::Frame),
+    );
 
     assert!(ui.click("View").is_ok());
     assert!(ui.click("Behind").is_ok());

@@ -55,7 +55,7 @@ pub use budget::{BudgetKind, Phase};
 pub use choice::{TestScore, test_choose, test_normalise};
 pub use delivery::{ActionOutcome, Delivery, DropReason};
 pub use diagnostics::{Diagnostic, Severity};
-pub use discovery::{DiscoveredPlugin, Discovery, discover};
+pub use discovery::{DiscoveredPlugin, Discovery, PreparedPlugin, discover, prepare_plugin};
 pub use error::RuntimeError;
 pub use instance::ViewInstanceId;
 pub use location::{LocationEntries, LocationEvent};
@@ -76,7 +76,9 @@ pub use runtime::{
     ShutdownReport,
 };
 #[cfg(feature = "test-hooks")]
-pub use runtime::{TestFault, WorkerStats, live_worker_threads};
+pub use runtime::{
+    TestDuplicate, TestFault, TestOrigin, WorkerStats, live_worker_threads, test_duplicate_decision,
+};
 pub use scrape::{ScrapeProgress, ScrapeReport, ScrapeStop};
 pub use session::{LocationSessionId, SessionId};
 #[cfg(feature = "test-hooks")]
@@ -86,3 +88,43 @@ pub use view_model::action::{Action, ActionKey, ActionValue};
 pub use view_model::node::ViewNode;
 #[cfg(feature = "test-hooks")]
 pub use worker::{TestConversion, TestValue};
+
+/// Every name the sandbox registers for a plugin.
+///
+/// This is a read-only list for documentation and tests: the assistant's
+/// Plugin_Skills must name exactly these functions, and a test compares the two
+/// so the prompt cannot describe an API the host does not export. It is data,
+/// not a new capability.
+pub const HOST_API_NAMES: &[&str] = &[
+    "fs.list",
+    "fs.stat",
+    "fs.read",
+    "ui.column",
+    "ui.row",
+    "ui.container",
+    "ui.scrollable",
+    "ui.spacer",
+    "ui.divider",
+    "ui.text",
+    "ui.icon",
+    "ui.badge",
+    "ui.progress",
+    "ui.button",
+    "ui.input",
+    "ui.toggle",
+    "ui.select",
+    "ui.table",
+    "ui.tree",
+    "ui.grid",
+    "action.open",
+    "action.select",
+    "fmt.size",
+    "fmt.date",
+    "fmt.relative",
+    "fmt.count",
+    "log.info",
+    "log.warn",
+    "log.error",
+    "host.api_version",
+    "host.platform",
+];

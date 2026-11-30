@@ -1,5 +1,6 @@
 //! The fixed window frame: state, messages, metrics, pure component rules and the Iced view.
 
+pub mod assistant;
 pub mod breadcrumbs;
 pub mod diagnostics;
 pub mod dialog;
@@ -16,4 +17,5 @@ pub mod status;
 pub mod toolbar;
 pub mod ui;
 
+pub use assistant::{PanelFocus, PanelLayout, PanelMessage, PanelScreen, PanelState, panel_layout};
 pub use ui::{chord_from_iced, run_effects, subscription, system_mode, system_theme, view};

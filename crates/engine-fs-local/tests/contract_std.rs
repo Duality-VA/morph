@@ -76,7 +76,15 @@ fn contract_suite_passes_against_the_std_double() {
             | "delete_permanently_keeps_link_targets"
             | "delete_permanently_removes_a_readonly_file"
             | "trash_removes_the_entry_from_its_folder"
-            | "cancel_twice_and_drop_are_harmless" => !capabilities.operations,
+            | "cancel_twice_and_drop_are_harmless"
+            | "write_create_new_writes_the_file_and_returns_its_entry"
+            | "write_create_new_refuses_every_existing_entry"
+            | "write_replace_swaps_the_bytes_and_returns_the_entry"
+            | "write_replace_refuses_missing_folder_and_link_targets"
+            | "write_refuses_invalid_names_without_touching_platform"
+            | "write_enforces_the_one_mib_limit"
+            | "write_foreign_parent_never_reaches_the_platform"
+            | "write_failures_clean_up_and_keep_old_bytes" => !capabilities.operations,
             _ => false,
         };
         assert!(expected, "unexpected skip of `{case}`: {reason}");

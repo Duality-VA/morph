@@ -76,7 +76,12 @@ impl Shell {
             .thread_name("morph-worker")
             .build()
             .context("starting the async runtime")?;
-        let runner = RunnerCtx::new(engine::local_vfs(), runtime.handle().clone());
+        let provider: Arc<dyn ai_host::ProviderClient> = match ai_host::ProviderAdapter::new() {
+            Ok(adapter) => Arc::new(adapter),
+            Err(_) => crate::assistant::commands::unavailable_provider(),
+        };
+        let runner = RunnerCtx::new(engine::local_vfs(), runtime.handle().clone())
+            .with_assistant_provider(provider);
         Ok(Self {
             runtime: Mutex::new(Some(runtime)),
             runner,

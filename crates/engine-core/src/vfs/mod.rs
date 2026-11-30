@@ -16,6 +16,26 @@ use crate::error::Result;
 use crate::operation::{OperationEvent, OperationRequest};
 use crate::path::VfsPath;
 
+/// How [`Vfs::write_file`] treats an existing entry at the target name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    /// Create a file that must not already exist.
+    ///
+    /// An existing entry of any kind, including a folder or a link, is
+    /// refused with [`crate::EngineError::AlreadyExists`] and is never
+    /// changed.
+    CreateNew,
+    /// Replace an existing regular file.
+    ///
+    /// A missing target is refused with [`crate::EngineError::NotFound`], and
+    /// a folder or link target is refused with
+    /// [`crate::EngineError::IsDirectory`] or
+    /// [`crate::EngineError::Unsupported`] respectively. A successful
+    /// replacement shows either the old bytes or the new bytes, never a
+    /// partially written file.
+    Replace,
+}
+
 /// A read-only window onto one filesystem namespace.
 ///
 /// Invariants:
@@ -73,6 +93,38 @@ pub trait Vfs: Send + Sync {
     async fn rename(&self, path: &VfsPath, new_name: &str) -> Result<Entry> {
         let _ = (path, new_name);
         Err(crate::EngineError::unsupported("rename"))
+    }
+
+    /// Writes `bytes` to the file `name` inside `parent` and returns its entry.
+    ///
+    /// Called only by the application shell; plugins have no write access.
+    ///
+    /// The contract is checked before any filesystem call:
+    ///
+    /// - `parent` and its provider must be in scope for this provider;
+    /// - `name` must satisfy the platform's filename rules, unchecked with
+    ///   [`EngineError::InvalidName`];
+    /// - `bytes` must be at most 1 MiB, otherwise
+    ///   [`EngineError::TooLarge`].
+    ///
+    /// No link is ever followed: a link at the target name is an existing
+    /// entry in [`WriteMode::CreateNew`] and a refusal in
+    /// [`WriteMode::Replace`]. `CreateNew` never changes an existing entry.
+    /// `Replace` publishes the new bytes by replacing the directory entry, so
+    /// a reader sees the old bytes or the new bytes and never a partial file.
+    /// The returned [`Entry`] describes the written file.
+    ///
+    /// A provider that cannot write files returns
+    /// [`crate::EngineError::Unsupported`].
+    async fn write_file(
+        &self,
+        parent: &VfsPath,
+        name: &str,
+        bytes: &[u8],
+        mode: WriteMode,
+    ) -> Result<Entry> {
+        let _ = (parent, name, bytes, mode);
+        Err(crate::EngineError::unsupported("write_file"))
     }
 
     /// Starts a copy, move, Trash, or permanent delete and returns at once.
@@ -321,6 +373,12 @@ mod tests {
         match renamed {
             Err(EngineError::Unsupported { operation }) => assert_eq!(operation, "rename"),
             other => panic!("expected Unsupported(rename), got {other:?}"),
+        }
+
+        let written = block_on(provider.write_file(&path, "new", b"data", WriteMode::CreateNew));
+        match written {
+            Err(EngineError::Unsupported { operation }) => assert_eq!(operation, "write_file"),
+            other => panic!("expected Unsupported(write_file), got {other:?}"),
         }
 
         let started = block_on(provider.start(OperationRequest {

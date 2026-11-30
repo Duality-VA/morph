@@ -48,6 +48,9 @@ pub struct HeadlessDriver {
     #[allow(dead_code)]
     frame_effects: Vec<Vec<Effect>>,
     config_root: TempDir,
+    /// The temporary Data_Directory, held for the Chat_Store.
+    #[allow(dead_code)]
+    data_root: TempDir,
     /// The real temporary directory, held so it outlives the driver's engine.
     #[allow(dead_code)]
     directory: Option<TempDir>,
@@ -157,8 +160,10 @@ impl HeadlessDriver {
         let vfs: Arc<dyn Vfs> = recording;
 
         let config_root = TempDir::new()?;
+        let data_root = TempDir::new()?;
         let config_dir = ConfigDir::resolve(&Startup {
             config_dir: Some(config_root.path().to_path_buf()),
+            data_dir: Some(data_root.path().to_path_buf()),
             plugin_dirs: Vec::new(),
         })
         .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -191,6 +196,7 @@ impl HeadlessDriver {
             pending: 0,
             frame_effects: Vec::new(),
             config_root,
+            data_root,
             directory,
             plugins,
             platform,
@@ -270,6 +276,31 @@ impl HeadlessDriver {
     #[must_use]
     pub fn runner(&self) -> &RunnerCtx {
         &self.runner
+    }
+
+    /// Installs the provider the Assistant_Runtime starts with.
+    pub fn use_assistant_provider(&mut self, provider: Arc<dyn ai_host::ProviderClient>) {
+        self.runner.assistant_provider = Some(provider);
+    }
+
+    /// Installs a memory Key_Store and returns it, so a test can read the
+    /// saved key.
+    pub fn use_memory_key_store(&mut self) -> Arc<ai_host::MemoryKeyStore> {
+        let store = Arc::new(ai_host::MemoryKeyStore::new());
+        self.runner.key_store = Some(store.clone());
+        store
+    }
+
+    /// The tokio runtime the driver runs Commands on.
+    #[must_use]
+    pub fn runtime(&self) -> &tokio::runtime::Runtime {
+        &self.runtime
+    }
+
+    /// The temporary Data_Directory (Requirement 27.11).
+    #[must_use]
+    pub fn data_root(&self) -> &Path {
+        self.data_root.path()
     }
 
     /// Installs a recording Opener for the rest of the test
@@ -460,7 +491,10 @@ impl HeadlessDriver {
                 Command::RunFrameEffects(effects) => self.frame_effects.push(effects),
                 // These never complete, or complete without a reply of their
                 // own, so they must not hold the harness open.
-                Command::PumpResponses(_) | Command::CloseWatch { .. } | Command::RunRestore(_) => {
+                Command::PumpResponses(_)
+                | Command::PumpAssistant(_)
+                | Command::CloseWatch { .. }
+                | Command::RunRestore(_) => {
                     command::run(command, self.runner.clone(), self.sink.clone());
                 }
                 runnable => {

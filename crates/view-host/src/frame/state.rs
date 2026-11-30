@@ -6,6 +6,7 @@ use view_model::icon::IconName;
 use view_model::palette::{SystemMode, ThemeChoice};
 use view_model::tokens::{Density, FontScale};
 
+use crate::frame::assistant::PanelState;
 use crate::frame::diagnostics::DiagnosticsPanel;
 use crate::frame::dialog::Dialog;
 use crate::frame::metrics;
@@ -46,6 +47,8 @@ pub struct FrameState {
     pub notifications: NotificationStack,
     /// The diagnostics drawer.
     pub diagnostics: DiagnosticsPanel,
+    /// The assistant panel, retained while it is closed.
+    pub assistant: PanelState,
 }
 
 impl FrameState {
@@ -68,6 +71,7 @@ impl FrameState {
             dialog: None,
             notifications: NotificationStack::default(),
             diagnostics: DiagnosticsPanel::default(),
+            assistant: PanelState::default(),
         }
     }
 

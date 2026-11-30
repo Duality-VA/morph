@@ -31,7 +31,7 @@ use crate::protocol::{
     InitRequest, MatchesRequest, Message, RenderRequest, Reply, Request, Response, Seq,
     StateChange, UpdateRequest,
 };
-use crate::runtime::{LoadStatus, Runtime, record};
+use crate::runtime::{LoadStatus, Runtime, protocol, record};
 use crate::scrape::ScrapeProgress;
 use crate::session::{LocationSessionId, SessionId};
 
@@ -49,7 +49,7 @@ pub struct LocationEntries {
     pub children: Vec<(SessionId, Vec<(SessionId, Entry)>)>,
 }
 
-use crate::view::{OfferedView, ViewAddress};
+use crate::view::{OfferedView, ViewAddress, ViewInfo};
 use view_model::value::FieldSet;
 
 /// What a Caller call reported about the open Location_Session.
@@ -97,6 +97,20 @@ pub enum LocationEvent {
         instance: ViewInstanceId,
         /// One set per entry, in batch order.
         entries: Vec<(SessionId, FieldSet)>,
+    },
+    /// A plugin added with [`Runtime::add_plugin`] finished loading.
+    ///
+    /// The Shell uses this to report the Plugin_Install result and its next
+    /// tool result. When the load succeeded and a Location_Session is open, the
+    /// following [`LocationEvent::ViewChosen`] carries the expanded offered
+    /// list; the active view is unchanged (`plugin.md` §13).
+    PluginAdded {
+        /// The plugin that was added.
+        plugin: PluginId,
+        /// Its registered views, or the load error.
+        result: Result<Vec<ViewInfo>, RuntimeError>,
+        /// The plugin's diagnostics after the load.
+        diagnostics: Vec<Diagnostic>,
     },
     /// Data became withheld.
     DataWithheld {
@@ -177,7 +191,7 @@ pub(crate) struct LocationState {
     active_plugin: Option<PluginId>,
     sample_ready: bool,
     board: Option<ScoreBoard>,
-    matches: BTreeMap<PluginId, Seq>,
+    pub(crate) matches: BTreeMap<PluginId, Seq>,
     /// The one View_Instance of the open session.
     pub(crate) instance: Option<InstanceState>,
     /// Whether Data_Withheld holds (Requirement 25.4).
@@ -785,8 +799,16 @@ impl Runtime {
 
     /// Feeds one worker response back in.
     ///
-    /// Replies for an ended Location_Session or View_Instance are ignored.
+    /// Replies for an ended Location_Session or View_Instance are ignored, and
+    /// so is every reply from a worker generation that was replaced at runtime.
     pub fn observe(&mut self, response: &Response) -> Vec<LocationEvent> {
+        if self.response_is_stale(&response.plugin, response.seq) {
+            return Vec::new();
+        }
+        if self.take_addition(&response.plugin, response.seq) {
+            return self.report_plugin_added(response);
+        }
+
         let Some(session_id) = self.location.session.as_ref().map(|session| session.id) else {
             return Vec::new();
         };
@@ -954,6 +976,35 @@ impl Runtime {
                 self.fail_instance(error, pending.kind)
             }
         }
+    }
+
+    /// Reports one runtime-added plugin's load result and rescores the open Location.
+    ///
+    /// On success the registered views are returned and, when the open
+    /// Location_Session already has its sample, `matches` runs for the new
+    /// plugin. Its `Scored` reply later produces the ordinary `ViewChosen`
+    /// event through [`Runtime::decide`], with the current active view kept.
+    fn report_plugin_added(&mut self, response: &Response) -> Vec<LocationEvent> {
+        let plugin = response.plugin.clone();
+        let result = match &response.result {
+            Ok(Reply::Loaded) => Ok(self.plugin_views(&plugin)),
+            Ok(_) => Err(protocol(
+                &plugin,
+                "the Load request answered with an unexpected reply",
+            )),
+            Err(error) => Err(error.clone()),
+        };
+        let success = result.is_ok();
+        let diagnostics = self.diagnostics(&plugin).unwrap_or_default();
+        let mut events = vec![LocationEvent::PluginAdded {
+            plugin: plugin.clone(),
+            result,
+            diagnostics,
+        }];
+        if success {
+            events.extend(self.rescore_plugin(&plugin));
+        }
+        events
     }
 
     fn start_scoring(&mut self) -> Vec<LocationEvent> {

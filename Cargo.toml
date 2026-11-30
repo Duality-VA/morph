@@ -19,9 +19,10 @@ undocumented_unsafe_blocks = "deny"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.91"
+rust-version = "1.97.1"
 
 [workspace.dependencies]
+ai-host = { path = "crates/ai-host" }
 anyhow = "1.0.105"
 dirs = "7.0.0"
 engine-core = { path = "crates/engine-core" }
@@ -34,8 +35,14 @@ view-model = { path = "crates/view-model" }
 
 # Third-party dependencies. Declared once here so every crate pins the same version.
 async-trait = "0.1"
+# `futures` provides the boxed stream and join helpers used by the provider
+# contract in `ai-host`; no other crate consumes it yet.
+futures = "0.3.34"
 iced = { version = "0.14.0", features = ["tokio", "svg"] }
 iced_test = "0.14.0"
+# `keyring` 4.2.0 stores assistant connection keys in the OS keychain: the
+# Windows Credential Manager and the Linux Secret Service through zbus.
+keyring = "4.2.0"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 # `opener` 0.9.0 hands a plain filesystem path to the platform as one argument
 # (OD1); it pulls `url`, `normpath` and `windows-sys`.
@@ -45,12 +52,33 @@ opener = "0.9.0"
 # `engine-platform-linux`. Each is declared only by the crate that needs it.
 notify = { version = "9.0", default-features = false }
 proptest = "1.12"
+# `reqwest` 0.13.5 is the one HTTP client the Rig provider adapter wraps; the
+# `rustls` feature avoids OpenSSL and the redirect policy refuses any change of
+# scheme, host or effective port.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
+# `rig-core` and `rig-agent` 0.47.1 are the provider and agent-loop crates
+# behind `ai-host`. Only its private adapter imports them; the derive defaults
+# are off because Morph builds dynamic tools from its own schemas.
+rig-agent = { version = "0.47.1", default-features = false }
+# `rig-reqwest` 0.47.1 wraps the caller-built `reqwest::Client`, so Rig's
+# provider configurations send through Morph's one client and its
+# same-origin-only redirect policy. `rig-core` re-exports no constructor for a
+# custom client, which is why the adapter names this crate directly.
+rig-reqwest = { version = "0.47.1", default-features = false, features = ["rustls"] }
+rig-core = { version = "0.47.1", default-features = false, features = ["reqwest", "rustls"] }
+# `schemars` 1.2.3 generates the JSON schemas for Morph's typed tool arguments.
+schemars = "1.2.3"
 serde_json = "1.0.154"
 serde = { version = "1.0.229", features = ["derive"] }
 rustix = { version = "1.1", features = ["fs", "event", "process"] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false }
+# `url` 2.5.9 parses and builds provider base URLs for the connection settings.
+url = "2.5.9"
+# `uuid` 1.29.3 mints the 16 random bytes behind assistant identity newtypes;
+# `view-model` only ever sees the raw bytes.
+uuid = { version = "1.29.3", features = ["v4"] }
 # `trash` 5.4.0 (the version crates.io reported during MOR-17) moves an entry
 # to the platform Trash: the freedesktop.org Trash on Linux and the Recycle
 # Bin on Windows. `freedesktop` and `coinit_apartmentthreaded` are the two

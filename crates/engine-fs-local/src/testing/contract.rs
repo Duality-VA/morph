@@ -73,6 +73,14 @@
 //! | `delete_permanently_removes_a_readonly_file` | `operations` |
 //! | `trash_removes_the_entry_from_its_folder` | `operations`, `trash` |
 //! | `cancel_twice_and_drop_are_harmless` | `operations` |
+//! | `write_create_new_writes_the_file_and_returns_its_entry` | `operations` |
+//! | `write_create_new_refuses_every_existing_entry` | `operations` |
+//! | `write_replace_swaps_the_bytes_and_returns_the_entry` | `operations` |
+//! | `write_replace_refuses_missing_folder_and_link_targets` | `operations` |
+//! | `write_refuses_invalid_names_without_touching_platform` | `operations` |
+//! | `write_enforces_the_one_mib_limit` | `operations` |
+//! | `write_foreign_parent_never_reaches_the_platform` | `operations` |
+//! | `write_failures_clean_up_and_keep_old_bytes` | `operations`, `faults` |
 //!
 //! Cases compare entries as sorted names or sets, never by enumeration order.
 
@@ -111,6 +119,8 @@ enum Need {
     CrossDevice,
     /// The factory's platform has a restorable trash.
     Trash,
+    /// The factory can inject a platform failure for the write-cleanup case.
+    Faults,
 }
 
 impl Need {
@@ -125,6 +135,7 @@ impl Need {
             Self::SpecialFiles => "special_files",
             Self::CrossDevice => "cross_device",
             Self::Trash => "trash",
+            Self::Faults => "faults",
         }
     }
 
@@ -139,6 +150,7 @@ impl Need {
             Self::SpecialFiles => capabilities.special_files,
             Self::CrossDevice => capabilities.cross_device,
             Self::Trash => capabilities.trash,
+            Self::Faults => capabilities.faults,
         }
     }
 }
@@ -212,7 +224,7 @@ macro_rules! case {
 ///
 /// ```
 /// use engine_fs_local::testing::{
-///     run_contract_suite, Capabilities, FakePlatform, Fixture, FixtureChange, FixtureEnv,
+///     run_contract_suite, Capabilities, FakePlatform, Fault, Fixture, FixtureChange, FixtureEnv,
 ///     FixtureFactory, FixtureNode,
 /// };
 ///
@@ -255,6 +267,15 @@ macro_rules! case {
 ///         change: &FixtureChange,
 ///     ) -> Result<(), String> {
 ///         env.platform().apply(change).map_err(|err| err.to_string())
+///     }
+///
+///     fn inject_fault(
+///         &self,
+///         env: &FixtureEnv<FakePlatform>,
+///         fault: Fault,
+///     ) -> Result<(), String> {
+///         env.platform().inject_fault(fault);
+///         Ok(())
 ///     }
 /// }
 ///
@@ -572,6 +593,54 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
         [Need::Operations],
         cancel_twice_and_drop_are_harmless
     );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_create_new_writes_the_file_and_returns_its_entry
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_create_new_refuses_every_existing_entry
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_replace_swaps_the_bytes_and_returns_the_entry
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_replace_refuses_missing_folder_and_link_targets
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_refuses_invalid_names_without_touching_platform
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_enforces_the_one_mib_limit
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations],
+        write_foreign_parent_never_reaches_the_platform
+    );
+    case!(
+        runner,
+        factory,
+        [Need::Operations, Need::Faults],
+        write_failures_clean_up_and_keep_old_bytes
+    );
 
     runner.report
 }
@@ -579,10 +648,10 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakePlatform, Fixture, FixtureChange, FixtureEnv, FixtureNode};
+    use crate::testing::{FakePlatform, Fault, Fixture, FixtureChange, FixtureEnv, FixtureNode};
 
     /// Every case, in the order the suite runs them.
-    const ALL: [&str; 64] = [
+    const ALL: [&str; 72] = [
         "roots_have_ids_kind_and_provider",
         "paging_covers_directory_exactly",
         "paging_exact_multiple_has_no_empty_page",
@@ -647,10 +716,18 @@ mod tests {
         "delete_permanently_removes_a_readonly_file",
         "trash_removes_the_entry_from_its_folder",
         "cancel_twice_and_drop_are_harmless",
+        "write_create_new_writes_the_file_and_returns_its_entry",
+        "write_create_new_refuses_every_existing_entry",
+        "write_replace_swaps_the_bytes_and_returns_the_entry",
+        "write_replace_refuses_missing_folder_and_link_targets",
+        "write_refuses_invalid_names_without_touching_platform",
+        "write_enforces_the_one_mib_limit",
+        "write_foreign_parent_never_reaches_the_platform",
+        "write_failures_clean_up_and_keep_old_bytes",
     ];
 
     /// The cases that need a capability.
-    const NEEDS_CAPABILITY: [&str; 49] = [
+    const NEEDS_CAPABILITY: [&str; 57] = [
         "symlinks_reported_not_followed",
         "denied_path_is_permission_denied",
         "identity_through_symlinked_dir_matches",
@@ -700,6 +777,14 @@ mod tests {
         "delete_permanently_removes_a_readonly_file",
         "trash_removes_the_entry_from_its_folder",
         "cancel_twice_and_drop_are_harmless",
+        "write_create_new_writes_the_file_and_returns_its_entry",
+        "write_create_new_refuses_every_existing_entry",
+        "write_replace_swaps_the_bytes_and_returns_the_entry",
+        "write_replace_refuses_missing_folder_and_link_targets",
+        "write_refuses_invalid_names_without_touching_platform",
+        "write_enforces_the_one_mib_limit",
+        "write_foreign_parent_never_reaches_the_platform",
+        "write_failures_clean_up_and_keep_old_bytes",
     ];
 
     /// A factory over `FakePlatform` that reports the capabilities it is given.
@@ -760,6 +845,11 @@ mod tests {
             change: &FixtureChange,
         ) -> Result<(), String> {
             env.platform().apply(change).map_err(|err| err.to_string())
+        }
+
+        fn inject_fault(&self, env: &FixtureEnv<FakePlatform>, fault: Fault) -> Result<(), String> {
+            env.platform().inject_fault(fault);
+            Ok(())
         }
     }
 

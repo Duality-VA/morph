@@ -26,6 +26,7 @@ fn shell() -> AppState {
     AppState::new(
         Vec::new(),
         ConfigDir {
+            data_dir: root.join("data"),
             settings_file: root.join("settings.toml"),
             user_plugins: root.join("plugins"),
             root,

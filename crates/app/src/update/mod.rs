@@ -18,8 +18,9 @@ pub mod selection;
 pub(crate) mod settings;
 pub mod teardown;
 mod tree;
-mod views;
+pub(crate) mod views;
 
+use engine_core::VfsPath;
 use plugin_host::Severity;
 use view_host::HostRequest;
 use view_host::view_area::ViewAreaOutput;
@@ -32,12 +33,16 @@ use crate::state::{AppState, PluginPhase};
 /// Applies one message and returns the Commands it asks for.
 pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
     match message {
-        Msg::Frame(message) => {
-            let effects = view_host::reduce(&mut state.frame, message);
-            let mut commands = apply_effects(state, effects);
-            commands.extend(settings::after_frame_change(state));
-            commands
-        }
+        Msg::Frame(message) => match crate::assistant::update::intercept(state, message) {
+            Ok(commands) => commands,
+            Err(message) => {
+                let effects = view_host::reduce(&mut state.frame, *message);
+                let mut commands = apply_effects(state, effects);
+                commands.extend(settings::after_frame_change(state));
+                crate::assistant::update::refresh_context(state);
+                commands
+            }
+        },
         Msg::ViewArea(message) => {
             let captures_input = state.frame.captures_input();
             match state.view_area.update(message, captures_input) {
@@ -45,6 +50,7 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
                     let effects = view_host::reduce(&mut state.frame, message);
                     let mut commands = apply_effects(state, effects);
                     commands.extend(settings::after_frame_change(state));
+                    crate::assistant::update::refresh_context(state);
                     commands
                 }
                 ViewAreaOutput::Request(request) => handle_request(state, request),
@@ -66,6 +72,11 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
         // The waits themselves run in `app.rs`, because taking the Runtime out
         // of `AppState` is not a Command (Requirements 3.1, 3.4).
         Msg::Lifecycle(Lifecycle::CloseRequested) => teardown::begin(state),
+        Msg::AssistantEvent(event) => crate::assistant::update::event(state, event),
+        Msg::AssistantToolRequest { .. }
+        | Msg::AssistantApprovalRequest { .. }
+        | Msg::AssistantPlanRequest { .. }
+        | Msg::AssistantInstallRequest { .. } => crate::assistant::update::message(state, message),
         Msg::Response(response) => {
             let events = match state.plugin.as_mut() {
                 Some(plugin) => plugin.observe(&response),
@@ -97,6 +108,7 @@ pub fn startup(state: &mut AppState) -> Vec<Command> {
         Command::LoadSettings {
             path: state.config_dir.settings_file.clone(),
         },
+        Command::StartAssistant,
     ]
 }
 
@@ -151,6 +163,24 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         Reply::PluginDirectoryOpened { result } => opener::plugin_directory_opened(state, result),
         Reply::SettingsLoaded { outcome } => settings::loaded(state, outcome),
         Reply::SettingsStored { result } => settings::stored(state, result),
+        reply @ (Reply::AssistantStarted { .. }
+        | Reply::AssistantTested { .. }
+        | Reply::AssistantConnectionSaved { .. }
+        | Reply::AssistantTurnQueued { .. }
+        | Reply::AssistantStopped
+        | Reply::AssistantMissingKey { .. }
+        | Reply::AssistantWarning(_)
+        | Reply::AssistantChatSaved { .. }
+        | Reply::AssistantFileLink { .. }
+        | Reply::AssistantPrepared { .. }
+        | Reply::AssistantLinksResolved(_)
+        | Reply::AssistantHistory(_)
+        | Reply::AssistantHistoryChanged { .. }
+        | Reply::AssistantChatOpened(_)
+        | Reply::AssistantConnectionRemoved { .. }
+        | Reply::AssistantPrivacy { .. }
+        | Reply::AssistantServed
+        | Reply::UrlOpened { .. }) => crate::assistant::update::reply(state, reply),
         Reply::CommandFailed { what } => {
             if let Some(plugin) = state.plugin.as_ref() {
                 plugin.record_runtime_diagnostic(Severity::Error, format!("{what} failed"));
@@ -234,6 +264,12 @@ pub fn handle_location_events(
 /// (Requirement 12.2).
 pub fn deliver_action(state: &mut AppState, action: view_model::action::Action) -> Vec<Command> {
     views::deliver(state, action)
+}
+
+/// Moves to `target` from another module of the Shell, with a `New` history
+/// entry. The assistant's file links use it.
+pub(crate) fn navigate_to(state: &mut AppState, target: VfsPath) -> Vec<Command> {
+    navigation::go(state, target, view_host::NavKind::New)
 }
 
 /// Folds a frame message through the reducer, for the harness and the pure

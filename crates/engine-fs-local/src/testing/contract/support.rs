@@ -78,6 +78,15 @@ impl<P: PlatformFs + Clone> Harness<P> {
         factory.apply(&self.plain, change)
     }
 
+    /// Arms `fault` on the undecorated environment.
+    pub(super) fn inject_fault<F: FixtureFactory<Platform = P>>(
+        &self,
+        factory: &F,
+        fault: crate::testing::Fault,
+    ) -> Result<(), String> {
+        factory.inject_fault(&self.plain, fault)
+    }
+
     pub(super) fn fs(&self) -> &LocalFs<Observed<P>> {
         &self.fs
     }

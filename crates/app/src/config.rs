@@ -10,12 +10,16 @@ use std::path::{Path, PathBuf};
 pub struct Startup {
     /// The per-user configuration directory; `None` means the default of OD2.
     pub config_dir: Option<PathBuf>,
+    /// The per-user data directory; `None` means the platform default
+    /// (Requirement 27.11).
+    pub data_dir: Option<PathBuf>,
     /// Extra plugin roots, so tests can supply fixture plugins (Requirement 10.6).
     pub plugin_dirs: Vec<PathBuf>,
 }
 
 impl Startup {
-    /// Reads `--config-dir <dir>` out of `args`, leaving everything else alone.
+    /// Reads `--config-dir <dir>` and `--data-dir <dir>` out of `args`,
+    /// leaving everything else alone.
     #[must_use]
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         let mut startup = Self::default();
@@ -25,6 +29,10 @@ impl Startup {
                 && let Some(value) = args.next()
             {
                 startup.config_dir = Some(PathBuf::from(value));
+            } else if argument == "--data-dir"
+                && let Some(value) = args.next()
+            {
+                startup.data_dir = Some(PathBuf::from(value));
             }
         }
         startup
@@ -36,6 +44,9 @@ impl Startup {
 pub struct ConfigDir {
     /// The directory that holds the settings file and the user plugin directory.
     pub root: PathBuf,
+    /// The per-user data directory for chats and the tool log
+    /// (Requirement 27.11).
+    pub data_dir: PathBuf,
     /// The settings file under `root`.
     pub settings_file: PathBuf,
     /// The user plugin directory under `root`.
@@ -43,12 +54,16 @@ pub struct ConfigDir {
 }
 
 impl ConfigDir {
-    /// Resolves the directories, using `startup.config_dir` when it is set.
+    /// Resolves the directories, using `startup.config_dir` and
+    /// `startup.data_dir` when they are set.
+    ///
+    /// The data directory is resolved from environment variables only, with no
+    /// filesystem call (Requirement 27.11).
     ///
     /// # Errors
     ///
-    /// Fails when no configuration directory is given and the platform reports
-    /// no per-user directory.
+    /// Fails when no configuration or data directory is given and the platform
+    /// reports none.
     pub fn resolve(startup: &Startup) -> anyhow::Result<Self> {
         let root = match &startup.config_dir {
             Some(directory) => directory.clone(),
@@ -56,10 +71,17 @@ impl ConfigDir {
                 .ok_or_else(|| anyhow::anyhow!("the platform reports no per-user directory"))?
                 .join("morph"),
         };
+        let data_dir = match &startup.data_dir {
+            Some(directory) => directory.clone(),
+            None => default_data_dir()
+                .ok_or_else(|| anyhow::anyhow!("the platform reports no data directory"))?
+                .join("morph"),
+        };
         Ok(Self {
             settings_file: root.join("settings.toml"),
             user_plugins: root.join("plugins"),
             root,
+            data_dir,
         })
     }
 
@@ -67,6 +89,35 @@ impl ConfigDir {
     #[must_use]
     pub fn settings_path(&self) -> &Path {
         &self.settings_file
+    }
+}
+
+/// The platform's per-user data directory, from environment variables only.
+///
+/// Linux uses `$XDG_DATA_HOME`, falling back to `$HOME/.local/share`; Windows
+/// uses `%APPDATA%`; macOS uses `$HOME/Library/Application Support`.
+fn default_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(path) = std::env::var_os("XDG_DATA_HOME") {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                return Some(path);
+            }
+        }
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
     }
 }
 
@@ -106,6 +157,28 @@ pub fn plugin_directories(override_roots: &[PathBuf], user_plugins: &Path) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_directory_comes_from_the_argument() {
+        let startup = Startup::from_args([
+            "--config-dir".to_owned(),
+            "/tmp/config".to_owned(),
+            "--data-dir".to_owned(),
+            "/tmp/data".to_owned(),
+        ]);
+        assert_eq!(
+            startup.config_dir.as_deref(),
+            Some(Path::new("/tmp/config"))
+        );
+        assert_eq!(startup.data_dir.as_deref(), Some(Path::new("/tmp/data")));
+
+        let resolved = ConfigDir::resolve(&startup).expect("both directories are given");
+        assert_eq!(resolved.data_dir, PathBuf::from("/tmp/data"));
+        assert_eq!(
+            resolved.settings_file,
+            PathBuf::from("/tmp/config/settings.toml")
+        );
+    }
 
     #[test]
     fn an_override_list_replaces_the_resolved_directories() {

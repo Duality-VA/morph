@@ -3,6 +3,7 @@ version = "3.53.0"
 
 [icons]
 archive = "file-zip"
+assistant = "sparkles"
 audio = "music"
 back = "arrow-left"
 calendar = "calendar"

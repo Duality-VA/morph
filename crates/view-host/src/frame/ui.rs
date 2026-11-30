@@ -97,23 +97,28 @@ pub fn view<'a, M: Clone + 'a>(
     .style(region_panel(
         palette,
         ColorToken::Background,
-        state.focus == FocusRegion::ViewArea,
+        state.focus == FocusRegion::ViewArea && !state.assistant.has_focus(),
     ));
 
-    let body_row: Element<'a, M> = row![sidebar, divider, view_region]
+    let notifications: Option<Element<'a, M>> = if state.notifications.is_empty() {
+        None
+    } else {
+        Some(crate::frame::overlay_ui::notification_layer(state, palette, assets).map(map.clone()))
+    };
+    // The one body-slot hook: the assistant module composes the view region,
+    // the notifications inset and the panel from the responsive width.
+    let body = crate::frame::assistant::ui::body(
+        state,
+        assets,
+        view_region.into(),
+        notifications,
+        palette,
+        map.clone(),
+    );
+    let body: Element<'a, M> = row![sidebar, divider, body]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
-    let body: Element<'a, M> = if state.notifications.is_empty() {
-        body_row
-    } else {
-        let notifications =
-            crate::frame::overlay_ui::notification_layer(state, palette, assets).map(map.clone());
-        stack(vec![body_row, notifications])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    };
 
     let base: Element<'a, M> = column![toolbar, path_bar, body, status_bar]
         .width(Length::Fill)
@@ -224,6 +229,9 @@ fn toolbar_view<'a>(
         group = Some(next);
         children.push(toolbar_control(state, assets, palette, mode, control));
     }
+    children.push(crate::frame::assistant::ui::toolbar_control(
+        state, assets, palette, mode,
+    ));
 
     container(
         row(children)
@@ -1278,21 +1286,27 @@ pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
             Effect::QueryTextFocus { chord, path_editor } => {
                 let filter = iced::widget::operation::is_focused(widget::Id::new(FILTER_ID));
                 Some(filter.then(move |filter_focused| {
-                    if path_editor {
-                        let path =
-                            iced::widget::operation::is_focused(widget::Id::new(PATH_EDITOR_ID));
-                        path.then(move |path_focused| {
+                    let composer = iced::widget::operation::is_focused(widget::Id::new(
+                        crate::frame::assistant::ui::COMPOSER_ID,
+                    ));
+                    composer.then(move |composer_focused| {
+                        if path_editor {
+                            let path = iced::widget::operation::is_focused(widget::Id::new(
+                                PATH_EDITOR_ID,
+                            ));
+                            path.then(move |path_focused| {
+                                Task::done(FrameMessage::TextFocusResolved {
+                                    chord,
+                                    focused: filter_focused || composer_focused || path_focused,
+                                })
+                            })
+                        } else {
                             Task::done(FrameMessage::TextFocusResolved {
                                 chord,
-                                focused: filter_focused || path_focused,
+                                focused: filter_focused || composer_focused,
                             })
-                        })
-                    } else {
-                        Task::done(FrameMessage::TextFocusResolved {
-                            chord,
-                            focused: filter_focused,
-                        })
-                    }
+                        }
+                    })
                 }))
             }
         })
@@ -1306,6 +1320,7 @@ fn field_id(slot: FieldSlot) -> widget::Id {
         FieldSlot::PathEditor => PATH_EDITOR_ID,
         FieldSlot::Filter => FILTER_ID,
         FieldSlot::DialogName => crate::frame::overlay_ui::DIALOG_NAME_ID,
+        FieldSlot::PanelComposer => crate::frame::assistant::ui::COMPOSER_ID,
     })
 }
 

@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use engine_core::{
     ChangeEvent, DirectoryPage, Entry, FileReadResult, ListOptions, OperationEvent,
     OperationHandle, OperationRequest, OperationStream, ProviderId, ReadOptions, Result, Root, Vfs,
-    VfsPath, WatchHandle, WatchOptions, WatchStream,
+    VfsPath, WatchHandle, WatchOptions, WatchStream, WriteMode,
 };
 
 /// One call a provider received.
@@ -168,6 +168,17 @@ impl<V: Vfs + ?Sized> Vfs for RecordingVfs<V> {
     async fn rename(&self, path: &VfsPath, new_name: &str) -> Result<Entry> {
         self.log.record("rename");
         self.inner.rename(path, new_name).await
+    }
+
+    async fn write_file(
+        &self,
+        parent: &VfsPath,
+        name: &str,
+        bytes: &[u8],
+        mode: WriteMode,
+    ) -> Result<Entry> {
+        self.log.record("write_file");
+        self.inner.write_file(parent, name, bytes, mode).await
     }
 
     async fn start(&self, request: OperationRequest) -> Result<OperationHandle> {

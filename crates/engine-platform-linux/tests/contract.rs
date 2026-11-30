@@ -32,6 +32,8 @@ fn allowed_skip(capabilities: &Capabilities, case: &str) -> bool {
         "trash_removes_the_entry_from_its_folder" => !capabilities.trash,
         "move_across_devices_leaves_one_copy" => !capabilities.cross_device,
         "copy_skips_a_special_file_without_opening_it" => !capabilities.special_files,
+        // Only the in-memory fake can inject a failing platform call.
+        "write_failures_clean_up_and_keep_old_bytes" => !capabilities.faults,
         _ => false,
     }
 }
@@ -57,11 +59,16 @@ fn contract_suite_passes_on_real_disk() {
     }
     if capable && capabilities.operations && capabilities.cross_device && capabilities.special_files
     {
-        // Only the Trash case may skip on a host with every other capability:
-        // the real-disk factory never fills the maintainer's Trash.
+        // The real-disk factory never fills the maintainer's Trash, and only
+        // the in-memory fake can inject a failing platform call, so those two
+        // cases are the only acceptable skips on such a host.
         for (case, reason) in &report.skipped {
-            assert_eq!(
-                *case, "trash_removes_the_entry_from_its_folder",
+            assert!(
+                matches!(
+                    *case,
+                    "trash_removes_the_entry_from_its_folder"
+                        | "write_failures_clean_up_and_keep_old_bytes"
+                ),
                 "unexpected skip of `{case}`: {reason}"
             );
         }

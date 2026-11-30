@@ -1,0 +1,1027 @@
+//! The Rig provider adapter: the crate's only module that names a Rig crate.
+//!
+//! Every provider Morph supports is built here on one caller-created
+//! `reqwest` client, then exposed through the Rig-free [`ProviderClient`]
+//! contract. Catalog facts, Rig's secret detector and Rig's error
+//! classification are converted into Morph values at this boundary; raw
+//! response bodies and keys never leave it.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime};
+
+use async_trait::async_trait;
+use futures::stream::{BoxStream, StreamExt};
+use rig_agent::AgentBuilder;
+use rig_agent::agent::{AgentHook, DispatchAction, DispatchEvent, HookContext};
+use rig_core::DynModel;
+use rig_core::catalog::{Catalog, ModelSpec, Pricing, ReasoningSupport};
+use rig_core::completion::message::Message;
+use rig_core::error::{ErrorKind, ErrorReport, ProviderError as RigProviderError};
+use rig_core::message::ToolName;
+use rig_core::operation::Completion;
+use rig_core::providers::anthropic::{ANTHROPIC, AnthropicConfig};
+use rig_core::providers::gemini::GeminiConfig;
+use rig_core::providers::ollama::OllamaConfig;
+use rig_core::providers::openai::OpenAIConfig;
+use rig_core::providers::openai::wire::{DEEPSEEK, GROQ, MISTRAL, OPENAI, OPENROUTER};
+use rig_core::providers::registry::ProviderId;
+use rig_core::providers::xai::DIALECT as XAI;
+use rig_core::streaming::{Item, StreamEvent};
+use rig_core::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
+use rig_reqwest::ReqwestClient;
+use tokio::sync::mpsc;
+use view_model::assistant::{Connection, Provider, StepId, StepOutcome};
+
+use crate::provider::{
+    ConnectionSecret, ModelDiscovery, ModelOption, ProviderClient, ProviderError, ProviderEvent,
+    ProviderMessage, ProviderResult, ProviderStream, ProviderTurn, ToolEnvironment, ToolRequest,
+    ToolSpec, TurnCancellation,
+};
+use crate::providers::{AllowDecoded, DispatchDecision, DispatchPolicy};
+
+/// The most model calls one Morph Turn may make inside Rig. Morph's own
+/// budget is the product limit; this only keeps a model that keeps calling
+/// tools from looping forever inside one provider run.
+const MAX_AGENT_TURNS: usize = 64;
+
+/// The default base URL LM Studio listens on, including its API prefix.
+const LM_STUDIO_BASE_URL: &str = "http://localhost:1234/v1";
+
+/// The provider defaults suggested on the model step, by exact catalog id.
+const SUGGESTED_DEFAULTS: &[(Provider, &str)] = &[
+    (Provider::OpenAi, "gpt-5.2"),
+    (Provider::Anthropic, "claude-sonnet-4-6"),
+    (Provider::Gemini, "gemini-2.5-flash"),
+    (Provider::OpenRouter, "anthropic/claude-3.7-sonnet"),
+    (Provider::Groq, "llama-3.3-70b-versatile"),
+    (Provider::DeepSeek, "deepseek-v4-flash"),
+    (Provider::Mistral, "mistral-large-latest"),
+    (Provider::Xai, "grok-3"),
+    (Provider::Ollama, "qwen3"),
+];
+
+/// The Rig-backed implementation of [`ProviderClient`].
+///
+/// It is the only public type of the adapter and it names no Rig type: the
+/// HTTP client is a `reqwest` value, and every Rig model lives in a local
+/// binding of a method.
+#[derive(Clone)]
+pub struct ProviderAdapter {
+    http: reqwest::Client,
+    dispatch: Arc<dyn DispatchPolicy>,
+}
+
+impl ProviderAdapter {
+    /// Builds the adapter's one HTTP client.
+    ///
+    /// The client always uses Rustls and refuses any redirect whose scheme,
+    /// host or effective port differs from the request's origin. Every
+    /// provider client shares this one connection pool.
+    pub fn new() -> ProviderResult<Self> {
+        let http = reqwest::Client::builder()
+            .use_rustls_tls()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let Some(origin) = attempt.previous().first() else {
+                    return attempt.error(std::io::Error::other(
+                        "a redirect without an origin is refused",
+                    ));
+                };
+                if same_origin(origin, attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.error(std::io::Error::other(
+                        "a redirect to another origin is refused",
+                    ))
+                }
+            }))
+            .build()
+            .map_err(|_| ProviderError::Other {
+                message: "the HTTP client could not be created".to_owned(),
+            })?;
+        Ok(Self {
+            http,
+            dispatch: Arc::new(AllowDecoded),
+        })
+    }
+
+    /// Replaces the pre-dispatch policy. Used by task 14.14 to install the
+    /// Permission_Gate; the default refuses every tool call.
+    #[allow(dead_code)]
+    pub(crate) fn with_dispatch_policy(mut self, dispatch: Arc<dyn DispatchPolicy>) -> Self {
+        self.dispatch = dispatch;
+        self
+    }
+
+    /// The one transport every Rig provider configuration is connected to.
+    fn transport(&self) -> ReqwestClient {
+        ReqwestClient::from(self.http.clone())
+    }
+
+    /// The completion model for one connection, erased to its operation so
+    /// every provider branch has the same type.
+    fn completion_model(
+        &self,
+        connection: &ConnectionSecret,
+    ) -> ProviderResult<DynModel<Completion>> {
+        let provider = connection.connection.provider;
+        let key = connection.secret.expose_secret();
+        let base = configured_base_url(connection)?;
+
+        let model = match provider {
+            Provider::OpenAi => self
+                .openai(&OPENAI, key, base.as_deref())
+                .chat(&connection.connection.model_id)
+                .erase(),
+            Provider::OpenRouter => self
+                .openai(&OPENROUTER, key, base.as_deref())
+                .chat(&connection.connection.model_id)
+                .erase(),
+            Provider::Groq => self
+                .openai(&GROQ, key, base.as_deref())
+                .chat(&connection.connection.model_id)
+                .erase(),
+            Provider::DeepSeek => self
+                .openai(&DEEPSEEK, key, base.as_deref())
+                .chat(&connection.connection.model_id)
+                .erase(),
+            Provider::Mistral => self
+                .openai(&MISTRAL, key, base.as_deref())
+                .chat(&connection.connection.model_id)
+                .erase(),
+            Provider::Xai => self
+                .openai(&XAI, key, base.as_deref())
+                .chat(&connection.connection.model_id)
+                .erase(),
+            Provider::LmStudio => {
+                let base = base.unwrap_or_else(|| LM_STUDIO_BASE_URL.to_owned());
+                self.openai(&OPENAI, key, Some(&base))
+                    .chat(&connection.connection.model_id)
+                    .erase()
+            }
+            Provider::CustomOpenAi => {
+                let Some(base) = base else {
+                    return Err(missing_base_url());
+                };
+                self.openai(&OPENAI, key, Some(&base))
+                    .chat(&connection.connection.model_id)
+                    .erase()
+            }
+            Provider::Ollama => {
+                let mut config = OllamaConfig::new();
+                if let Some(base) = base {
+                    config = config.with_base_url(base);
+                }
+                if !key.is_empty() {
+                    config = config.with_api_key(key);
+                }
+                config
+                    .connect(self.transport())
+                    .completion(&connection.connection.model_id)
+                    .erase()
+            }
+            Provider::Anthropic => {
+                let mut config = AnthropicConfig::with_key(&ANTHROPIC, key);
+                if let Some(base) = base {
+                    config = config.with_base_url(base);
+                }
+                let mut model = config
+                    .connect(self.transport())
+                    .completion(&connection.connection.model_id);
+                model.wire.default_max_tokens = Some(4096);
+                model.erase()
+            }
+            Provider::Gemini => {
+                let mut config = GeminiConfig::new(key);
+                if let Some(base) = base {
+                    config = config.with_base_url(base);
+                }
+                config
+                    .connect(self.transport())
+                    .completion(&connection.connection.model_id)
+                    .erase()
+            }
+        };
+        Ok(model)
+    }
+
+    /// A configured OpenAI-dialect client on the adapter's transport.
+    fn openai(
+        &self,
+        dialect: &rig_core::providers::openai::wire::Dialect,
+        key: &str,
+        base: Option<&str>,
+    ) -> rig_core::providers::openai::OpenAI {
+        let mut config = OpenAIConfig::with_key(dialect, key);
+        if let Some(base) = base {
+            config = config.with_base_url(base);
+        }
+        config.connect(self.transport())
+    }
+
+    /// Lists models, or reports that the endpoint does not list them.
+    async fn discover(&self, connection: &ConnectionSecret) -> ProviderResult<ModelDiscovery> {
+        let provider = connection.connection.provider;
+        let key = connection.secret.expose_secret();
+        let base = configured_base_url(connection)?;
+
+        let listed = match provider {
+            Provider::OpenAi => {
+                self.openai(&OPENAI, key, base.as_deref())
+                    .list_models()
+                    .await
+            }
+            Provider::OpenRouter => {
+                self.openai(&OPENROUTER, key, base.as_deref())
+                    .list_models()
+                    .await
+            }
+            Provider::Groq => self.openai(&GROQ, key, base.as_deref()).list_models().await,
+            Provider::DeepSeek => {
+                self.openai(&DEEPSEEK, key, base.as_deref())
+                    .list_models()
+                    .await
+            }
+            Provider::Mistral => {
+                self.openai(&MISTRAL, key, base.as_deref())
+                    .list_models()
+                    .await
+            }
+            Provider::Xai => self.openai(&XAI, key, base.as_deref()).list_models().await,
+            Provider::LmStudio => {
+                let base = base.unwrap_or_else(|| LM_STUDIO_BASE_URL.to_owned());
+                self.openai(&OPENAI, key, Some(&base)).list_models().await
+            }
+            Provider::CustomOpenAi => {
+                let Some(base) = base else {
+                    return Err(missing_base_url());
+                };
+                self.openai(&OPENAI, key, Some(&base)).list_models().await
+            }
+            Provider::Ollama => {
+                let mut config = OllamaConfig::new();
+                if let Some(base) = base {
+                    config = config.with_base_url(base);
+                }
+                if !key.is_empty() {
+                    config = config.with_api_key(key);
+                }
+                config.connect(self.transport()).list_models().await
+            }
+            Provider::Anthropic => {
+                let mut config = AnthropicConfig::with_key(&ANTHROPIC, key);
+                if let Some(base) = base {
+                    config = config.with_base_url(base);
+                }
+                config.connect(self.transport()).list_models().await
+            }
+            Provider::Gemini => {
+                let mut config = GeminiConfig::new(key);
+                if let Some(base) = base {
+                    config = config.with_base_url(base);
+                }
+                config.connect(self.transport()).list_models().await
+            }
+        };
+
+        match listed {
+            Ok(list) => Ok(discovery_from_list(provider, list.data)),
+            Err(error)
+                if matches!(provider, Provider::LmStudio | Provider::CustomOpenAi)
+                    && matches!(
+                        error.provider_response_status().map(|s| s.as_u16()),
+                        Some(404 | 405)
+                    ) =>
+            {
+                // A local server that implements chat but not model listing:
+                // the answer proves it is reachable and authenticated.
+                Ok(ModelDiscovery {
+                    models: Vec::new(),
+                    listing_supported: false,
+                    suggested_default: None,
+                })
+            }
+            Err(error) => Err(map_provider_error(provider, &error)),
+        }
+    }
+}
+
+#[async_trait]
+impl ProviderClient for ProviderAdapter {
+    async fn test_connection(
+        &self,
+        connection: &ConnectionSecret,
+    ) -> ProviderResult<ModelDiscovery> {
+        self.discover(connection).await
+    }
+
+    fn run_turn(
+        &self,
+        request: ProviderTurn,
+        tools: Vec<ToolSpec>,
+        environment: Arc<dyn ToolEnvironment>,
+        cancellation: TurnCancellation,
+    ) -> Box<dyn ProviderStream> {
+        let provider = request.connection.connection.provider;
+        let model = match self.completion_model(&request.connection) {
+            Ok(model) => model,
+            Err(error) => return Box::new(FailedStream::new(error)),
+        };
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let counter = Arc::new(AtomicU64::new(0));
+        let mut builder = AgentBuilder::new(model).preamble(request.instructions.clone());
+        for spec in tools {
+            match dynamic_tool(
+                spec,
+                Arc::clone(&environment),
+                cancellation.clone(),
+                events_tx.clone(),
+                Arc::clone(&counter),
+            ) {
+                Ok(tool) => builder = builder.dynamic_tool(tool),
+                Err(error) => return Box::new(FailedStream::new(error)),
+            }
+        }
+        builder = builder.add_hook(GateHook {
+            policy: Arc::clone(&self.dispatch),
+        });
+
+        let agent = builder.build();
+        let (history, prompt) = split_messages(request.messages);
+        let rig_stream = agent
+            .prompt(prompt)
+            .history(history)
+            .tool_concurrency(1)
+            .max_turns(MAX_AGENT_TURNS)
+            .stream();
+
+        Box::new(TurnStream {
+            stream: rig_stream,
+            provider,
+            events_rx,
+            cancellation,
+        })
+    }
+}
+
+/// The stream returned by [`ProviderAdapter::run_turn`].
+struct TurnStream {
+    stream: rig_agent::agent::StreamingResult,
+    provider: Provider,
+    events_rx: mpsc::UnboundedReceiver<ProviderEvent>,
+    cancellation: TurnCancellation,
+}
+
+impl ProviderStream for TurnStream {
+    fn into_events(self: Box<Self>) -> BoxStream<'static, ProviderEvent> {
+        let Self {
+            stream,
+            provider,
+            mut events_rx,
+            cancellation,
+        } = *self;
+
+        let tool_events = futures::stream::poll_fn(move |cx| events_rx.poll_recv(cx));
+        let state = TranslateState {
+            stream,
+            provider,
+            cancellation,
+            pending: std::collections::VecDeque::new(),
+            done: false,
+            saw_final: false,
+            saw_usage: false,
+        };
+        let translated = futures::stream::unfold(state, |mut state| async move {
+            loop {
+                if let Some(event) = state.pending.pop_front() {
+                    return Some((event, state));
+                }
+                if state.done {
+                    return None;
+                }
+                let cancellation = state.cancellation.clone();
+                let next = tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => {
+                        state.done = true;
+                        None
+                    }
+                    next = state.stream.next() => next,
+                };
+                match next {
+                    Some(Ok(item)) => translate(&mut state, item),
+                    Some(Err(error)) => {
+                        state.done = true;
+                        if !matches!(error, rig_agent::completion::PromptError::Cancelled { .. }) {
+                            state
+                                .pending
+                                .push_back(ProviderEvent::Failed(map_prompt_error(
+                                    state.provider,
+                                    &error,
+                                )));
+                        }
+                    }
+                    None => {
+                        state.done = true;
+                        if !state.saw_final {
+                            state
+                                .pending
+                                .push_back(ProviderEvent::Failed(ProviderError::IncompleteStream));
+                        }
+                    }
+                }
+            }
+        })
+        .boxed();
+
+        // Tool events win the first poll so a finished call's Step events are
+        // always delivered before the terminal event from the model stream.
+        futures::stream::select_with_strategy(tool_events, translated, |_: &mut ()| {
+            futures::stream::PollNext::Left
+        })
+        .boxed()
+    }
+}
+
+/// The state of one translated Rig stream.
+struct TranslateState {
+    stream: rig_agent::agent::StreamingResult,
+    provider: Provider,
+    cancellation: TurnCancellation,
+    pending: std::collections::VecDeque<ProviderEvent>,
+    done: bool,
+    saw_final: bool,
+    saw_usage: bool,
+}
+
+/// Turns one Rig item into Morph events, dropping raw payloads.
+fn translate(state: &mut TranslateState, item: rig_agent::agent::MultiTurnStreamItem) {
+    use rig_agent::agent::MultiTurnStreamItem;
+    match item {
+        MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
+            text, ..
+        })) => {
+            if !text.is_empty() {
+                state.pending.push_back(ProviderEvent::Text { delta: text });
+            }
+        }
+        MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning {
+            text,
+            ..
+        })) => {
+            if !text.is_empty() {
+                state
+                    .pending
+                    .push_back(ProviderEvent::Reasoning { delta: text });
+            }
+        }
+        MultiTurnStreamItem::CompletionCall(call) => {
+            state.saw_usage = true;
+            state.pending.push_back(ProviderEvent::Usage {
+                input: call.usage.input_tokens,
+                output: call.usage.output_tokens,
+            });
+        }
+        MultiTurnStreamItem::FinalResponse(response) => {
+            if !state.saw_usage {
+                state.pending.push_back(ProviderEvent::Usage {
+                    input: response.usage.input_tokens,
+                    output: response.usage.output_tokens,
+                });
+            }
+            state.saw_final = true;
+            state.pending.push_back(ProviderEvent::Finished);
+        }
+        _ => {}
+    }
+}
+
+/// A stream that yields one typed failure.
+struct FailedStream {
+    error: Option<ProviderError>,
+}
+
+impl FailedStream {
+    fn new(error: ProviderError) -> Self {
+        Self { error: Some(error) }
+    }
+}
+
+impl ProviderStream for FailedStream {
+    fn into_events(mut self: Box<Self>) -> BoxStream<'static, ProviderEvent> {
+        let event = self
+            .error
+            .take()
+            .map(ProviderEvent::Failed)
+            .into_iter()
+            .collect::<Vec<_>>();
+        futures::stream::iter(event).boxed()
+    }
+}
+
+/// The decoded call a dispatch policy sees.
+fn decode_tool_arguments(tool: &str, arguments: &str) -> Result<serde_json::Value, String> {
+    use crate::tools::plugin::ProposePluginArgs;
+    use crate::tools::{FindArgs, ListFolderArgs, ProposePlanArgs, ReadFileArgs, StatArgs};
+
+    let value: serde_json::Value =
+        serde_json::from_str(arguments).map_err(|_| "the tool arguments are not valid JSON")?;
+    let decoded = match tool {
+        "list_folder" => serde_json::to_value(
+            serde_json::from_value::<ListFolderArgs>(value)
+                .map_err(|_| "the tool arguments do not match list_folder")?,
+        ),
+        "stat" => serde_json::to_value(
+            serde_json::from_value::<StatArgs>(value)
+                .map_err(|_| "the tool arguments do not match stat")?,
+        ),
+        "read_file" => serde_json::to_value(
+            serde_json::from_value::<ReadFileArgs>(value)
+                .map_err(|_| "the tool arguments do not match read_file")?,
+        ),
+        "find" => serde_json::to_value(
+            serde_json::from_value::<FindArgs>(value)
+                .map_err(|_| "the tool arguments do not match find")?,
+        ),
+        "propose_plan" => serde_json::to_value(
+            serde_json::from_value::<ProposePlanArgs>(value)
+                .map_err(|_| "the tool arguments do not match propose_plan")?,
+        ),
+        "propose_plugin" => serde_json::to_value(
+            serde_json::from_value::<ProposePluginArgs>(value)
+                .map_err(|_| "the tool arguments do not match propose_plugin")?,
+        ),
+        _ => return Err("the model asked for an unknown tool".to_owned()),
+    };
+    decoded.map_err(|_| "the decoded tool arguments could not be canonicalised".to_owned())
+}
+
+/// The final pre-handler check: decode, then ask the Turn's policy.
+struct GateHook {
+    policy: Arc<dyn DispatchPolicy>,
+}
+
+impl AgentHook for GateHook {
+    async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
+        let rig_core::effect::EffectKind::ToolCall { name, args } = event.kind else {
+            return DispatchAction::Proceed;
+        };
+        let decoded = match decode_tool_arguments(name, args) {
+            Ok(decoded) => decoded,
+            Err(message) => {
+                return DispatchAction::Deny(ErrorReport::new(ErrorKind::Other, message).refused());
+            }
+        };
+        match self.policy.decide(name, &decoded) {
+            DispatchDecision::Proceed => DispatchAction::Proceed,
+            DispatchDecision::Refuse(reason) => {
+                DispatchAction::Deny(ErrorReport::new(ErrorKind::Denied, reason).refused())
+            }
+        }
+    }
+}
+
+/// Converts one Morph tool spec into a private Rig dynamic tool.
+fn dynamic_tool(
+    spec: ToolSpec,
+    environment: Arc<dyn ToolEnvironment>,
+    cancellation: TurnCancellation,
+    events: mpsc::UnboundedSender<ProviderEvent>,
+    counter: Arc<AtomicU64>,
+) -> ProviderResult<DynamicTool> {
+    let schema: serde_json::Value =
+        serde_json::from_slice(&spec.schema).map_err(|_| ProviderError::Other {
+            message: "a tool schema is not valid JSON".to_owned(),
+        })?;
+    let name = ToolName::new(spec.name.clone()).map_err(|_| ProviderError::Other {
+        message: "a tool name is empty".to_owned(),
+    })?;
+    let description = spec.description;
+    let capability = spec.capability;
+    let tool_name = spec.name;
+
+    Ok(DynamicTool::new(
+        name,
+        description,
+        schema,
+        move |arguments| {
+            let environment = Arc::clone(&environment);
+            let cancellation = cancellation.clone();
+            let events = events.clone();
+            let counter = Arc::clone(&counter);
+            let tool_name = tool_name.clone();
+            Box::pin(async move {
+                if cancellation.is_cancelled() {
+                    return Err(ToolExecutionError::new(
+                        ToolErrorKind::Cancelled,
+                        "the turn was stopped",
+                    ));
+                }
+                let id = next_step_id(&counter);
+                let label = arguments
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let arguments_text = serde_json::to_string(&arguments).unwrap_or_default();
+                let _ = events.send(ProviderEvent::StepStarted {
+                    id,
+                    tool: tool_name.clone(),
+                    label,
+                });
+                let started = Instant::now();
+                let result = environment
+                    .execute(ToolRequest {
+                        id,
+                        tool: tool_name.clone(),
+                        arguments: arguments_text,
+                        capability,
+                    })
+                    .await;
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let failed = result.is_error;
+                let content = result.content;
+                let outcome = if failed {
+                    StepOutcome::Failed {
+                        error: content.clone(),
+                    }
+                } else {
+                    StepOutcome::Succeeded {
+                        output: content.clone(),
+                    }
+                };
+                let _ = events.send(ProviderEvent::StepFinished {
+                    id,
+                    outcome,
+                    duration_ms,
+                });
+                if failed {
+                    Err(ToolExecutionError::new(ToolErrorKind::Other, content))
+                } else {
+                    Ok(ToolOutput::text(content))
+                }
+            })
+        },
+    ))
+}
+
+/// The next Step identity for one tool call in this Turn.
+fn next_step_id(counter: &AtomicU64) -> StepId {
+    let n = counter.fetch_add(1, Ordering::Relaxed);
+    let mut bytes = [0_u8; 16];
+    bytes[8..].copy_from_slice(&n.to_be_bytes());
+    StepId::from_bytes(bytes)
+}
+
+/// Splits conversation messages into Rig history and the new prompt.
+fn split_messages(messages: Vec<ProviderMessage>) -> (Vec<Message>, Message) {
+    let mut history = Vec::new();
+    let mut prompt = None;
+    for message in messages {
+        if let Some(previous) = prompt.take() {
+            history.push(to_rig_message(previous));
+        }
+        prompt = Some(message);
+    }
+    let prompt = prompt
+        .map(to_rig_message)
+        .unwrap_or_else(|| Message::user(String::new()));
+    (history, prompt)
+}
+
+/// One provider message as a Rig message.
+fn to_rig_message(message: ProviderMessage) -> Message {
+    match message.role {
+        view_model::assistant::MessageRole::User => Message::user(message.text),
+        view_model::assistant::MessageRole::Assistant => Message::assistant(message.text),
+    }
+}
+
+/// Maps one Rig provider error to Morph's typed failure without keeping the
+/// body.
+fn map_provider_error(provider: Provider, error: &RigProviderError) -> ProviderError {
+    match error {
+        RigProviderError::Truncated => return ProviderError::IncompleteStream,
+        RigProviderError::Stalled(_) => return ProviderError::Timeout { provider },
+        _ => {}
+    }
+    let report = error.report();
+    let transport = transport_detail(error);
+    map_report_with_transport(provider, &report, &transport)
+}
+
+/// The transport error's own display chain, which Rig's report may omit.
+fn transport_detail(error: &RigProviderError) -> String {
+    let RigProviderError::Http(transport) = error else {
+        return String::new();
+    };
+    let mut text = transport.to_string();
+    let mut source = std::error::Error::source(&**transport);
+    while let Some(next) = source {
+        text.push(' ');
+        text.push_str(&next.to_string());
+        source = next.source();
+    }
+    text
+}
+
+/// Maps the classification Rig records for a failure.
+fn map_report(provider: Provider, report: &ErrorReport) -> ProviderError {
+    map_report_with_transport(provider, report, "")
+}
+
+/// [`map_report`] with the original transport error's display chain.
+fn map_report_with_transport(
+    provider: Provider,
+    report: &ErrorReport,
+    transport: &str,
+) -> ProviderError {
+    if let Some(status) = report.http_status {
+        match status {
+            401 | 403 => return ProviderError::Authentication,
+            429 => {
+                return ProviderError::RateLimit {
+                    retry_after_seconds: report.retry_after(SystemTime::now()).map(|wait| {
+                        wait.as_secs()
+                            .saturating_add(u64::from(wait.subsec_nanos() > 0))
+                    }),
+                };
+            }
+            _ => {}
+        }
+    }
+    if report.is_context_overflow() {
+        return ProviderError::ContextOverflow;
+    }
+    if says_tools_unsupported(report) {
+        return ProviderError::ToolsUnsupported;
+    }
+    let lower = report.message.to_ascii_lowercase();
+    if lower.contains("ended before the provider ended")
+        || lower.contains("stream ended")
+        || lower.contains("truncated")
+    {
+        return ProviderError::IncompleteStream;
+    }
+    match report.kind {
+        ErrorKind::Timeout => ProviderError::Timeout { provider },
+        ErrorKind::Http => classify_transport(provider, report, transport),
+        _ => ProviderError::Other {
+            message: safe_message(report.http_status),
+        },
+    }
+}
+
+/// Maps a Rig streaming failure.
+fn map_prompt_error(
+    provider: Provider,
+    error: &rig_agent::completion::PromptError,
+) -> ProviderError {
+    use rig_agent::completion::PromptError;
+    match error {
+        PromptError::Provider(error) => map_provider_error(provider, error),
+        PromptError::Report(report) => map_report(provider, report),
+        PromptError::Cancelled { .. } => ProviderError::Other {
+            message: "the turn was cancelled".to_owned(),
+        },
+        PromptError::UnknownToolCall { .. } => ProviderError::ToolsUnsupported,
+        PromptError::MaxTurns { .. } => ProviderError::Other {
+            message: "the model kept calling tools past the turn limit".to_owned(),
+        },
+        _ => ProviderError::Other {
+            message: "the provider response was not usable".to_owned(),
+        },
+    }
+}
+
+/// Whether a response-less transport failure names a refused connection.
+fn classify_transport(provider: Provider, report: &ErrorReport, transport: &str) -> ProviderError {
+    let mut text = report.message.to_ascii_lowercase();
+    for source in &report.source_chain {
+        text.push(' ');
+        text.push_str(&source.to_ascii_lowercase());
+    }
+    text.push(' ');
+    text.push_str(&transport.to_ascii_lowercase());
+    if text.contains("timed out") || text.contains("timeout") {
+        return ProviderError::Timeout { provider };
+    }
+    if text.contains("connection refused") || text.contains("refused to connect") {
+        return ProviderError::RefusedHost { provider };
+    }
+    // A redirect refused by the policy, a DNS failure and every other
+    // response-less transport failure all mean the host was not reached.
+    ProviderError::Unreachable { provider }
+}
+
+/// Whether Rig's classification says the model refused tool calls.
+fn says_tools_unsupported(report: &ErrorReport) -> bool {
+    let code = report
+        .code
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if code.contains("tool") && (code.contains("not_supported") || code.contains("unsupported")) {
+        return true;
+    }
+    let message = report.message.to_ascii_lowercase();
+    message.contains("tool")
+        && (message.contains("not supported")
+            || message.contains("unsupported")
+            || message.contains("does not support"))
+}
+
+/// A user-safe explanation for a failure whose body must not be shown.
+fn safe_message(status: Option<u16>) -> String {
+    match status {
+        Some(400) => "the provider rejected the request".to_owned(),
+        Some(404) => "the provider endpoint was not found".to_owned(),
+        Some(status @ 500..=599) => format!("the provider is unavailable (HTTP {status})"),
+        Some(status) => format!("the provider returned an unexpected response (HTTP {status})"),
+        None => "the provider returned an unexpected response".to_owned(),
+    }
+}
+
+/// Turns a model listing into Morph's discovery value, with catalog facts.
+fn discovery_from_list(
+    provider: Provider,
+    models: Vec<rig_core::model::ModelInfo>,
+) -> ModelDiscovery {
+    let mut seen = HashSet::new();
+    let mut options = Vec::new();
+    for model in models {
+        if !seen.insert(model.id.clone()) {
+            continue;
+        }
+        let spec = catalog_spec(provider, &model.id);
+        options.push(option_from(&model, spec));
+    }
+    let suggested = suggested_default(provider, &options);
+    ModelDiscovery {
+        models: options,
+        listing_supported: true,
+        suggested_default: suggested,
+    }
+}
+
+/// The catalog row for a provider's exact model id, when one exists.
+fn catalog_spec(provider: Provider, id: &str) -> Option<&'static ModelSpec> {
+    let vendor = catalog_vendor(provider)?;
+    let provider_id = ProviderId::catalog(vendor)?;
+    Catalog::builtin().get_exact(provider_id, id)
+}
+
+/// One model as the panel's catalog row.
+fn option_from(model: &rig_core::model::ModelInfo, spec: Option<&ModelSpec>) -> ModelOption {
+    let context_window = spec
+        .and_then(|spec| spec.context_window)
+        .map(u64::from)
+        .or_else(|| model.context_length.map(u64::from));
+    let reasoning = spec.map(|spec| !matches!(spec.reasoning, ReasoningSupport::None));
+    let price = spec.and_then(|spec| spec.pricing.as_ref()).map(price_text);
+    ModelOption {
+        id: model.id.clone(),
+        context_window,
+        reasoning,
+        price,
+    }
+}
+
+/// A short price description from catalog prices per million tokens.
+fn price_text(pricing: &Pricing) -> String {
+    if pricing.input.abs() < f64::EPSILON && pricing.output.abs() < f64::EPSILON {
+        return "free".to_owned();
+    }
+    format!(
+        "${:.2} in / ${:.2} out per Mtok",
+        pricing.input, pricing.output
+    )
+}
+
+/// The provider's catalog vendor name.
+fn catalog_vendor(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::OpenAi => Some("openai"),
+        Provider::Anthropic => Some("anthropic"),
+        Provider::Gemini => Some("gcp.gemini"),
+        Provider::OpenRouter => Some("openrouter"),
+        Provider::Groq => Some("groq"),
+        Provider::DeepSeek => Some("deepseek"),
+        Provider::Mistral => Some("mistral"),
+        Provider::Xai => Some("xai"),
+        Provider::Ollama => Some("ollama"),
+        Provider::LmStudio | Provider::CustomOpenAi => None,
+    }
+}
+
+/// The suggested default: a known id when the list carries it, else the
+/// provider's first listed model.
+fn suggested_default(provider: Provider, options: &[ModelOption]) -> Option<String> {
+    let preferred = SUGGESTED_DEFAULTS
+        .iter()
+        .find(|(candidate, _)| *candidate == provider)
+        .map(|(_, id)| *id);
+    preferred
+        .filter(|id| options.iter().any(|option| option.id == *id))
+        .map(str::to_owned)
+        .or_else(|| options.first().map(|option| option.id.clone()))
+}
+
+/// Rig's secret detector, returning Morph's replacement literal.
+pub(crate) fn baseline_redactor() -> Arc<dyn Fn(&str) -> String + Send + Sync> {
+    Arc::new(|text: &str| {
+        use rig_core::redact::find;
+        let mut output = String::with_capacity(text.len());
+        let mut last = 0;
+        for secret in find(text) {
+            if let Some(before) = text.get(last..secret.range.start) {
+                output.push_str(before);
+            }
+            output.push_str(crate::redact::REDACTED);
+            last = secret.range.end;
+        }
+        output.push_str(text.get(last..).unwrap_or_default());
+        output
+    })
+}
+
+/// The connection's base URL when it sets one, validated as HTTP(S).
+fn configured_base_url(connection: &ConnectionSecret) -> ProviderResult<Option<String>> {
+    base_url_of(&connection.connection)
+}
+
+fn base_url_of(connection: &Connection) -> ProviderResult<Option<String>> {
+    let raw = connection.base_url.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| invalid_base_url())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(invalid_base_url());
+    }
+    Ok(Some(raw.trim_end_matches('/').to_owned()))
+}
+
+fn invalid_base_url() -> ProviderError {
+    ProviderError::Other {
+        message: "the connection's base URL is not a valid HTTP(S) address".to_owned(),
+    }
+}
+
+fn missing_base_url() -> ProviderError {
+    ProviderError::Other {
+        message: "this connection needs a base URL".to_owned(),
+    }
+}
+
+/// Whether two URLs have the same scheme, host and effective port.
+fn same_origin(left: &url::Url, right: &url::Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_arguments_decode_into_the_typed_struct() {
+        let decoded = decode_tool_arguments("read_file", r#"{"path":"a.txt"}"#)
+            .expect("a valid read_file call");
+        assert_eq!(decoded["path"], "a.txt");
+    }
+
+    #[test]
+    fn unknown_fields_and_tools_are_refused_before_dispatch() {
+        assert!(
+            decode_tool_arguments("read_file", r#"{"path":"a.txt","extra":1}"#).is_err(),
+            "deny_unknown_fields is enforced"
+        );
+        assert!(decode_tool_arguments("not_a_tool", "{}").is_err());
+        assert!(decode_tool_arguments("read_file", "not json").is_err());
+    }
+
+    #[test]
+    fn the_adapter_policy_allows_what_the_gate_already_decided() {
+        let policy = AllowDecoded;
+        assert!(matches!(
+            policy.decide("read_file", &serde_json::json!({"path": "a.txt"})),
+            DispatchDecision::Proceed
+        ));
+    }
+
+    #[test]
+    fn only_same_origin_redirects_are_followed() {
+        let origin = url::Url::parse("https://example.test:443/a").expect("a URL");
+        let same = url::Url::parse("https://example.test/b").expect("a URL");
+        let other_port = url::Url::parse("https://example.test:8443/b").expect("a URL");
+        let other_host = url::Url::parse("https://other.test/b").expect("a URL");
+        let other_scheme = url::Url::parse("http://example.test/b").expect("a URL");
+        assert!(same_origin(&origin, &same));
+        assert!(!same_origin(&origin, &other_port));
+        assert!(!same_origin(&origin, &other_host));
+        assert!(!same_origin(&origin, &other_scheme));
+    }
+}

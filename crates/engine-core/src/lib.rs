@@ -37,4 +37,4 @@ pub use operation::{
     CompletedItem, OperationEvent, OperationKind, OperationRequest, OperationSummary,
 };
 pub use path::VfsPath;
-pub use vfs::{OperationHandle, OperationStream, Vfs, WatchHandle, WatchStream};
+pub use vfs::{OperationHandle, OperationStream, Vfs, WatchHandle, WatchStream, WriteMode};

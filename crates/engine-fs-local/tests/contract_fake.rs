@@ -3,8 +3,8 @@
 //! The fake has every capability, so no case may be skipped.
 
 use engine_fs_local::testing::{
-    Capabilities, FakePlatform, Fixture, FixtureChange, FixtureEnv, FixtureFactory, FixtureNode,
-    run_contract_suite,
+    Capabilities, FakePlatform, Fault, Fixture, FixtureChange, FixtureEnv, FixtureFactory,
+    FixtureNode, run_contract_suite,
 };
 
 /// Builds each fixture as an in-memory `FakePlatform` tree rooted at
@@ -52,6 +52,11 @@ impl FixtureFactory for FakeFactory {
 
     fn apply(&self, env: &FixtureEnv<FakePlatform>, change: &FixtureChange) -> Result<(), String> {
         env.platform().apply(change).map_err(|err| err.to_string())
+    }
+
+    fn inject_fault(&self, env: &FixtureEnv<FakePlatform>, fault: Fault) -> Result<(), String> {
+        env.platform().inject_fault(fault);
+        Ok(())
     }
 }
 

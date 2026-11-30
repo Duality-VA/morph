@@ -362,6 +362,8 @@ fn probe_capabilities() -> Capabilities {
         special_files: false,
         cross_device: false,
         trash: false,
+
+        faults: false,
     }
 }
 

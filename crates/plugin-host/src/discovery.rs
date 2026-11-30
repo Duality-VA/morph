@@ -36,6 +36,63 @@ pub struct DiscoveredPlugin {
     pub warnings: Vec<UnknownKey>,
 }
 
+/// One plugin directory validated for addition to a running runtime.
+///
+/// A prepared plugin holds only plain data: the validated manifest, the
+/// directory the Shell wrote, and the unknown manifest keys that become
+/// warnings. It holds no open file, no Lua state and no worker, so it is `Send`
+/// and carries nothing the UI thread could block on (`plugin.md` §13).
+#[derive(Clone, Debug)]
+pub struct PreparedPlugin {
+    /// The validated manifest.
+    pub manifest: Manifest,
+    /// The plugin directory.
+    pub dir: PathBuf,
+    /// Unknown manifest keys, recorded as warnings when the plugin is added.
+    pub warnings: Vec<UnknownKey>,
+}
+
+/// Validates one plugin directory for [`crate::Runtime::add_plugin`].
+///
+/// The function applies the same bounded manifest and entry checks as
+/// [`discover`]: it reads `plugin.toml` through the bounded reader, parses and
+/// validates it, proves that the manifest id equals the directory name, and
+/// proves that the entry script resolves to a regular file inside the
+/// directory. It performs blocking filesystem reads and must not be called on
+/// the UI thread.
+///
+/// # Errors
+///
+/// Returns every diagnostic that explains why the directory is not a valid
+/// plugin. A rejected candidate never stops the caller from retrying with
+/// corrected files.
+pub fn prepare_plugin(dir: &Path) -> Result<PreparedPlugin, Vec<Diagnostic>> {
+    let manifest_path = dir.join("plugin.toml");
+    let parsed = load_candidate(dir, &manifest_path)
+        .map_err(|error| vec![Diagnostic::runtime(Severity::Error, error.to_string())])?;
+
+    let directory_name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let id = parsed.manifest.id().as_str();
+    if directory_name != id {
+        return Err(vec![Diagnostic::runtime(
+            Severity::Error,
+            format!(
+                "plugin id {id:?} in {} does not match its directory name {directory_name:?}",
+                manifest_path.display()
+            ),
+        )]);
+    }
+
+    Ok(PreparedPlugin {
+        manifest: parsed.manifest,
+        dir: dir.to_path_buf(),
+        warnings: parsed.warnings,
+    })
+}
+
 /// A scanned candidate, before id matching and duplicate resolution.
 #[derive(Debug)]
 pub(crate) struct Candidate {

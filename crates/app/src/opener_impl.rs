@@ -48,6 +48,16 @@ pub trait Opener: Send + Sync {
     /// Returns [`OpenError`] when the platform has no default application or
     /// the launch failed.
     fn open(&self, path: &VfsPath) -> Result<(), OpenError>;
+
+    /// Opens one `http` or `https` URL in the default browser.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OpenError`] when the platform has no browser or the launch
+    /// failed.
+    fn open_url(&self, url: &str) -> Result<(), OpenError> {
+        opener::open_browser(url).map_err(|error| OpenError::new(error.to_string()))
+    }
 }
 
 /// The default implementation over the `opener` crate (OD1).

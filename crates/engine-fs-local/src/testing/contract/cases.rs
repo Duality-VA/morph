@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use engine_core::{
     ChangeEvent, EngineError, Entry, EntryId, EntryKind, ListOptions, NameRule, OperationEvent,
-    OperationKind, OperationRequest, Vfs, VfsPath, WatchHandle, WatchOptions,
+    OperationKind, OperationRequest, Vfs, VfsPath, WatchHandle, WatchOptions, WriteMode,
 };
 
 use super::support::{
@@ -21,7 +21,7 @@ use super::support::{
     wait_for_counter, wait_for_end,
 };
 use crate::spi::PlatformFs;
-use crate::testing::{Fixture, FixtureChange, FixtureFactory, PlatformOp};
+use crate::testing::{Fault, Fixture, FixtureChange, FixtureFactory, PlatformOp};
 
 /// How long the dropped-list case lets the `list` future run before it drops
 /// it. The gate is closed, so the future can only end by this timeout.
@@ -2411,5 +2411,387 @@ pub(super) async fn cancel_twice_and_drop_are_harmless<F: FixtureFactory>(
     // The provider still serves a later operation.
     let events = run_operation(h.fs(), delete_of(vec![h.vpath("dst")?])).await?;
     summary_of(&events)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// AC 12: write_file
+// ---------------------------------------------------------------------------
+
+/// Calls that could have a filesystem effect.
+///
+/// `validate_name` is a pure platform query, so it is not an effect and the
+/// "before any platform call" cases count the rest.
+fn effectful_calls<P: PlatformFs + Clone>(h: &Harness<P>) -> usize {
+    h.counting()
+        .calls()
+        .iter()
+        .filter(|call| call.op != PlatformOp::ValidateName)
+        .count()
+}
+
+/// The entry a successful write returns and the entry `stat` reports agree.
+pub(super) async fn write_create_new_writes_the_file_and_returns_its_entry<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("d"));
+    let dir = h.vpath("d")?;
+    let bytes = b"hello, write".to_vec();
+    let entry = h
+        .fs()
+        .write_file(&dir, "new.txt", &bytes, WriteMode::CreateNew)
+        .await
+        .map_err(|e| format!("create-new write failed: {e}"))?;
+
+    let target = dir.join("new.txt").map_err(|e| e.to_string())?;
+    ensure_eq(entry.path.clone(), target.clone(), "the returned path")?;
+    ensure_eq(entry.display_name.clone(), "new.txt".to_owned(), "the name")?;
+    ensure_eq(entry.kind, EntryKind::File, "the entry kind")?;
+    ensure_eq(entry.size, Some(bytes.len() as u64), "the entry size")?;
+
+    let stat = stat_ok(h.fs(), &target).await?;
+    ensure_eq(entry, stat, "the returned entry and stat")?;
+
+    let read = read_ok(h.fs(), &target, 0, 64).await?;
+    ensure_eq(read.bytes.to_vec(), bytes, "the written bytes")?;
+    ensure_eq(
+        names_in(h.fs(), &dir).await?,
+        vec!["new.txt".to_owned()],
+        "the folder after the write",
+    )
+}
+
+/// An existing entry of any kind refuses `CreateNew` and is left alone.
+pub(super) async fn write_create_new_refuses_every_existing_entry<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("d")
+            .dir("d/folder")
+            .file("d/file", b"old")
+            .symlink("d/link", "file"),
+    );
+    let dir = h.vpath("d")?;
+    let before = names_in(h.fs(), &dir).await?;
+
+    for name in ["file", "folder", "link"] {
+        let target = dir.join(name).map_err(|e| e.to_string())?;
+        match h
+            .fs()
+            .write_file(&dir, name, b"new", WriteMode::CreateNew)
+            .await
+        {
+            Err(EngineError::AlreadyExists { path }) => {
+                ensure_eq(path, target, "the refused path")?;
+            }
+            other => {
+                return Err(format!(
+                    "CreateNew over the existing `{name}` gave {other:?}, expected AlreadyExists"
+                ));
+            }
+        }
+    }
+
+    ensure_eq(
+        names_in(h.fs(), &dir).await?,
+        before,
+        "the folder after the refused writes",
+    )?;
+    let file = read_ok(h.fs(), &dir.join("file").map_err(|e| e.to_string())?, 0, 64).await?;
+    ensure_eq(
+        file.bytes.to_vec(),
+        b"old".to_vec(),
+        "the existing file's bytes",
+    )?;
+    let link = stat_ok(h.fs(), &dir.join("link").map_err(|e| e.to_string())?).await?;
+    ensure_eq(link.kind, EntryKind::Symlink, "the link is still a link")
+}
+
+/// `Replace` swaps an existing file's bytes and returns its new entry.
+pub(super) async fn write_replace_swaps_the_bytes_and_returns_the_entry<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new().dir("d").file("d/x", b"old content"),
+    );
+    let dir = h.vpath("d")?;
+    let target = dir.join("x").map_err(|e| e.to_string())?;
+    let before = stat_ok(h.fs(), &target).await?;
+
+    let bytes = b"a replacement".to_vec();
+    let entry = h
+        .fs()
+        .write_file(&dir, "x", &bytes, WriteMode::Replace)
+        .await
+        .map_err(|e| format!("replace write failed: {e}"))?;
+
+    ensure_eq(entry.path.clone(), target.clone(), "the returned path")?;
+    ensure_eq(entry.kind, EntryKind::File, "the entry kind")?;
+    ensure_eq(entry.size, Some(bytes.len() as u64), "the entry size")?;
+    ensure_eq(
+        entry.id.clone(),
+        before.id.clone(),
+        "a replacement keeps the entry's identity",
+    )?;
+    ensure_eq(
+        entry,
+        stat_ok(h.fs(), &target).await?,
+        "returned entry vs stat",
+    )?;
+    let read = read_ok(h.fs(), &target, 0, 64).await?;
+    ensure_eq(read.bytes.to_vec(), bytes, "the new bytes")?;
+    ensure_eq(
+        names_in(h.fs(), &dir).await?,
+        vec!["x".to_owned()],
+        "the folder after the replacement",
+    )
+}
+
+/// `Replace` needs an existing regular file and never follows a link.
+pub(super) async fn write_replace_refuses_missing_folder_and_link_targets<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(
+        factory,
+        &Fixture::new()
+            .dir("d")
+            .dir("d/folder")
+            .file("d/file", b"old")
+            .symlink("d/link", "file"),
+    );
+    let dir = h.vpath("d")?;
+
+    match h
+        .fs()
+        .write_file(&dir, "missing", b"new", WriteMode::Replace)
+        .await
+    {
+        Err(EngineError::NotFound { path }) => {
+            ensure_eq(
+                path,
+                dir.join("missing").map_err(|e| e.to_string())?,
+                "missing target",
+            )?;
+        }
+        other => return Err(format!("Replace of a missing name gave {other:?}")),
+    }
+
+    match h
+        .fs()
+        .write_file(&dir, "folder", b"new", WriteMode::Replace)
+        .await
+    {
+        Err(EngineError::IsDirectory { path }) => {
+            ensure_eq(
+                path,
+                dir.join("folder").map_err(|e| e.to_string())?,
+                "folder target",
+            )?;
+        }
+        other => return Err(format!("Replace of a folder gave {other:?}")),
+    }
+
+    match h
+        .fs()
+        .write_file(&dir, "link", b"new", WriteMode::Replace)
+        .await
+    {
+        Err(EngineError::InvalidPath { .. }) => {}
+        other => {
+            return Err(format!(
+                "Replace of a link gave {other:?}, expected InvalidPath"
+            ));
+        }
+    }
+    let link = stat_ok(h.fs(), &dir.join("link").map_err(|e| e.to_string())?).await?;
+    ensure_eq(link.kind, EntryKind::Symlink, "the link was not followed")?;
+    let file = read_ok(h.fs(), &dir.join("file").map_err(|e| e.to_string())?, 0, 64).await?;
+    ensure_eq(
+        file.bytes.to_vec(),
+        b"old".to_vec(),
+        "the link target's bytes",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &dir).await?,
+        vec!["file".to_owned(), "folder".to_owned(), "link".to_owned()],
+        "the folder after the refused replacements",
+    )
+}
+
+/// An invalid name is refused before any platform call.
+pub(super) async fn write_refuses_invalid_names_without_touching_platform<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("d"));
+    let dir = h.vpath("d")?;
+    let before = effectful_calls(&h);
+
+    match h
+        .fs()
+        .write_file(&dir, "bad/name", b"new", WriteMode::CreateNew)
+        .await
+    {
+        Err(EngineError::InvalidName { name, reason }) => {
+            ensure_eq(name, "bad/name".to_owned(), "the rejected name")?;
+            ensure_eq(reason, NameRule::Separator, "the broken rule")?;
+        }
+        other => {
+            return Err(format!(
+                "an invalid name gave {other:?}, expected InvalidName"
+            ));
+        }
+    }
+
+    ensure_eq(
+        effectful_calls(&h),
+        before,
+        "platform effects made for an invalid name",
+    )
+}
+
+/// The 1 MiB boundary is checked before the platform sees anything.
+pub(super) async fn write_enforces_the_one_mib_limit<F: FixtureFactory>(factory: &F) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("d"));
+    let dir = h.vpath("d")?;
+    let limit = 1024 * 1024;
+
+    let at_limit = vec![b'a'; limit];
+    h.fs()
+        .write_file(&dir, "large", &at_limit, WriteMode::CreateNew)
+        .await
+        .map_err(|e| format!("a write of exactly 1 MiB failed: {e}"))?;
+    let read = read_ok(
+        h.fs(),
+        &dir.join("large").map_err(|e| e.to_string())?,
+        0,
+        limit as u64 + 1,
+    )
+    .await?;
+    ensure_eq(read.bytes.len(), limit, "the bytes accepted at the limit")?;
+
+    let before = effectful_calls(&h);
+    match h
+        .fs()
+        .write_file(
+            &dir,
+            "too-large",
+            &vec![b'b'; limit + 1],
+            WriteMode::CreateNew,
+        )
+        .await
+    {
+        Err(EngineError::TooLarge {
+            operation,
+            limit: reported,
+            actual,
+        }) => {
+            ensure_eq(operation, "write_file".to_owned(), "the refusing operation")?;
+            ensure_eq(reported, limit as u64, "the reported limit")?;
+            ensure_eq(actual, limit as u64 + 1, "the reported actual size")?;
+        }
+        other => {
+            return Err(format!(
+                "a write of 1 MiB + 1 gave {other:?}, expected TooLarge"
+            ));
+        }
+    }
+    ensure_eq(
+        effectful_calls(&h),
+        before,
+        "platform effects made for an oversized write",
+    )?;
+    ensure_eq(
+        names_in(h.fs(), &dir).await?,
+        vec!["large".to_owned()],
+        "the folder after the refused oversized write",
+    )
+}
+
+/// A parent owned by another provider never reaches the platform.
+pub(super) async fn write_foreign_parent_never_reaches_the_platform<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let h = Harness::new(factory, &Fixture::new().dir("d"));
+    let foreign = h.foreign_vpath("d")?;
+    let before = h.counting().total();
+
+    match h
+        .fs()
+        .write_file(&foreign, "x", b"new", WriteMode::CreateNew)
+        .await
+    {
+        Err(EngineError::InvalidPath { .. }) => {}
+        other => {
+            return Err(format!(
+                "a foreign parent gave {other:?}, expected InvalidPath"
+            ));
+        }
+    }
+    ensure_eq(
+        h.counting().total(),
+        before,
+        "platform calls made for a foreign parent",
+    )
+}
+
+/// Injected writer, finish and replace failures leave the old bytes and no
+/// temporary behind.
+pub(super) async fn write_failures_clean_up_and_keep_old_bytes<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let failing = [
+        PlatformOp::WriteChunk,
+        PlatformOp::FinishWrite,
+        PlatformOp::ReplaceFile,
+    ];
+
+    for op in failing {
+        let h = Harness::new(factory, &Fixture::new().dir("d").file("d/x", b"old"));
+        let dir = h.vpath("d")?;
+        let target = dir.join("x").map_err(|e| e.to_string())?;
+        h.inject_fault(factory, Fault::on(op).under(h.native("d")))?;
+
+        let result = h
+            .fs()
+            .write_file(&dir, "x", b"new bytes", WriteMode::Replace)
+            .await;
+        ensure(result.is_err(), || {
+            format!("an injected {op:?} failure still returned Ok")
+        })?;
+
+        let read = read_ok(h.fs(), &target, 0, 64).await?;
+        ensure_eq(
+            read.bytes.to_vec(),
+            b"old".to_vec(),
+            &format!("the old bytes after an injected {op:?} failure"),
+        )?;
+        ensure_eq(
+            names_in(h.fs(), &dir).await?,
+            vec!["x".to_owned()],
+            &format!("the folder after an injected {op:?} failure (no temporary)"),
+        )?;
+    }
+
+    // `CreateNew` removes the file it created when the write or finish fails.
+    for op in [PlatformOp::WriteChunk, PlatformOp::FinishWrite] {
+        let h = Harness::new(factory, &Fixture::new().dir("d"));
+        let dir = h.vpath("d")?;
+        h.inject_fault(factory, Fault::on(op).under(h.native("d")))?;
+        let result = h
+            .fs()
+            .write_file(&dir, "fresh", b"new", WriteMode::CreateNew)
+            .await;
+        ensure(result.is_err(), || {
+            format!("an injected {op:?} failure still returned Ok")
+        })?;
+        ensure_eq(
+            names_in(h.fs(), &dir).await?,
+            Vec::<String>::new(),
+            &format!("the folder after a failed CreateNew ({op:?})"),
+        )?;
+    }
     Ok(())
 }

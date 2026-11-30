@@ -22,7 +22,9 @@
 use std::io;
 use std::path::Path;
 
-use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, SetFileAttributesW};
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileAttributesW,
+};
 
 use crate::path::{to_verbatim, wide_nul};
 
@@ -44,6 +46,41 @@ pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     // the call, and the flags argument is the integer `0`, so neither
     // `MOVEFILE_REPLACE_EXISTING` nor `MOVEFILE_COPY_ALLOWED` is set.
     let ok = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) };
+
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Atomically replaces the directory entry at `target` with `temp`.
+///
+/// `ReplaceFileW` swaps the two files' contents and metadata in one operation,
+/// so a reader sees the target's old bytes or the replacement's bytes and never
+/// a partially written file. The replacement must be on the same volume and the
+/// target must already exist; the caller checks both. A link at `target` is
+/// replaced as the link, because `ReplaceFileW` acts on the entry itself.
+///
+/// Returns the OS error unchanged; the caller classifies it.
+pub(crate) fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
+    let replacement = wide_nul(to_verbatim(temp).as_os_str());
+    let replaced = wide_nul(to_verbatim(target).as_os_str());
+
+    // SAFETY: `replaced` and `replacement` are NUL-terminated wide strings that
+    // outlive the call. No backup name is requested (`null`), the exclude and
+    // reserved pointers are `null`, and the flag only ignores merge errors that
+    // would otherwise fail the replacement.
+    let ok = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
 
     if ok == 0 {
         Err(io::Error::last_os_error())

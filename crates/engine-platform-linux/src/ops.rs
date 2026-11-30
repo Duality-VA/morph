@@ -54,6 +54,18 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> PlatformResult<()> {
     }
 }
 
+/// Atomically replaces the directory entry at `target` with `temp`.
+///
+/// POSIX `rename(2)` replaces the target entry atomically and never follows a
+/// link in either final component, so a link at `target` is replaced as the
+/// link. Both paths are in the same directory, which the caller guarantees.
+pub(crate) fn replace_file(temp: &Path, target: &Path) -> PlatformResult<()> {
+    reject_overlong(temp)?;
+    reject_overlong(target)?;
+    rustix::fs::renameat(CWD, temp, CWD, target)
+        .map_err(|errno| PlatformError::from_io(&std::io::Error::from(errno)))
+}
+
 /// What [`rename_noreplace`] does after one `renameat2` attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NoreplaceStep {

@@ -266,6 +266,7 @@ mod tests {
         let root = std::env::temp_dir().join("morph-typed");
         let config = ConfigDir {
             root: root.clone(),
+            data_dir: root.join("data"),
             settings_file: root.join("settings.toml"),
             user_plugins: root.join("plugins"),
         };

@@ -1,0 +1,319 @@
+//! Rendering of the `view-model` Markdown tree with the frame's own tokens.
+//!
+//! The parser lives in `view_model::markdown`; this module only projects the
+//! tree onto ordinary Iced widgets. Two projections are security-relevant and
+//! are therefore pure and tested here (Requirement 13.6, Property 17):
+//!
+//! - only an `http` or `https` target becomes an openable link, every other
+//!   scheme renders as plain text;
+//! - an inline code span becomes a file link only when the Shell has marked it
+//!   resolved under the Turn's Scope_Folder, so a model cannot turn arbitrary
+//!   prose into a navigation request.
+
+use std::collections::BTreeSet;
+
+use iced::widget::{container, row, text};
+use iced::{Element, Length, Padding};
+use view_model::assistant::{Inline, ListItem, MarkdownBlock, MarkdownDoc};
+use view_model::palette::Palette;
+use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
+
+use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::ui::{action_button, panel_style};
+use crate::frame::message::FrameMessage;
+use crate::frame::state::FrameState;
+use crate::frame::ui::{BOLD, col, px, space};
+
+/// What a link target becomes when it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// An `http` or `https` URL that may be handed to the opener.
+    Openable,
+    /// Any other scheme or malformed target: plain text.
+    Plain,
+}
+
+/// Projects a link target onto its rendering (Requirement 13.6).
+///
+/// The check is deliberately syntactic and exact: a scheme is only `http` or
+/// `https` when it is spelled that way and is followed by a non-empty host.
+#[must_use]
+pub fn link_target(target: &str) -> LinkTarget {
+    let target = target.trim();
+    let rest = match target
+        .strip_prefix("https://")
+        .or_else(|| target.strip_prefix("http://"))
+    {
+        Some(rest) => rest,
+        None => return LinkTarget::Plain,
+    };
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+        return LinkTarget::Plain;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default();
+    if host.is_empty() || !host.contains(|character: char| character.is_ascii_alphanumeric()) {
+        return LinkTarget::Plain;
+    }
+    LinkTarget::Openable
+}
+
+/// Whether `target` may be opened (Requirement 13.6).
+#[must_use]
+pub fn is_openable_link(target: &str) -> bool {
+    link_target(target) == LinkTarget::Openable
+}
+
+/// The file-link target of an inline code span.
+///
+/// A code span is a file link only when the Shell marked its exact text as a
+/// resolved path under the Turn's Scope_Folder. Everything else is code.
+#[must_use]
+pub fn file_link<'a>(code: &'a str, resolved: &BTreeSet<String>) -> Option<&'a str> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() || !resolved.contains(trimmed) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Renders a document as a column of blocks.
+pub fn blocks<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    doc: &MarkdownDoc,
+) -> Element<'a, FrameMessage> {
+    let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
+    for block in &doc.blocks {
+        children.push(block_element(state, palette, block));
+    }
+    iced::widget::column(children)
+        .spacing(space(SpaceToken::Xs))
+        .into()
+}
+
+/// Renders one block.
+pub fn block_element<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    block: &MarkdownBlock,
+) -> Element<'a, FrameMessage> {
+    match block {
+        MarkdownBlock::Heading { level, content } => text(plain_text(content))
+            .size(px(
+                state,
+                match level {
+                    1 => TextSize::Xl,
+                    2 => TextSize::Lg,
+                    _ => TextSize::Md,
+                },
+            ))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text))
+            .into(),
+        MarkdownBlock::Paragraph(content) => inline_element(state, palette, content),
+        MarkdownBlock::CodeBlock { code, .. } => container(
+            text(code.clone())
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text)),
+        )
+        .padding(Padding::from(space(SpaceToken::Xs)))
+        .style(panel_style(palette))
+        .into(),
+        MarkdownBlock::List { items, ordered } => {
+            let rows: Vec<Element<'a, FrameMessage>> = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| list_item(state, palette, item, *ordered, index))
+                .collect();
+            iced::widget::column(rows)
+                .spacing(space(SpaceToken::Xs))
+                .into()
+        }
+        MarkdownBlock::Table { header, rows } => {
+            let join = |cells: &Vec<Vec<Inline>>| {
+                cells
+                    .iter()
+                    .map(|cell| plain_text(cell))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+            let mut lines = vec![join(header)];
+            lines.extend(rows.iter().map(join));
+            text(lines.join("\n"))
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text))
+                .into()
+        }
+        MarkdownBlock::Literal(source) => text(source.clone())
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::Text))
+            .into(),
+    }
+}
+
+fn list_item<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    item: &ListItem,
+    ordered: bool,
+    index: usize,
+) -> Element<'a, FrameMessage> {
+    let marker = if ordered {
+        format!("{}.", index + 1)
+    } else {
+        "\u{2022}".to_owned()
+    };
+    let indent = "  ".repeat(usize::from(item.depth.saturating_sub(1)));
+    row![
+        text(format!("{indent}{marker} "))
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::TextMuted)),
+        inline_element(state, palette, &item.content),
+    ]
+    .spacing(0.0)
+    .into()
+}
+
+/// Renders one inline run.
+pub fn inline_element<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    inlines: &[Inline],
+) -> Element<'a, FrameMessage> {
+    // A lone link or file link is drawn as a button so it is keyboard
+    // reachable; everything else is one text run.
+    if inlines.len() == 1 {
+        match &inlines[0] {
+            Inline::Link { label, target } => {
+                let label = plain_text(label);
+                if is_openable_link(target) {
+                    return action_button(
+                        state,
+                        palette,
+                        label,
+                        PanelMessage::LinkPressed(target.clone()),
+                        false,
+                    );
+                }
+                return plain(state, palette, label);
+            }
+            Inline::Code(code) => {
+                if let Some(path) = file_link(code, &state.assistant.chat.resolved_file_links) {
+                    return action_button(
+                        state,
+                        palette,
+                        path.to_owned(),
+                        PanelMessage::FileLinkPressed(path.to_owned()),
+                        false,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    plain(state, palette, plain_text(inlines))
+}
+
+fn plain<'a>(state: &'a FrameState, palette: Palette, value: String) -> Element<'a, FrameMessage> {
+    text(value)
+        .size(px(state, TextSize::Sm))
+        .color(col(palette, ColorToken::Text))
+        .width(Length::Shrink)
+        .into()
+}
+
+/// The visible text of an inline run, ignoring formatting.
+#[must_use]
+pub fn plain_text(inlines: &[Inline]) -> String {
+    let mut value = String::new();
+    for inline in inlines {
+        match inline {
+            Inline::Text(text) | Inline::Code(text) | Inline::Literal(text) => value.push_str(text),
+            Inline::Bold(content) | Inline::Italic(content) => value.push_str(&plain_text(content)),
+            Inline::Link { label, .. } => value.push_str(&plain_text(label)),
+        }
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    // Feature: ai-panel, Property 17: Only safe web schemes become openable links
+    // **Validates: Requirements 13.6**
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn only_http_and_https_targets_are_openable(target in "\\PC{0,60}") {
+            let projected = is_openable_link(&target);
+            let trimmed = target.trim();
+            let syntactic = trimmed
+                .strip_prefix("https://")
+                .or_else(|| trimmed.strip_prefix("http://"))
+                .is_some();
+            // An openable target always carries one of the two schemes; no
+            // other scheme, relative path or bare word ever does.
+            if projected {
+                prop_assert!(syntactic, "openable without an http(s) scheme: {target:?}");
+                let rest = trimmed
+                    .strip_prefix("https://")
+                    .or_else(|| trimmed.strip_prefix("http://"))
+                    .unwrap_or_default();
+                prop_assert!(!rest.is_empty(), "openable with an empty remainder: {target:?}");
+                prop_assert!(
+                    !rest.chars().any(char::is_whitespace),
+                    "openable with whitespace: {target:?}"
+                );
+            }
+            // Every dangerous scheme stays plain text.
+            for scheme in ["javascript:", "file:", "ftp:", "mailto:", "data:", "vbscript:"] {
+                let candidate = format!("{scheme}{target}");
+                prop_assert!(
+                    !is_openable_link(&candidate),
+                    "a {scheme} target was openable: {candidate:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn only_marked_code_spans_are_file_links(code in "\\PC{0,40}") {
+            let mut resolved = BTreeSet::new();
+            let trimmed = code.trim();
+            prop_assert!(file_link(&code, &resolved).is_none());
+            resolved.insert(trimmed.to_owned());
+            if trimmed.is_empty() {
+                prop_assert!(file_link(&code, &resolved).is_none());
+            } else {
+                prop_assert_eq!(file_link(&code, &resolved), Some(trimmed));
+            }
+            // An unrelated span is never a file link.
+            let mut other = BTreeSet::new();
+            other.insert(format!("{trimmed}/other"));
+            if !trimmed.is_empty() {
+                prop_assert!(file_link(&code, &other).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_relative_or_scheme_less_target_is_plain() {
+        for target in [
+            "",
+            "/etc/passwd",
+            "notes/a.txt",
+            "javascript:alert(1)",
+            "HTTP://example.test",
+            "http://",
+            "https:///path",
+        ] {
+            assert!(!is_openable_link(target), "{target:?} must not be openable");
+        }
+        assert!(is_openable_link("https://example.test/a"));
+        assert!(is_openable_link("http://localhost:8080"));
+    }
+}

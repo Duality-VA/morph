@@ -73,6 +73,7 @@ pub fn icon_bytes(icon: IconName) -> &'static [u8] {
         IconName::Eye => icon_bytes!("eye"),
         IconName::EyeOff => icon_bytes!("eye-off"),
         IconName::Settings => icon_bytes!("settings"),
+        IconName::Assistant => icon_bytes!("assistant"),
         IconName::Views => icon_bytes!("views"),
         IconName::Search => icon_bytes!("search"),
         IconName::Star => icon_bytes!("star"),

@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use engine_core::{
     DirectoryPage, EngineError, Entry, FileReadResult, ListOptions, OperationHandle,
     OperationRequest, ProviderId, ReadOptions, Result, Root, RootId, Vfs, VfsPath, WatchHandle,
-    WatchOptions,
+    WatchOptions, WriteMode,
 };
 
 use std::collections::HashSet;
@@ -444,6 +444,47 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
         let owned = path.clone();
         blocking("rename", Some(path), move || {
             rename_blocking(&*platform, &provider, &owned, &target)
+        })
+        .await
+    }
+
+    /// Writes `bytes` to the file `name` inside `parent`.
+    ///
+    /// The scope check, the name rules and the 1 MiB limit run on the caller's
+    /// thread; only the filesystem work runs on a blocking thread. See
+    /// [`Vfs::write_file`] for the full contract.
+    async fn write_file(
+        &self,
+        parent: &VfsPath,
+        name: &str,
+        bytes: &[u8],
+        mode: WriteMode,
+    ) -> Result<Entry> {
+        self.check_scope(parent)?;
+        self.platform
+            .validate_name(OsStr::new(name))
+            .map_err(|reason| EngineError::InvalidName {
+                name: name.to_owned(),
+                reason,
+            })?;
+        let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if actual > crate::write::MAX_WRITE_BYTES {
+            return Err(EngineError::TooLarge {
+                operation: "write_file".to_owned(),
+                limit: crate::write::MAX_WRITE_BYTES,
+                actual,
+            });
+        }
+        let target = parent.join(name).map_err(|err| EngineError::Internal {
+            message: format!("write_file {}: {err}", parent.display()),
+        })?;
+
+        let platform = Arc::clone(&self.platform);
+        let provider = self.id.clone();
+        let owned = parent.clone();
+        let bytes = bytes.to_vec();
+        blocking("write_file", Some(parent), move || {
+            crate::write::write_blocking(&*platform, &provider, &owned, &target, &bytes, mode)
         })
         .await
     }

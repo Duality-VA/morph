@@ -40,6 +40,46 @@ pub enum Msg {
     ViewArea(ViewAreaMessage),
     /// A plugin `Response` delivered by the Response_Pump.
     Response(Response),
+    /// One assistant event delivered by the Assistant_Pump.
+    AssistantEvent(ai_host::AssistantEvent),
+    /// One tool call the gated Turn asks the Shell to perform.
+    AssistantToolRequest {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The already-decided call.
+        request: ai_host::ToolRequest,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<ai_host::ToolResult>,
+    },
+    /// One Approval_Card the gated Turn waits on.
+    AssistantApprovalRequest {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The card to show.
+        card: view_model::assistant::ApprovalCard,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<view_model::assistant::ApprovalDecision>,
+    },
+    /// One approved Plan the gated Turn asks the Shell to run.
+    AssistantPlanRequest {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The immutable approved Plan.
+        plan: Box<ai_host::ApprovedPlan>,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<Vec<ai_host::PlanOutcome>>,
+    },
+    /// One approved plugin install the gated Turn asks the Shell to write.
+    AssistantInstallRequest {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The immutable install permit.
+        permit: Box<ai_host::PluginInstallPermit>,
+        /// The files the approved proposal carries.
+        files: Vec<(String, String)>,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<ai_host::ToolResult>,
+    },
     /// The outcome of an asynchronous Command.
     Reply(Reply),
     /// An Iced lifecycle event.
@@ -177,6 +217,94 @@ pub enum Reply {
     SettingsStored {
         /// `Err` carries the platform message.
         result: std::result::Result<(), String>,
+    },
+    /// The Assistant_Runtime started (Requirements 31.1, 31.2).
+    AssistantStarted {
+        /// The queue handle.
+        handle: ai_host::AssistantHandle,
+        /// The event stream the pump reads.
+        events: ai_host::AssistantEvents,
+    },
+    /// A connection test ended.
+    AssistantTested {
+        /// The Setup generation.
+        generation: u64,
+        /// The discovery or a safe inline message.
+        result: std::result::Result<ai_host::ModelDiscovery, String>,
+    },
+    /// A connection save ended.
+    AssistantConnectionSaved {
+        /// The Setup generation.
+        generation: u64,
+        /// The saved connection.
+        connection: view_model::assistant::Connection,
+        /// `Err` carries a safe message.
+        result: std::result::Result<(), String>,
+    },
+    /// A Turn was queued.
+    AssistantTurnQueued {
+        /// The Turn's identity.
+        turn: view_model::assistant::TurnId,
+    },
+    /// A Stop request was queued.
+    AssistantStopped,
+    /// The active Connection has no saved key.
+    AssistantMissingKey {
+        /// The connection that needs a key.
+        connection: view_model::assistant::Connection,
+    },
+    /// A Shell warning for the open transcript.
+    AssistantWarning(String),
+    /// The Chat_Store write ended.
+    AssistantChatSaved {
+        /// `Err` carries a safe message.
+        result: std::result::Result<(), String>,
+    },
+    /// An inline-code file link was stat-ed.
+    AssistantFileLink {
+        /// The link text.
+        path: String,
+        /// The entry and its resolved path, absent when it no longer exists.
+        result: std::result::Result<Option<(VfsPath, Entry)>, String>,
+    },
+    /// One approved install was written and prepared.
+    AssistantPrepared {
+        /// The plugin id.
+        plugin_id: String,
+        /// The prepared package, or its diagnostics.
+        prepared: std::result::Result<Box<plugin_host::PreparedPlugin>, Vec<String>>,
+    },
+    /// The inline code spans that resolve inside the scope.
+    AssistantLinksResolved(Vec<String>),
+    /// The History list the Chat_Store loaded.
+    AssistantHistory(Vec<view_host::frame::assistant::HistoryRow>),
+    /// A History mutation ended.
+    AssistantHistoryChanged {
+        /// The reloaded rows, or a safe message.
+        result: std::result::Result<Vec<view_host::frame::assistant::HistoryRow>, String>,
+    },
+    /// A saved Conversation was loaded.
+    AssistantChatOpened(Box<view_model::assistant::Conversation>),
+    /// A Connection's key was deleted.
+    AssistantConnectionRemoved {
+        /// The Connection.
+        id: view_model::assistant::ConnectionId,
+        /// `Err` carries a safe message.
+        result: std::result::Result<(), String>,
+    },
+    /// One content-bearing tool result was sent to the provider.
+    AssistantPrivacy {
+        /// The path it came from, when known.
+        path: Option<String>,
+        /// How many bytes were sent.
+        bytes: u64,
+    },
+    /// A bridge request was served; it answers on its own channel.
+    AssistantServed,
+    /// A URL was handed to the platform browser.
+    UrlOpened {
+        /// Whether the platform opened it.
+        result: std::result::Result<(), crate::opener_impl::OpenError>,
     },
     /// A Command task panicked or was cancelled.
     CommandFailed {

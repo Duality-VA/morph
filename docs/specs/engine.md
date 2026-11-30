@@ -117,6 +117,7 @@ The SPI grows by these primitives:
 | `rename_noreplace(from, to)` | Atomic rename that **never** replaces an existing `to` | Linux: `renameat2` with `RENAME_NOREPLACE` (rustix `renameat_with`). Windows: `MoveFileExW` **without** `MOVEFILE_REPLACE_EXISTING`. `std::fs::rename` replaces on both, so it is not used |
 | `open_read(path)` | Sequential reader for copying | Opens with the same share mode as `read_at` |
 | `create_new(path)` | Create and open a file for writing; fail if it exists | `O_CREAT \| O_EXCL` / `CREATE_NEW`. This is what makes "keep both" race-free |
+| `replace_file(temp, target)` | Atomically replace the directory entry at `target` with `temp`, which is a regular file in the same directory | Linux: `rename(2)`, which replaces the entry and never follows a final link. Windows: `ReplaceFileW` in the approved FFI module. Both paths on one volume |
 | `read_link(path)` / `create_symlink(link, path)` | Copy a link as a link; `PlatformLink` carries the target text and `LinkKind` | Windows needs privilege or Developer Mode to create one, and a junction is never recreated |
 | `set_copied_meta(source, copy)` | Apply modified time and permission bits/attributes to `copy`, reading them from `source` | Linux: mode bits. Windows: read-only and hidden attributes |
 | `remove_file(path)` / `remove_dir(path)` | Remove one file, link, or empty directory | Windows removes a directory symlink or junction with `remove_dir`, never touching its target |
@@ -316,6 +317,9 @@ pub enum EngineError {
     AlreadyExists { path: VfsPath },
     InvalidName { name: String, reason: NameRule },
     DestinationInsideSource { source_dir: VfsPath, destination: VfsPath },
+
+    // v0.3 — additive.
+    TooLarge { operation: String, limit: u64, actual: u64 },
 }
 
 #[non_exhaustive]
@@ -360,12 +364,15 @@ Rules:
   §5.6 never relies on it.
 - A cross-device rename (`EXDEV`, `ERROR_NOT_SAME_DEVICE`) never reaches a
   caller. It is the internal signal to fall back to copy-then-delete (§5.6).
+- `TooLarge` is domain-neutral: `operation` says what refused the input, `limit`
+  is the configured maximum and `actual` is the size the caller supplied. It is
+  checked before any platform call, so a refused write has no filesystem effect.
 
 **Codes.** `EngineError::code()` returns the variant name, which is stable for
 logs and for the plugin boundary: `NotFound`, `PermissionDenied`, `InvalidPath`,
 `NotDirectory`, `IsDirectory`, `Unsupported`, `Io`, `Cancelled`, `Internal`,
-`AlreadyExists`, `InvalidName`, `DestinationInsideSource`. A new variant adds a
-code; an existing code never changes meaning.
+`AlreadyExists`, `InvalidName`, `DestinationInsideSource`, `TooLarge`. A new
+variant adds a code; an existing code never changes meaning.
 
 ### 4.8 Operation DTOs (v0.2)
 
@@ -433,6 +440,23 @@ Copying a folder of 1,000 files is one item with 1,000 files' worth of bytes.
 `OperationKind` and `OperationEvent` are `#[non_exhaustive]`, so a later version
 can add a kind or an event without breaking the shell's matches.
 
+### 4.9 Write DTOs (v0.3)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    /// Create a file that must not already exist. Any existing entry,
+    /// including a folder or a link, returns `AlreadyExists` unchanged.
+    CreateNew,
+    /// Replace an existing regular file. A missing target returns `NotFound`;
+    /// a folder or a link is refused with a typed error and never followed.
+    Replace,
+}
+```
+
+`WriteMode` names the two contracts of [`Vfs::write_file`](#59-write-file-v03)
+instead of adding two methods with subtly different validation.
+
 ## 5. Core interface
 
 ```rust
@@ -469,6 +493,17 @@ pub trait Vfs: Send + Sync {
     async fn create_dir(&self, parent: &VfsPath, name: &str) -> Result<Entry>;
 
     async fn rename(&self, path: &VfsPath, new_name: &str) -> Result<Entry>;
+
+    // v0.3 — write one file. The default body returns
+    // `Unsupported { operation: "write_file" }`.
+
+    async fn write_file(
+        &self,
+        parent: &VfsPath,
+        name: &str,
+        bytes: &[u8],
+        mode: WriteMode,
+    ) -> Result<Entry>;
 
     /// Starts a copy, move, trash, or permanent delete and returns at once.
     /// Validation failures that apply to the whole request (§5.6, step 1)
@@ -780,6 +815,40 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
   completed with the unchanged entry.
 - Attempts stop at `(9999)` with `AlreadyExists`.
 
+### 5.9 Write file (v0.3)
+
+`write_file` writes one bounded byte vector into one folder. Its validation
+runs before any filesystem effect:
+
+```text
+write_file(parent, name, bytes, mode)
+  1. check parent is in this provider's scope      → InvalidPath
+  2. validate_name(name)                           → InvalidName, with its rule
+  3. bytes.len() <= 1 MiB                          → TooLarge { operation, limit, actual }
+  4. mode
+```
+
+- **The 1 MiB limit is part of the contract.** It is checked on the caller's
+  thread before a platform call, so an oversized write has no filesystem
+  effect. A larger payload is a shell concern: split it, or do not offer it.
+- **`CreateNew`** calls `create_new` (`O_EXCL` / `CREATE_NEW`), writes every
+  chunk, calls `finish(durable: true)`, and returns the `Entry` from `lstat`.
+  Anything at the name, including a folder or a dangling link, returns
+  `AlreadyExists` and is left unchanged. If a later step fails, the engine
+  removes only the file this call created; it never removes anything that was
+  already there.
+- **`Replace`** first `lstat`s the target. A missing target is `NotFound`, a
+  folder is `IsDirectory`, and a link is refused without being followed. It then
+  creates an unpredictable create-new temporary sibling in the same folder,
+  writes and durably finishes it, and asks the platform to replace the target's
+  directory entry with the temporary. A reader therefore sees the old bytes or
+  the new bytes, never a partial file. Every failure before the replacement
+  removes the temporary; a failed replacement leaves the old target in place.
+- **No link is ever followed** in either mode. The returned `Entry` describes
+  the written file, with the identity rules of §4.1.
+- A provider without write support keeps the default body, which returns
+  `Unsupported { operation: "write_file" }`.
+
 ## 6. Functional requirements
 
 | ID | Requirement | Priority |
@@ -806,6 +875,7 @@ variants until `create_new`, `create_dir`, or `rename_noreplace` succeeds:
 | E-FS-020 | Move entries to the Trash / Recycle Bin (v0.2) | Must |
 | E-FS-021 | Delete entries permanently without following links (v0.2) | Must |
 | E-FS-022 | Report progress for long operations and cancel them, rolling back the current item (v0.2) | Must |
+| E-FS-023 | Write one file with `CreateNew` or an atomic `Replace`, bounded to 1 MiB and never following a link (v0.3) | Must |
 
 ## 7. Platform-specific requirements
 
@@ -1075,6 +1145,14 @@ The engine is accepted for v0.2 when, on Linux and in the Windows VM:
 - [ ] `Trash` on a removable or network drive returns `Unsupported("trash")` and deletes nothing.
 - [ ] `DeletePermanently` on a folder containing a link removes the link and leaves its target intact.
 - [ ] Every v0.2 contract test passes against the fake platform, Linux, and Windows.
+
+The engine is accepted for v0.3 when, on Linux and in the Windows VM:
+
+- [ ] `CreateNew` on an absent name writes exactly those bytes and returns their `Entry`; on any existing entry it returns `AlreadyExists` and changes nothing.
+- [ ] `Replace` swaps an existing regular file's bytes atomically, keeps the old bytes on every failure, and refuses a missing target, a folder, and a link.
+- [ ] An invalid name or a payload above 1 MiB is refused before any platform effect.
+- [ ] No temporary file remains after a failed `Replace`, and no link is ever followed.
+- [ ] The write cases pass against the fake platform, Linux, and Windows.
 
 ## 10. Implementation slices
 

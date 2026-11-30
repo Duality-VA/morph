@@ -53,6 +53,19 @@ pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) 
             LocationEvent::OpenRequested { id, .. } => {
                 commands.extend(crate::update::opener::requested(state, &id));
             }
+            // The one hook the assistant adds: the load result of an approved
+            // install answers the waiting Turn and offers the views
+            // (Requirement 24.8).
+            LocationEvent::PluginAdded {
+                plugin,
+                result,
+                diagnostics,
+            } => commands.extend(crate::assistant::plugins::on_added(
+                state,
+                plugin.as_str(),
+                &result,
+                &diagnostics,
+            )),
             _ => {}
         }
     }
@@ -197,6 +210,11 @@ fn rendered(state: &mut AppState, view: RenderedView) -> Vec<Command> {
 /// Shows the failure card for one failed view instance (Requirement 12.4).
 fn view_failed(state: &mut AppState, failed: FailedView) -> Vec<Command> {
     let source = view_source(state, &failed.address);
+    // A failure of a plugin this Conversation installed offers a repair turn
+    // (Requirement 24.15); ownership is checked before the offer exists.
+    if crate::assistant::plugins::installed_here(state, failed.address.plugin().as_str()) {
+        state.frame.assistant.chat.repair_offer = Some(failed.address.plugin().as_str().to_owned());
+    }
     state.view_area.set_view(ActiveView::Failed(ViewFailure {
         plugin: source.plugin,
         plugin_name: source.plugin_name,

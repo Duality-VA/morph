@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
-use crate::discovery::discover;
+use crate::discovery::{PreparedPlugin, discover};
 use crate::error::RuntimeError;
 use crate::manifest::{Manifest, PluginId};
 use crate::protocol::{Envelope, Message, Request, Response, Seq};
-use crate::worker;
+use crate::view::ViewInfo;
+use crate::worker::{self, SpawnOptions};
 
 /// The receiver half of the response channel.
 pub type Responses = UnboundedReceiver<Response>;
@@ -178,6 +179,9 @@ pub struct WorkerStats {
 pub(crate) struct Shared {
     pub(crate) status: Mutex<BTreeMap<PluginId, LoadStatus>>,
     pub(crate) status_changed: Condvar,
+    /// The current worker generation per plugin. A worker whose generation is
+    /// older than this one must not write status or views.
+    pub(crate) generations: Mutex<BTreeMap<PluginId, u64>>,
     pub(crate) diagnostics: Arc<Mutex<DiagnosticStore>>,
     pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
     pub(crate) views: Mutex<BTreeMap<PluginId, Vec<crate::view::ViewInfo>>>,
@@ -238,6 +242,44 @@ struct PluginMeta {
     manifest: Manifest,
     dir: PathBuf,
     test: TestConfig,
+    origin: PluginOrigin,
+}
+
+/// Where a plugin entered the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PluginOrigin {
+    /// Found by [`Runtime::start`] in one of the configured roots.
+    Startup,
+    /// Added by [`Runtime::add_plugin`].
+    Runtime,
+}
+
+/// What [`Runtime::add_plugin`] does with an id that is already registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DuplicateDecision {
+    /// The id is free.
+    Accept,
+    /// The id names a failed runtime-added plugin, whose worker is replaced.
+    Replace,
+    /// The id names a startup plugin or a runtime plugin that is not failed.
+    Reject,
+}
+
+/// Applies the duplicate policy of `plugin.md` §13.
+///
+/// A startup plugin is never replaceable. A runtime-added plugin is
+/// replaceable only while its status is `Failed`; `Loading`, `Loaded` and
+/// `Stopped` are refused. Kept pure so the property test can drive every
+/// origin and status combination.
+pub(crate) fn duplicate_decision(
+    existing: Option<(PluginOrigin, &LoadStatus)>,
+) -> DuplicateDecision {
+    match existing {
+        None => DuplicateDecision::Accept,
+        Some((PluginOrigin::Startup, _)) => DuplicateDecision::Reject,
+        Some((PluginOrigin::Runtime, LoadStatus::Failed { .. })) => DuplicateDecision::Replace,
+        Some((PluginOrigin::Runtime, _)) => DuplicateDecision::Reject,
+    }
 }
 
 struct Worker {
@@ -245,13 +287,30 @@ struct Worker {
     join: Option<JoinHandle<()>>,
 }
 
+/// A replaced worker that received `Shutdown` and was not awaited yet.
+struct RetiredWorker {
+    plugin: PluginId,
+    join: JoinHandle<()>,
+}
+
 /// The plugin runtime: one worker per loaded plugin.
 pub struct Runtime {
     pub(crate) shared: Arc<Shared>,
     plugins: Vec<PluginMeta>,
     workers: BTreeMap<PluginId, Worker>,
+    /// Workers replaced at runtime, retained so shutdown can join them.
+    retired: Vec<RetiredWorker>,
+    /// The configuration this runtime started with, reused for added plugins.
+    config: RuntimeConfig,
     responses: UnboundedSender<Response>,
     seqs: BTreeMap<PluginId, u64>,
+    /// The outstanding `Load` Sequence_Number of each runtime-added plugin.
+    additions: BTreeMap<PluginId, Seq>,
+    /// The highest sequence number that belongs to a retired generation.
+    ///
+    /// Any response at or below this watermark was issued to a worker that is
+    /// no longer current, so it is ignored.
+    stale: BTreeMap<PluginId, u64>,
     pub(crate) instances: crate::instance::InstanceIds,
     pub(crate) pending: BTreeMap<(PluginId, Seq), crate::location::Pending>,
     pub(crate) scrape_cache: crate::scrape::cache::ScrapeCache,
@@ -291,6 +350,7 @@ impl Runtime {
                 manifest: discovered.manifest,
                 dir: discovered.dir,
                 test: test_config(&config, &id),
+                origin: PluginOrigin::Startup,
             });
         }
         for diagnostic in discovery.diagnostics {
@@ -300,6 +360,7 @@ impl Runtime {
         let shared = Arc::new(Shared {
             status: Mutex::new(statuses),
             status_changed: Condvar::new(),
+            generations: Mutex::new(BTreeMap::new()),
             diagnostics: Arc::new(Mutex::new(diagnostics)),
             ids: Arc::new(Mutex::new(crate::session::IdTable::new())),
             views: Mutex::new(BTreeMap::new()),
@@ -321,6 +382,11 @@ impl Runtime {
         for meta in &plugins {
             let id = meta.manifest.id().clone();
             seqs.insert(id.clone(), 0);
+            shared
+                .generations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), 0);
             let test = meta.test;
             match worker::spawn(
                 id.clone(),
@@ -328,7 +394,10 @@ impl Runtime {
                 meta.manifest.entry().to_owned(),
                 Arc::clone(&shared),
                 responses.clone(),
-                test,
+                SpawnOptions {
+                    test,
+                    generation: 0,
+                },
             ) {
                 Ok((sender, join)) => {
                     workers.insert(
@@ -349,8 +418,12 @@ impl Runtime {
             shared,
             plugins,
             workers,
+            retired: Vec::new(),
+            config,
             responses,
             seqs,
+            additions: BTreeMap::new(),
+            stale: BTreeMap::new(),
             instances: crate::instance::InstanceIds::default(),
             pending: BTreeMap::new(),
             scrape_cache: crate::scrape::cache::ScrapeCache::new(),
@@ -366,6 +439,211 @@ impl Runtime {
         }
         runtime.wait_until_loaded();
         (runtime, receiver)
+    }
+
+    /// Adds one prepared plugin to the running runtime and starts its worker.
+    ///
+    /// The plugin is registered with origin `Runtime`, its worker is spawned,
+    /// `Load` is sent and the returned [`Seq`] names that request. The function
+    /// performs no filesystem call and no blocking wait: the load result arrives
+    /// later on [`Responses`] and is reported by [`Runtime::observe`] as
+    /// [`crate::LocationEvent::PluginAdded`] (`plugin.md` §13).
+    ///
+    /// # Errors
+    ///
+    /// Returns a protocol error when the id duplicates a startup plugin, or a
+    /// runtime-added plugin that is `Loading`, `Loaded` or `Stopped`. A
+    /// runtime-added plugin whose status is `Failed` is replaced: its worker
+    /// receives `Shutdown`, its join handle is retained for shutdown, and the
+    /// replacement runs in a newer generation so late writes from the old
+    /// worker are ignored.
+    pub fn add_plugin(&mut self, plugin: PreparedPlugin) -> Result<Seq, RuntimeError> {
+        let id = plugin.manifest.id().clone();
+        let existing = self
+            .plugins
+            .iter()
+            .find(|meta| meta.manifest.id() == &id)
+            .map(|meta| (meta.origin, self.status(&id)));
+
+        match duplicate_decision(existing.as_ref().map(|(origin, status)| (*origin, status))) {
+            DuplicateDecision::Reject => {
+                return Err(protocol(&id, "a plugin with this id is already registered"));
+            }
+            DuplicateDecision::Replace => {
+                self.retire(&id);
+                self.bump_generation(&id);
+            }
+            DuplicateDecision::Accept => {}
+        }
+
+        let test = test_config(&self.config, &id);
+        if let Some(meta) = self
+            .plugins
+            .iter_mut()
+            .find(|meta| meta.manifest.id() == &id)
+        {
+            meta.manifest = plugin.manifest;
+            meta.dir = plugin.dir;
+            meta.test = test;
+        } else {
+            self.plugins.push(PluginMeta {
+                manifest: plugin.manifest,
+                dir: plugin.dir,
+                test,
+                origin: PluginOrigin::Runtime,
+            });
+            self.seqs.insert(id.clone(), 0);
+            self.shared
+                .generations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), 0);
+        }
+        self.register_diagnostics(&id, &plugin.warnings);
+
+        let meta = self
+            .plugins
+            .iter()
+            .find(|meta| meta.manifest.id() == &id)
+            .ok_or_else(|| protocol(&id, "the plugin metadata is missing"))?;
+        let dir = meta.dir.clone();
+        let entry = meta.manifest.entry().to_owned();
+        let test = meta.test;
+        let generation = self.generation(&id);
+
+        self.set_status(&id, LoadStatus::Loading);
+        let (sender, join) = match worker::spawn(
+            id.clone(),
+            dir,
+            entry,
+            Arc::clone(&self.shared),
+            self.responses.clone(),
+            SpawnOptions { test, generation },
+        ) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                mark_failed(
+                    &self.shared,
+                    &id,
+                    format!("cannot spawn the worker: {error}"),
+                );
+                return Err(protocol(&id, format!("cannot spawn the worker: {error}")));
+            }
+        };
+        self.workers.insert(
+            id.clone(),
+            Worker {
+                sender,
+                join: Some(join),
+            },
+        );
+        let seq = self.send(&id, Request::Load)?;
+        self.additions.insert(id, seq);
+        Ok(seq)
+    }
+
+    /// Records a prepared plugin's unknown-key warnings.
+    fn register_diagnostics(&self, id: &PluginId, warnings: &[crate::manifest::UnknownKey]) {
+        let mut store = self
+            .shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        store.register(id);
+        for warning in warnings {
+            store.record(
+                id,
+                Diagnostic::for_plugin(
+                    id,
+                    None,
+                    Severity::Warning,
+                    format!("unknown manifest key {:?}", warning.key),
+                ),
+            );
+        }
+    }
+
+    /// Sends `Shutdown` to a failed runtime-added plugin's worker and retires it.
+    ///
+    /// The worker is not awaited: its join handle moves to the retired list,
+    /// which bounded shutdown and `Drop` include. The stale watermark is the
+    /// `Shutdown` sequence number, so every response from the old generation is
+    /// ignored from now on.
+    fn retire(&mut self, plugin: &PluginId) {
+        if let Some(mut worker) = self.workers.remove(plugin) {
+            let counter = self.seqs.entry(plugin.clone()).or_insert(0);
+            *counter += 1;
+            let seq = Seq::new(*counter);
+            let _ = worker.sender.send(Message::Request(Envelope {
+                seq,
+                request: Request::Shutdown,
+            }));
+            self.stale.insert(plugin.clone(), seq.get());
+            if let Some(join) = worker.join.take() {
+                self.retired.push(RetiredWorker {
+                    plugin: plugin.clone(),
+                    join,
+                });
+            }
+        }
+        self.pending.retain(|(owner, _), _| owner != plugin);
+        self.reloads.remove(plugin);
+        self.location.matches.remove(plugin);
+        self.additions.remove(plugin);
+    }
+
+    fn generation(&self, plugin: &PluginId) -> u64 {
+        self.shared
+            .generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(plugin)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Moves a replaced plugin's worker to the next generation.
+    pub(crate) fn bump_generation(&self, plugin: &PluginId) -> u64 {
+        let mut generations = self
+            .shared
+            .generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = generations.entry(plugin.clone()).or_insert(0);
+        *generation += 1;
+        *generation
+    }
+
+    /// Whether `seq` belongs to the current generation of `plugin`.
+    pub(crate) fn response_is_stale(&self, plugin: &PluginId, seq: Seq) -> bool {
+        self.stale
+            .get(plugin)
+            .is_some_and(|watermark| seq.get() <= *watermark)
+    }
+
+    /// Whether `seq` is the recorded addition load of `plugin`.
+    pub(crate) fn take_addition(&mut self, plugin: &PluginId, seq: Seq) -> bool {
+        if self.additions.get(plugin) == Some(&seq) {
+            self.additions.remove(plugin);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Every registered view of one plugin, sorted by address.
+    pub(crate) fn plugin_views(&self, plugin: &PluginId) -> Vec<ViewInfo> {
+        let views = self
+            .shared
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<ViewInfo> = views
+            .get(plugin)
+            .map(|views| views.to_vec())
+            .unwrap_or_default();
+        all.sort_by(|left, right| left.address.cmp(&right.address));
+        all
     }
 
     /// Every registered view, sorted by address.
@@ -492,12 +770,19 @@ impl Runtime {
             .runtime_snapshot()
     }
 
-    /// Worker threads not yet joined.
+    /// Worker threads not yet joined, including retired generations.
     pub fn live_workers(&self) -> usize {
-        self.workers
+        let active = self
+            .workers
             .values()
             .filter(|worker| worker.join.as_ref().is_some_and(|join| !join.is_finished()))
-            .count()
+            .count();
+        let retired = self
+            .retired
+            .iter()
+            .filter(|worker| !worker.join.is_finished())
+            .count();
+        active + retired
     }
 
     /// Runs a plugin function under `phase` and returns its first value.
@@ -685,13 +970,14 @@ impl Runtime {
             );
         }
 
+        let generation = self.generation(plugin);
         let (sender, join) = worker::spawn(
             plugin.clone(),
             dir,
             entry,
             Arc::clone(&self.shared),
             self.responses.clone(),
-            test,
+            SpawnOptions { test, generation },
         )
         .map_err(|error| protocol(plugin, format!("cannot respawn the worker: {error}")))?;
 
@@ -728,35 +1014,26 @@ impl Runtime {
             let Some(join) = worker.join.take() else {
                 continue;
             };
-            loop {
-                if join.is_finished() {
-                    let outcome = match join.join() {
-                        Ok(()) => JoinOutcome::Clean,
-                        Err(payload) => {
-                            let message = panic_message(payload.as_ref());
-                            record(
-                                &self.shared,
-                                &id,
-                                Severity::Error,
-                                format!("worker panicked: {message}"),
-                            );
-                            JoinOutcome::Panicked { message }
-                        }
-                    };
-                    joins.push(JoinRecord {
-                        plugin: id.clone(),
-                        outcome,
-                    });
-                    break;
-                }
-                if started.elapsed() >= deadline {
-                    // Dropping a `JoinHandle` detaches its thread instead of joining.
-                    drop(join);
-                    live_workers += 1;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            join_with_deadline(
+                &self.shared,
+                &id,
+                join,
+                started,
+                deadline,
+                &mut joins,
+                &mut live_workers,
+            );
+        }
+        for worker in std::mem::take(&mut self.retired) {
+            join_with_deadline(
+                &self.shared,
+                &worker.plugin,
+                worker.join,
+                started,
+                deadline,
+                &mut joins,
+                &mut live_workers,
+            );
         }
 
         ShutdownReport {
@@ -811,6 +1088,25 @@ impl Runtime {
                 outcome,
             });
         }
+        for worker in std::mem::take(&mut self.retired) {
+            let outcome = match worker.join.join() {
+                Ok(()) => JoinOutcome::Clean,
+                Err(payload) => {
+                    let message = panic_message(payload.as_ref());
+                    record(
+                        &self.shared,
+                        &worker.plugin,
+                        Severity::Error,
+                        format!("worker panicked: {message}"),
+                    );
+                    JoinOutcome::Panicked { message }
+                }
+            };
+            joins.push(JoinRecord {
+                plugin: worker.plugin,
+                outcome,
+            });
+        }
 
         ShutdownReport {
             joins,
@@ -821,9 +1117,54 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        if self.workers.values().any(|worker| worker.join.is_some()) {
+        let active = self.workers.values().any(|worker| worker.join.is_some());
+        if active || !self.retired.is_empty() {
             let _ = self.shutdown_inner();
         }
+    }
+}
+
+/// Waits for one worker at most `deadline` and records the result.
+///
+/// A worker still running when the deadline passes is detached: dropping its
+/// `JoinHandle` leaves the thread running, and it is counted in `live_workers`.
+fn join_with_deadline(
+    shared: &Shared,
+    id: &PluginId,
+    join: JoinHandle<()>,
+    started: Instant,
+    deadline: Duration,
+    joins: &mut Vec<JoinRecord>,
+    live_workers: &mut usize,
+) {
+    loop {
+        if join.is_finished() {
+            let outcome = match join.join() {
+                Ok(()) => JoinOutcome::Clean,
+                Err(payload) => {
+                    let message = panic_message(payload.as_ref());
+                    record(
+                        shared,
+                        id,
+                        Severity::Error,
+                        format!("worker panicked: {message}"),
+                    );
+                    JoinOutcome::Panicked { message }
+                }
+            };
+            joins.push(JoinRecord {
+                plugin: id.clone(),
+                outcome,
+            });
+            return;
+        }
+        if started.elapsed() >= deadline {
+            // Dropping a `JoinHandle` detaches its thread instead of joining.
+            drop(join);
+            *live_workers += 1;
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -898,6 +1239,52 @@ pub(crate) fn protocol(plugin: &PluginId, message: impl Into<String>) -> Runtime
     RuntimeError::Protocol {
         plugin: plugin.clone(),
         message: message.into(),
+    }
+}
+
+/// Where a plugin entered the runtime, for the duplicate-policy property test.
+/// Only with `test-hooks`.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestOrigin {
+    /// Found by `Runtime::start`.
+    Startup,
+    /// Added by `Runtime::add_plugin`.
+    Runtime,
+}
+
+/// What `Runtime::add_plugin` does with a duplicate id, for the property test.
+/// Only with `test-hooks`.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestDuplicate {
+    /// The id is free.
+    Accept,
+    /// The failed runtime plugin is replaced.
+    Replace,
+    /// The id is refused.
+    Reject,
+}
+
+/// Applies the duplicate policy for the property test. Only with `test-hooks`.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn test_duplicate_decision(existing: Option<(TestOrigin, &LoadStatus)>) -> TestDuplicate {
+    let existing = existing.map(|(origin, status)| {
+        (
+            match origin {
+                TestOrigin::Startup => PluginOrigin::Startup,
+                TestOrigin::Runtime => PluginOrigin::Runtime,
+            },
+            status,
+        )
+    });
+    match duplicate_decision(existing) {
+        DuplicateDecision::Accept => TestDuplicate::Accept,
+        DuplicateDecision::Replace => TestDuplicate::Replace,
+        DuplicateDecision::Reject => TestDuplicate::Reject,
     }
 }
 

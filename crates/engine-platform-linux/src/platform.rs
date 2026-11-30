@@ -138,6 +138,10 @@ impl PlatformFs for LinuxPlatform {
         ops::create_new(path)
     }
 
+    fn replace_file(&self, temp: &Path, target: &Path) -> PlatformResult<()> {
+        ops::replace_file(temp, target)
+    }
+
     fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
         ops::read_link(path)
     }

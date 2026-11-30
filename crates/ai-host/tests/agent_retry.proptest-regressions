@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2214da925bc8473019b5249d8b0f87f2f2a4f816e7c0d823b2d68e96708f7116 # shrinks to conversation = Conversation { id: ConversationId(07070707070707070707070707070707), title: "Retry", mode: Assist, messages: [Message { role: User, status: Streaming, text: "0:a", created_at_ms: 0 }], timeline: [], created_at_ms: 0, changed_at_ms: 0 }

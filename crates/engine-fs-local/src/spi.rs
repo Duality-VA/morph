@@ -392,6 +392,21 @@ pub trait PlatformFs: Send + Sync + 'static {
         unsupported("create_new")
     }
 
+    /// Atomically replaces the directory entry at `target` with `temp`.
+    ///
+    /// `temp` is a regular file the caller created in the same directory as
+    /// `target`, which is what makes the replacement atomic: after this
+    /// returns, readers see `target`'s old bytes or `temp`'s bytes, never a
+    /// partial file. The final component of `target` is never followed, so a
+    /// link at `target` is replaced as the link, not as its target.
+    ///
+    /// A missing `temp` returns [`PlatformError::NotFound`]. The method must
+    /// not panic.
+    fn replace_file(&self, temp: &Path, target: &Path) -> PlatformResult<()> {
+        let _ = (temp, target);
+        unsupported("replace_file")
+    }
+
     /// Reads a link without following it.
     ///
     /// A path that is not a link returns [`PlatformError::InvalidPath`] or

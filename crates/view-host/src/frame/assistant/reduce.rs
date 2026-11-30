@@ -1,0 +1,1150 @@
+//! The assistant panel's pure reducer and key interceptor.
+
+use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::state::{
+    ChatState, ComposerAction, PanelFocus, PanelLayout, PanelScreen, SetupState, SetupStep,
+    clamp_width,
+};
+use crate::frame::keymap::{self, FrameCommand, InTextField, KeyChord};
+use crate::frame::message::{Effect, FieldSlot};
+use crate::frame::state::{FocusRegion, FrameState};
+
+/// What a panel message asks the shell to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelEffect {
+    /// A widget effect for Iced, such as focusing the composer.
+    Widget(Effect),
+    /// Store the panel's open state and width in the Settings_File.
+    PersistSettings,
+    /// Test the connection the setup screen describes.
+    TestConnection {
+        /// The test generation, so a stale result can be dropped.
+        generation: u64,
+    },
+    /// Save the connection the model step describes.
+    SaveConnection {
+        /// The setup generation.
+        generation: u64,
+    },
+    /// Start a Turn with the composer's text.
+    SendTurn {
+        /// The trimmed text.
+        text: String,
+    },
+    /// Stop the running Turn.
+    StopTurn,
+    /// Save the open Conversation through the Chat_Store.
+    SaveConversation,
+    /// Make this connection active.
+    SetActiveConnection(view_model::assistant::ConnectionId),
+    /// Open an `http` or `https` link through the Opener.
+    OpenUrl(String),
+    /// Resolve and select an inline-code file link.
+    OpenFile(String),
+    /// An error card's action.
+    CardAction(view_model::assistant::ErrorAction),
+    /// An Approval_Card's decision.
+    CardDecision {
+        /// The card being answered.
+        id: view_model::assistant::DecisionId,
+        /// The answer.
+        decision: view_model::assistant::ApprovalDecision,
+    },
+    /// Revoke one Folder_Grant.
+    RevokeGrant {
+        /// The Capability to revoke.
+        capability: view_model::assistant::Capability,
+        /// The folder it applies to.
+        folder: String,
+    },
+    /// Open one saved Conversation.
+    HistoryOpen(view_model::assistant::ConversationId),
+    /// Rename one saved Conversation.
+    HistoryRename {
+        /// The Conversation.
+        id: view_model::assistant::ConversationId,
+        /// The trimmed title.
+        title: String,
+    },
+    /// Delete one saved Conversation.
+    HistoryDelete(view_model::assistant::ConversationId),
+    /// Delete every saved Conversation.
+    HistoryClearAll,
+    /// Load the History list when it is first opened.
+    LoadHistory,
+    /// Make one Connection active.
+    ConnectionSetActive(view_model::assistant::ConnectionId),
+    /// Edit one Connection.
+    ConnectionEdit(view_model::assistant::ConnectionId),
+    /// Remove one Connection.
+    ConnectionRemove(view_model::assistant::ConnectionId),
+    /// A success card's button.
+    SuccessAction(view_model::assistant::SuccessActionKind),
+    /// Send the failing plugin's diagnostics to the assistant.
+    SendDiagnostics(String),
+}
+
+/// The result of offering a key event to the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// The panel handled the key; the frame must not see it.
+    Handled(Vec<PanelEffect>),
+    /// The key belongs to the frame's existing keymap.
+    Pass,
+}
+
+/// Applies one panel message. Total: no state or message panics.
+///
+/// While a frame dialog is open the panel ignores every message
+/// (Requirement 3.13).
+pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect> {
+    if state.captures_input() {
+        return Vec::new();
+    }
+
+    match message {
+        PanelMessage::Toggle => {
+            if state.assistant.open {
+                close(state)
+            } else {
+                open(state)
+            }
+        }
+        PanelMessage::Close => close(state),
+        PanelMessage::DividerPressed => {
+            state.assistant.dragging = true;
+            Vec::new()
+        }
+        PanelMessage::DividerMoved { width } => {
+            state.assistant.stored_width = clamp_width(width);
+            Vec::new()
+        }
+        PanelMessage::DragEnded => {
+            state.assistant.dragging = false;
+            vec![PanelEffect::PersistSettings]
+        }
+        PanelMessage::Focus(focus) => focus_panel(state, focus),
+        PanelMessage::ComposerChanged(text) => {
+            if state.assistant.open {
+                state.assistant.composer = text;
+                state
+                    .assistant
+                    .composer_editor
+                    .set_text(&state.assistant.composer);
+                state.assistant.focus = PanelFocus::Composer;
+            }
+            Vec::new()
+        }
+        PanelMessage::ComposerAction(action) => {
+            if !state.assistant.open {
+                return Vec::new();
+            }
+            match action {
+                ComposerAction::Insert(character) => state.assistant.composer.push(character),
+                ComposerAction::Paste(text) => state.assistant.composer.push_str(&text),
+                ComposerAction::Backspace => {
+                    state.assistant.composer.pop();
+                }
+                ComposerAction::Enter => state.assistant.composer.push('\n'),
+            }
+            state
+                .assistant
+                .composer_editor
+                .set_text(&state.assistant.composer);
+            state.assistant.focus = PanelFocus::Composer;
+            Vec::new()
+        }
+        PanelMessage::ComposerSubmitted | PanelMessage::SendPressed => send(state),
+        PanelMessage::ComposerNewline => {
+            if state.assistant.open && !state.assistant.chat.running {
+                state.assistant.composer.push('\n');
+                state.assistant.focus = PanelFocus::Composer;
+            }
+            Vec::new()
+        }
+        PanelMessage::StopPressed => stop(state),
+        PanelMessage::Connect => connect(state),
+        PanelMessage::Escape => escape(state),
+
+        PanelMessage::SetupChooseProvider(provider) => {
+            let Some(setup) = state.assistant.setup.as_mut() else {
+                return Vec::new();
+            };
+            setup.choose(provider);
+            state.assistant.focus = PanelFocus::Header;
+            Vec::new()
+        }
+        PanelMessage::SetupBack => setup_back(state),
+        PanelMessage::SetupCancel => setup_cancel(state),
+        PanelMessage::SetupLabelChanged(label) => setup_label(state, label),
+        PanelMessage::SetupBaseUrlChanged(url) => setup_base_url(state, url),
+        PanelMessage::SetupKeyChanged { length } => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.key = crate::frame::assistant::state::KeyProjection {
+                    length,
+                    visible: setup.key.visible,
+                };
+                setup.error = None;
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupKeyVisibilityToggled => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.key.visible = !setup.key.visible;
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupSecretInput(_) => Vec::new(),
+        PanelMessage::SetupTestRequested => setup_test(state),
+        PanelMessage::SetupTested {
+            generation,
+            models,
+            listing_supported,
+            suggested_default,
+        } => {
+            if let Some(setup) = state.assistant.setup.as_mut()
+                && setup.test_succeeded(generation, models, listing_supported, suggested_default)
+            {
+                state.assistant.focus = PanelFocus::Header;
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupTestFailed {
+            generation,
+            message,
+        } => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.test_failed(generation, message);
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupModelFilterChanged(filter) => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.model_search = filter;
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupModelSelected(id) => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.selected_model = Some(id);
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupModelIdChanged(id) => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.model_id = id;
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupSaveRequested => setup_save(state),
+        PanelMessage::SetupSessionOnlyKey => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.session_only = true;
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupSaveFailed(message) => {
+            if let Some(setup) = state.assistant.setup.as_mut() {
+                setup.step = SetupStep::Model;
+                setup.error = Some(message);
+            }
+            Vec::new()
+        }
+        PanelMessage::SetupSaved(connection) => setup_saved(state, connection),
+
+        PanelMessage::ModeChanged(mode) => mode_changed(state, mode),
+        PanelMessage::ConnectionChosen(id) => match id {
+            Some(id) => {
+                state.assistant.chat.active = Some(id);
+                vec![PanelEffect::SetActiveConnection(id)]
+            }
+            None => connect(state),
+        },
+        PanelMessage::NewChat => new_chat(state),
+        PanelMessage::OpenSettings => {
+            state.assistant.screen = PanelScreen::Settings;
+            state.assistant.focus = PanelFocus::Header;
+            Vec::new()
+        }
+        PanelMessage::OpenHistory => {
+            state.assistant.screen = PanelScreen::History;
+            state.assistant.focus = PanelFocus::Header;
+            vec![PanelEffect::LoadHistory]
+        }
+        PanelMessage::TranscriptScrolledUp => {
+            state.assistant.chat.autoscroll = false;
+            Vec::new()
+        }
+        PanelMessage::ScrollToBottom => {
+            state.assistant.chat.autoscroll = true;
+            state.assistant.chat.new_messages = false;
+            Vec::new()
+        }
+        PanelMessage::StepSummaryToggled => {
+            state.assistant.chat.summary_expanded = !state.assistant.chat.summary_expanded;
+            Vec::new()
+        }
+        PanelMessage::StepToggled(id) => {
+            if !state.assistant.chat.expanded_steps.remove(&id) {
+                state.assistant.chat.expanded_steps.insert(id);
+            }
+            Vec::new()
+        }
+        PanelMessage::TurnStarted { turn } => {
+            state.assistant.chat.start_turn(turn, 0);
+            state.assistant.focus = PanelFocus::Composer;
+            Vec::new()
+        }
+        PanelMessage::TurnText(delta) => {
+            state.assistant.chat.push_text(&delta);
+            Vec::new()
+        }
+        PanelMessage::TurnReasoning(delta) => {
+            state.assistant.chat.push_reasoning(&delta);
+            Vec::new()
+        }
+        PanelMessage::TurnStepStarted(step) => {
+            state.assistant.chat.step_started(step);
+            Vec::new()
+        }
+        PanelMessage::TurnStepFinished {
+            id,
+            outcome,
+            duration_ms,
+        } => {
+            state.assistant.chat.step_finished(id, outcome, duration_ms);
+            Vec::new()
+        }
+        PanelMessage::TurnStatus(label) => {
+            state.assistant.chat.set_status(label);
+            Vec::new()
+        }
+        PanelMessage::TurnWarning(text) => {
+            state.assistant.chat.push_warning(text);
+            Vec::new()
+        }
+        PanelMessage::TurnApproval(card) => {
+            // A decided or outcome-bearing update replaces the card with the
+            // same decision id instead of adding a second one.
+            let timeline = &mut state.assistant.chat.conversation.timeline;
+            match timeline.iter_mut().find(|item| {
+                matches!(item, view_model::assistant::TimelineItem::Approval(existing) if existing.id == card.id)
+            }) {
+                Some(view_model::assistant::TimelineItem::Approval(existing)) => {
+                    *existing = card;
+                }
+                _ => timeline.push(view_model::assistant::TimelineItem::Approval(card)),
+            }
+            Vec::new()
+        }
+        PanelMessage::TurnSuccess(card) => {
+            state
+                .assistant
+                .chat
+                .conversation
+                .timeline
+                .push(view_model::assistant::TimelineItem::Success(card));
+            Vec::new()
+        }
+        PanelMessage::TurnError(card) => {
+            state.assistant.chat.push_error(card);
+            Vec::new()
+        }
+        PanelMessage::TurnEnded { end, duration_ms } => {
+            state.assistant.chat.end_turn(end, duration_ms, 0);
+            vec![PanelEffect::SaveConversation]
+        }
+        PanelMessage::CardAction(action) => vec![PanelEffect::CardAction(action)],
+        PanelMessage::CardDecision { id, decision } => {
+            // Only an open card with this exact id resolves; a stale or
+            // replayed decision does nothing (Requirements 17.3, 19.3).
+            let timeline = &mut state.assistant.chat.conversation.timeline;
+            let Some(view_model::assistant::TimelineItem::Approval(card)) =
+                timeline.iter_mut().find(
+                    |item| matches!(item, view_model::assistant::TimelineItem::Approval(card) if card.id == id),
+                )
+            else {
+                return Vec::new();
+            };
+            if !card.is_open() {
+                return Vec::new();
+            }
+            card.decision = Some(decision);
+            vec![PanelEffect::CardDecision { id, decision }]
+        }
+        PanelMessage::RevokeGrant { capability, folder } => {
+            vec![PanelEffect::RevokeGrant { capability, folder }]
+        }
+        PanelMessage::GrantsChanged(rows) => {
+            state.assistant.settings.grants = rows;
+            Vec::new()
+        }
+        PanelMessage::PrivacyChanged {
+            records,
+            total_bytes,
+        } => {
+            state.assistant.settings.privacy = records;
+            state.assistant.settings.privacy_total = total_bytes;
+            Vec::new()
+        }
+        PanelMessage::HistoryChanged(rows) => {
+            state.assistant.history.rows = rows;
+            state.assistant.history.confirming = None;
+            state.assistant.history.confirming_clear = false;
+            Vec::new()
+        }
+        PanelMessage::HistoryOpen(id) => vec![PanelEffect::HistoryOpen(id)],
+        PanelMessage::HistoryRename { id, title } => {
+            let title = title.trim().to_owned();
+            if title.is_empty() || title.chars().count() > 60 {
+                return Vec::new();
+            }
+            vec![PanelEffect::HistoryRename { id, title }]
+        }
+        PanelMessage::HistoryDelete(id) => {
+            if state.assistant.history.confirming == Some(id) {
+                state.assistant.history.confirming = None;
+                vec![PanelEffect::HistoryDelete(id)]
+            } else {
+                state.assistant.history.confirming = Some(id);
+                Vec::new()
+            }
+        }
+        PanelMessage::HistoryClearAll => {
+            if state.assistant.history.confirming_clear {
+                state.assistant.history.confirming_clear = false;
+                vec![PanelEffect::HistoryClearAll]
+            } else {
+                state.assistant.history.confirming_clear = true;
+                Vec::new()
+            }
+        }
+        PanelMessage::ConnectionSetActive(id) => {
+            state.assistant.chat.active = Some(id);
+            vec![PanelEffect::ConnectionSetActive(id)]
+        }
+        PanelMessage::ConnectionEdit(id) => vec![PanelEffect::ConnectionEdit(id)],
+        PanelMessage::ConnectionRemove(id) => {
+            if state.assistant.settings.confirming_remove == Some(id) {
+                state.assistant.settings.confirming_remove = None;
+                vec![PanelEffect::ConnectionRemove(id)]
+            } else {
+                state.assistant.settings.confirming_remove = Some(id);
+                Vec::new()
+            }
+        }
+        PanelMessage::HistoryRenameDraft { id, title } => {
+            state.assistant.history.rename_draft = Some((id, title));
+            Vec::new()
+        }
+        PanelMessage::SuccessActionPressed(kind) => vec![PanelEffect::SuccessAction(kind)],
+        PanelMessage::SendDiagnostics(plugin) => {
+            state.assistant.chat.repair_offer = None;
+            vec![PanelEffect::SendDiagnostics(plugin)]
+        }
+        PanelMessage::LinkPressed(target) => vec![PanelEffect::OpenUrl(target)],
+        PanelMessage::FileLinkPressed(path) => vec![PanelEffect::OpenFile(path)],
+        PanelMessage::FileLinksResolved(paths) => {
+            state.assistant.chat.resolved_file_links = paths.into_iter().collect();
+            Vec::new()
+        }
+        PanelMessage::ConnectionsChanged {
+            connections,
+            active,
+        } => {
+            state.assistant.chat.set_connections(connections, active);
+            Vec::new()
+        }
+        PanelMessage::PluginFolderChanged(folder) => {
+            state.assistant.chat.plugin_folder = Some(folder);
+            Vec::new()
+        }
+        PanelMessage::ConversationOpened(conversation) => {
+            state.assistant.chat.conversation = conversation;
+            state.assistant.screen = PanelScreen::Chat;
+            Vec::new()
+        }
+    }
+}
+
+/// Offers a key event to the panel before the frame reducer sees it.
+///
+/// Ctrl+Shift+A fires inside a text field and ignores auto-repeat. Tab and
+/// Shift+Tab cycle the four regions while the panel is open. Esc belongs to the
+/// panel only while focus or a panel popover is inside it, and text commands
+/// yield to every panel editor (Requirements 5.1 to 5.5).
+pub fn key(state: &mut FrameState, chord: KeyChord, repeat: bool, _captured: bool) -> KeyOutcome {
+    if keymap::is_assistant_toggle(chord) {
+        if repeat || state.captures_input() {
+            return KeyOutcome::Handled(Vec::new());
+        }
+        return KeyOutcome::Handled(reduce(state, PanelMessage::Toggle));
+    }
+
+    if state.captures_input() || !state.assistant.open {
+        return KeyOutcome::Pass;
+    }
+
+    match keymap::lookup(chord).map(|binding| binding.command) {
+        Some(FrameCommand::FocusNext) => {
+            return KeyOutcome::Handled(tab(state, false));
+        }
+        Some(FrameCommand::FocusPrevious) => {
+            return KeyOutcome::Handled(tab(state, true));
+        }
+        Some(FrameCommand::Escape)
+            if !repeat
+                && (state.assistant.popover.is_some() || state.assistant.focus.is_inside()) =>
+        {
+            return KeyOutcome::Handled(reduce(state, PanelMessage::Escape));
+        }
+        _ => {}
+    }
+
+    if state.assistant.focus.edits_text()
+        && keymap::lookup(chord)
+            .is_some_and(|binding| binding.in_text_field == InTextField::TextWins)
+    {
+        return KeyOutcome::Handled(Vec::new());
+    }
+
+    KeyOutcome::Pass
+}
+
+/// Whether focus is inside a panel text editor.
+pub fn text_editing_focused(state: &FrameState) -> bool {
+    state.assistant.open && state.assistant.focus.edits_text()
+}
+
+/// The panel layout the frame should draw.
+pub fn layout(state: &FrameState, window: u16) -> PanelLayout {
+    if !state.assistant.open {
+        return PanelLayout::Closed;
+    }
+    crate::frame::assistant::state::panel_layout(
+        window,
+        state.settings.sidebar_width.px(),
+        state.assistant.stored_width,
+    )
+}
+
+/// Cycles the focused region while the panel is open.
+///
+/// The order is Sidebar, Path bar, View area, Panel and back. Closing the panel
+/// before the traversal keeps the original three-region cycle.
+pub fn tab(state: &mut FrameState, backwards: bool) -> Vec<PanelEffect> {
+    let current = current_region(state);
+    let next = if state.assistant.open {
+        if backwards {
+            previous_region(current)
+        } else {
+            next_region(current)
+        }
+    } else {
+        match current {
+            Region::Sidebar if backwards => Region::ViewArea,
+            Region::Sidebar => Region::PathBar,
+            Region::PathBar if backwards => Region::Sidebar,
+            Region::PathBar => Region::ViewArea,
+            Region::ViewArea if backwards => Region::PathBar,
+            Region::ViewArea => Region::Sidebar,
+            Region::Panel => Region::Sidebar,
+        }
+    };
+
+    if next == Region::Panel {
+        state.assistant.focus = entry_focus(state);
+        state.focus = FocusRegion::ViewArea;
+        if state.assistant.focus.edits_text() {
+            vec![PanelEffect::Widget(Effect::FocusField(
+                FieldSlot::PanelComposer,
+            ))]
+        } else {
+            Vec::new()
+        }
+    } else {
+        state.assistant.focus = PanelFocus::Outside;
+        state.focus = next.frame_region();
+        vec![PanelEffect::Widget(Effect::BlurFields)]
+    }
+}
+
+/// One of the frame's focus regions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Region {
+    Sidebar,
+    PathBar,
+    ViewArea,
+    Panel,
+}
+
+impl Region {
+    const fn frame_region(self) -> FocusRegion {
+        match self {
+            Self::Sidebar => FocusRegion::Sidebar,
+            Self::PathBar => FocusRegion::PathBar,
+            Self::ViewArea | Self::Panel => FocusRegion::ViewArea,
+        }
+    }
+}
+
+fn current_region(state: &FrameState) -> Region {
+    if state.assistant.open && state.assistant.focus.is_inside() {
+        Region::Panel
+    } else {
+        match state.focus {
+            FocusRegion::Sidebar => Region::Sidebar,
+            FocusRegion::PathBar => Region::PathBar,
+            FocusRegion::ViewArea => Region::ViewArea,
+        }
+    }
+}
+
+const fn next_region(region: Region) -> Region {
+    match region {
+        Region::Sidebar => Region::PathBar,
+        Region::PathBar => Region::ViewArea,
+        Region::ViewArea => Region::Panel,
+        Region::Panel => Region::Sidebar,
+    }
+}
+
+const fn previous_region(region: Region) -> Region {
+    match region {
+        Region::Sidebar => Region::Panel,
+        Region::PathBar => Region::Sidebar,
+        Region::ViewArea => Region::PathBar,
+        Region::Panel => Region::ViewArea,
+    }
+}
+
+fn open(state: &mut FrameState) -> Vec<PanelEffect> {
+    state.assistant.open = true;
+    state.assistant.popover = None;
+    state.assistant.focus = entry_focus(state);
+    state.focus = FocusRegion::ViewArea;
+    let mut effects = vec![PanelEffect::PersistSettings];
+    if state.assistant.focus.edits_text() {
+        effects.push(PanelEffect::Widget(Effect::FocusField(
+            FieldSlot::PanelComposer,
+        )));
+    }
+    effects
+}
+
+fn close(state: &mut FrameState) -> Vec<PanelEffect> {
+    state.assistant.open = false;
+    state.assistant.focus = PanelFocus::Outside;
+    state.assistant.popover = None;
+    state.assistant.dragging = false;
+    state.focus = FocusRegion::ViewArea;
+    vec![
+        PanelEffect::Widget(Effect::BlurFields),
+        PanelEffect::PersistSettings,
+    ]
+}
+
+fn focus_panel(state: &mut FrameState, focus: PanelFocus) -> Vec<PanelEffect> {
+    if !state.assistant.open {
+        return Vec::new();
+    }
+    if focus.is_inside() {
+        state.assistant.focus = focus;
+        state.focus = FocusRegion::ViewArea;
+        if focus.edits_text() {
+            return vec![PanelEffect::Widget(Effect::FocusField(
+                FieldSlot::PanelComposer,
+            ))];
+        }
+        Vec::new()
+    } else {
+        state.assistant.focus = PanelFocus::Outside;
+        state.focus = FocusRegion::ViewArea;
+        vec![PanelEffect::Widget(Effect::BlurFields)]
+    }
+}
+
+fn escape(state: &mut FrameState) -> Vec<PanelEffect> {
+    if state.assistant.popover.take().is_some() {
+        return Vec::new();
+    }
+    if state.assistant.screen == PanelScreen::Setup {
+        return setup_cancel(state);
+    }
+    if matches!(
+        state.assistant.screen,
+        PanelScreen::History | PanelScreen::Settings
+    ) {
+        state.assistant.screen = PanelScreen::Chat;
+    }
+    Vec::new()
+}
+
+fn connect(state: &mut FrameState) -> Vec<PanelEffect> {
+    state.assistant.screen = PanelScreen::Setup;
+    state.assistant.setup = Some(SetupState::provider_step());
+    state.assistant.focus = PanelFocus::Header;
+    Vec::new()
+}
+
+fn setup_back(state: &mut FrameState) -> Vec<PanelEffect> {
+    let Some(setup) = state.assistant.setup.as_mut() else {
+        return Vec::new();
+    };
+    if setup.step == SetupStep::Provider && setup.editing.is_none() {
+        return setup_cancel(state);
+    }
+    setup.back();
+    Vec::new()
+}
+
+fn setup_cancel(state: &mut FrameState) -> Vec<PanelEffect> {
+    state.assistant.setup = None;
+    state.assistant.screen = if state.assistant.chat.has_connection() {
+        PanelScreen::Chat
+    } else {
+        PanelScreen::Empty
+    };
+    state.assistant.focus = PanelFocus::Header;
+    Vec::new()
+}
+
+fn setup_label(state: &mut FrameState, label: String) -> Vec<PanelEffect> {
+    if let Some(setup) = state.assistant.setup.as_mut() {
+        setup.label = label;
+        setup.error = None;
+    }
+    Vec::new()
+}
+
+fn setup_base_url(state: &mut FrameState, url: String) -> Vec<PanelEffect> {
+    if let Some(setup) = state.assistant.setup.as_mut() {
+        setup.base_url = url;
+        setup.error = None;
+    }
+    Vec::new()
+}
+
+fn setup_test(state: &mut FrameState) -> Vec<PanelEffect> {
+    let Some(setup) = state.assistant.setup.as_mut() else {
+        return Vec::new();
+    };
+    if setup.step != SetupStep::Credentials || !setup.validation().test_enabled() {
+        return Vec::new();
+    }
+    let generation = setup.start_test();
+    vec![PanelEffect::TestConnection { generation }]
+}
+
+fn setup_save(state: &mut FrameState) -> Vec<PanelEffect> {
+    let Some(setup) = state.assistant.setup.as_mut() else {
+        return Vec::new();
+    };
+    if setup.step != SetupStep::Model || !setup.start_save() {
+        return Vec::new();
+    }
+    vec![PanelEffect::SaveConnection {
+        generation: setup.generation,
+    }]
+}
+
+fn setup_saved(
+    state: &mut FrameState,
+    connection: view_model::assistant::Connection,
+) -> Vec<PanelEffect> {
+    let ChatState {
+        connections,
+        active,
+        ..
+    } = &mut state.assistant.chat;
+    connections.retain(|row| row.id != connection.id);
+    connections.push(connection.clone());
+    *active = Some(connection.id);
+    state.assistant.setup = None;
+    state.assistant.screen = PanelScreen::Chat;
+    state.assistant.focus = PanelFocus::Composer;
+    state
+        .assistant
+        .chat
+        .new_conversation(state.assistant.chat.mode(), 0);
+    vec![
+        PanelEffect::Widget(Effect::FocusField(FieldSlot::PanelComposer)),
+        PanelEffect::PersistSettings,
+    ]
+}
+
+fn send(state: &mut FrameState) -> Vec<PanelEffect> {
+    if !state.assistant.can_send() {
+        return Vec::new();
+    }
+    let text = state.assistant.composer.trim().to_owned();
+    let chat = &mut state.assistant.chat;
+    chat.push_user(&text, 0);
+    chat.running = true;
+    state.assistant.composer.clear();
+    state.assistant.composer_editor.set_text("");
+    state.assistant.chat.autoscroll = true;
+    state.assistant.chat.new_messages = false;
+    vec![PanelEffect::SendTurn { text }]
+}
+
+fn stop(state: &mut FrameState) -> Vec<PanelEffect> {
+    if state.assistant.chat.running {
+        vec![PanelEffect::StopTurn]
+    } else {
+        Vec::new()
+    }
+}
+
+fn mode_changed(state: &mut FrameState, mode: view_model::assistant::Mode) -> Vec<PanelEffect> {
+    let chat = &mut state.assistant.chat;
+    if chat.running || chat.mode() == mode {
+        return Vec::new();
+    }
+    let mut effects = Vec::new();
+    if chat.conversation.messages.is_empty() {
+        chat.conversation.mode = mode;
+    } else {
+        effects.push(PanelEffect::SaveConversation);
+        chat.new_conversation(mode, 0);
+    }
+    effects
+}
+
+fn new_chat(state: &mut FrameState) -> Vec<PanelEffect> {
+    let mode = state.assistant.chat.mode();
+    let mut effects = Vec::new();
+    if !state.assistant.chat.conversation.messages.is_empty() {
+        effects.push(PanelEffect::SaveConversation);
+    }
+    state.assistant.chat.new_conversation(mode, 0);
+    state.assistant.focus = PanelFocus::Composer;
+    effects.push(PanelEffect::Widget(Effect::FocusField(
+        FieldSlot::PanelComposer,
+    )));
+    effects
+}
+
+/// The control focus enters when the panel becomes the active region.
+fn entry_focus(state: &FrameState) -> PanelFocus {
+    if state.assistant.screen == PanelScreen::Chat {
+        PanelFocus::Composer
+    } else {
+        PanelFocus::Header
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use view_model::assistant::DecisionId;
+
+    use super::*;
+    use crate::frame::assistant::state::{PanelSettingsState, PanelState, ScrollState, SetupState};
+    use crate::frame::dialog::{Dialog, DialogRequest};
+    use crate::frame::state::DisplaySettings;
+
+    fn frame() -> FrameState {
+        FrameState::new(DisplaySettings::default())
+    }
+
+    fn decision() -> impl Strategy<Value = DecisionId> {
+        any::<[u8; 16]>().prop_map(DecisionId::from_bytes)
+    }
+
+    fn screen() -> impl Strategy<Value = PanelScreen> {
+        prop_oneof![
+            Just(PanelScreen::Empty),
+            Just(PanelScreen::Setup),
+            Just(PanelScreen::Chat),
+            Just(PanelScreen::History),
+            Just(PanelScreen::Settings),
+        ]
+    }
+
+    fn setup_step() -> impl Strategy<Value = crate::frame::assistant::state::SetupStep> {
+        prop_oneof![
+            Just(crate::frame::assistant::state::SetupStep::Provider),
+            Just(crate::frame::assistant::state::SetupStep::Credentials),
+            Just(crate::frame::assistant::state::SetupStep::Testing),
+            Just(crate::frame::assistant::state::SetupStep::Model),
+            Just(crate::frame::assistant::state::SetupStep::Saving),
+        ]
+    }
+
+    fn focus() -> impl Strategy<Value = PanelFocus> {
+        prop_oneof![
+            Just(PanelFocus::Outside),
+            Just(PanelFocus::Header),
+            Just(PanelFocus::Context),
+            Just(PanelFocus::Transcript),
+            Just(PanelFocus::Composer),
+            decision().prop_map(PanelFocus::Card),
+        ]
+    }
+
+    fn panel_state() -> impl Strategy<Value = PanelState> {
+        (
+            screen(),
+            focus(),
+            any::<bool>(),
+            any::<u16>(),
+            proptest::option::of(Just(crate::frame::assistant::state::PanelPopover::Settings)),
+            "[a-z ]{0,40}",
+            any::<usize>(),
+            proptest::option::of(setup_step()),
+            any::<Option<usize>>(),
+            any::<Option<usize>>(),
+        )
+            .prop_map(
+                |(
+                    screen,
+                    focus,
+                    open,
+                    stored_width,
+                    popover,
+                    composer,
+                    anchor,
+                    step,
+                    history,
+                    settings,
+                )| {
+                    PanelState {
+                        open,
+                        stored_width,
+                        screen,
+                        focus,
+                        popover,
+                        composer,
+                        composer_editor: crate::frame::assistant::state::EditorContent::new(),
+                        transcript_scroll: ScrollState { anchor },
+                        setup: step.map(|step| SetupState {
+                            step,
+                            ..SetupState::default()
+                        }),
+                        chat: ChatState::default(),
+                        history: crate::frame::assistant::state::HistoryState {
+                            selected: history,
+                            ..crate::frame::assistant::state::HistoryState::default()
+                        },
+                        settings: PanelSettingsState {
+                            section: settings,
+                            ..PanelSettingsState::default()
+                        },
+                        dragging: false,
+                    }
+                },
+            )
+    }
+
+    #[test]
+    fn opening_moves_focus_to_the_first_control_and_closing_to_the_view() {
+        let mut state = frame();
+        let effects = reduce(&mut state, PanelMessage::Toggle);
+        assert!(state.assistant.open);
+        assert_eq!(state.assistant.focus, PanelFocus::Header);
+        assert_eq!(state.focus, FocusRegion::ViewArea);
+        assert!(effects.contains(&PanelEffect::PersistSettings));
+
+        state.assistant.screen = PanelScreen::Chat;
+        reduce(&mut state, PanelMessage::Close);
+        reduce(&mut state, PanelMessage::Toggle);
+        assert_eq!(state.assistant.focus, PanelFocus::Composer);
+        assert!(effects.contains(&PanelEffect::PersistSettings));
+    }
+
+    #[test]
+    fn escape_closes_a_popover_then_returns_history_and_settings_to_chat() {
+        let mut state = frame();
+        state.assistant.open = true;
+        state.assistant.focus = PanelFocus::Header;
+        state.assistant.popover = Some(crate::frame::assistant::state::PanelPopover::Settings);
+        reduce(&mut state, PanelMessage::Escape);
+        assert_eq!(state.assistant.popover, None);
+        assert_eq!(state.assistant.screen, PanelScreen::Empty);
+
+        state.assistant.screen = PanelScreen::History;
+        reduce(&mut state, PanelMessage::Escape);
+        assert_eq!(state.assistant.screen, PanelScreen::Chat);
+
+        state.assistant.screen = PanelScreen::Settings;
+        reduce(&mut state, PanelMessage::Escape);
+        assert_eq!(state.assistant.screen, PanelScreen::Chat);
+
+        reduce(&mut state, PanelMessage::Escape);
+        assert!(state.assistant.open);
+        assert_eq!(state.assistant.screen, PanelScreen::Chat);
+    }
+
+    #[test]
+    fn a_divider_drag_clamps_and_persists_on_release() {
+        let mut state = frame();
+        state.assistant.open = true;
+        reduce(&mut state, PanelMessage::DividerPressed);
+        reduce(&mut state, PanelMessage::DividerMoved { width: 2_000 });
+        assert_eq!(state.assistant.stored_width, 640);
+        reduce(&mut state, PanelMessage::DividerMoved { width: 1 });
+        assert_eq!(state.assistant.stored_width, 300);
+        let effects = reduce(&mut state, PanelMessage::DragEnded);
+        assert_eq!(effects, vec![PanelEffect::PersistSettings]);
+        assert!(!state.assistant.dragging);
+    }
+
+    #[test]
+    fn no_message_has_an_effect_while_a_dialog_is_open() {
+        let mut state = frame();
+        state.dialog = Some(Dialog::from_request(DialogRequest::NewFolder {
+            name: "New folder".to_owned(),
+        }));
+        for message in [
+            PanelMessage::Toggle,
+            PanelMessage::Close,
+            PanelMessage::DividerPressed,
+            PanelMessage::DividerMoved { width: 500 },
+            PanelMessage::DragEnded,
+            PanelMessage::Focus(PanelFocus::Composer),
+            PanelMessage::ComposerChanged("hi".to_owned()),
+            PanelMessage::Connect,
+            PanelMessage::Escape,
+        ] {
+            assert!(reduce(&mut state, message).is_empty());
+        }
+        assert!(!state.assistant.open);
+    }
+
+    #[test]
+    fn the_toggle_chord_fires_inside_a_text_field_and_ignores_repeat() {
+        let mut state = frame();
+        state.assistant.open = true;
+        state.assistant.focus = PanelFocus::Composer;
+        let chord = keymap::ASSISTANT_TOGGLE;
+
+        let outcome = key(&mut state, chord, false, false);
+        assert!(matches!(outcome, KeyOutcome::Handled(_)));
+        assert!(
+            !state.assistant.open,
+            "a text field does not block the chord"
+        );
+
+        let outcome = key(&mut state, chord, true, false);
+        assert_eq!(outcome, KeyOutcome::Handled(Vec::new()));
+        assert!(!state.assistant.open, "auto-repeat does nothing");
+    }
+
+    // Feature: ai-panel, Property 3: Closing and reopening retains panel work
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn closing_and_reopening_retains_panel_work(panel in panel_state()) {
+            let mut state = frame();
+            state.assistant = panel.clone();
+            state.assistant.open = true;
+
+            reduce(&mut state, PanelMessage::Close);
+            prop_assert!(!state.assistant.open);
+            prop_assert_eq!(state.assistant.focus, PanelFocus::Outside);
+            prop_assert_eq!(state.focus, FocusRegion::ViewArea);
+
+            reduce(&mut state, PanelMessage::Toggle);
+            prop_assert!(state.assistant.open);
+            prop_assert_eq!(&state.assistant.screen, &panel.screen);
+            prop_assert_eq!(&state.assistant.composer, &panel.composer);
+            prop_assert_eq!(&state.assistant.transcript_scroll, &panel.transcript_scroll);
+            prop_assert_eq!(&state.assistant.setup, &panel.setup);
+            prop_assert_eq!(&state.assistant.history, &panel.history);
+            prop_assert_eq!(&state.assistant.settings, &panel.settings);
+            prop_assert_eq!(&state.assistant.stored_width, &panel.stored_width);
+            let expected = if panel.screen == PanelScreen::Chat {
+                PanelFocus::Composer
+            } else {
+                PanelFocus::Header
+            };
+            prop_assert_eq!(state.assistant.focus, expected);
+        }
+    }
+
+    // Feature: ai-panel, Property 4: Panel focus cycles exactly once through each region
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn panel_focus_cycles_exactly_once_through_each_region(
+            start in 0usize..4,
+            backwards in any::<bool>(),
+        ) {
+            let mut state = frame();
+            state.assistant.open = true;
+            state.assistant.screen = PanelScreen::Chat;
+            let regions = [Region::Sidebar, Region::PathBar, Region::ViewArea, Region::Panel];
+            if regions[start] == Region::Panel {
+                state.assistant.focus = PanelFocus::Composer;
+            } else {
+                state.assistant.focus = PanelFocus::Outside;
+                state.focus = regions[start].frame_region();
+            }
+
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                tab(&mut state, backwards);
+                seen.push(current_region(&state));
+            }
+
+            prop_assert_eq!(seen.len(), 4);
+            for region in regions {
+                prop_assert_eq!(seen.iter().filter(|seen| **seen == region).count(), 1);
+            }
+            let step = |index: usize| {
+                let region = regions[start];
+                if backwards {
+                    (0..index).fold(region, |region, _| previous_region(region))
+                } else {
+                    (0..index).fold(region, |region, _| next_region(region))
+                }
+            };
+            for (index, region) in seen.iter().enumerate() {
+                prop_assert_eq!(*region, step(index + 1));
+            }
+            prop_assert_eq!(current_region(&state), regions[start]);
+        }
+
+        #[test]
+        fn text_commands_never_act_on_the_selection_from_a_panel_editor(
+            command in prop::sample::select(
+                keymap::KEYMAP
+                    .iter()
+                    .filter(|binding| binding.in_text_field == InTextField::TextWins)
+                    .map(|binding| binding.chord)
+                    .collect::<Vec<_>>()
+            ),
+            repeat in any::<bool>(),
+        ) {
+            let mut state = frame();
+            state.assistant.open = true;
+            state.assistant.focus = PanelFocus::Composer;
+            prop_assert!(text_editing_focused(&state));
+
+            match key(&mut state, command, repeat, false) {
+                KeyOutcome::Handled(effects) => {
+                    prop_assert!(effects.is_empty(), "the text field wins");
+                }
+                KeyOutcome::Pass => prop_assert!(false, "the frame must not see the key"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_closed_panel_keeps_the_three_region_cycle() {
+        let mut state = frame();
+        assert!(!state.assistant.open);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            tab(&mut state, false);
+            seen.push(current_region(&state));
+        }
+        assert_eq!(
+            seen,
+            vec![Region::PathBar, Region::ViewArea, Region::Sidebar]
+        );
+    }
+}

@@ -190,6 +190,19 @@ pub enum EngineError {
         /// The destination that lies inside it.
         destination: VfsPath,
     },
+    /// An operation refused input larger than its configured limit.
+    ///
+    /// The domain-neutral shape lets file writes, reads and future bounded
+    /// operations share one stable code without inventing a variant each.
+    #[error("{operation} refused: {actual} bytes exceeds the {limit}-byte limit")]
+    TooLarge {
+        /// Name of the operation that refused the input.
+        operation: String,
+        /// The configured maximum in bytes.
+        limit: u64,
+        /// The size of the input the caller supplied.
+        actual: u64,
+    },
 }
 
 impl EngineError {
@@ -234,6 +247,7 @@ impl EngineError {
             Self::AlreadyExists { .. } => "AlreadyExists",
             Self::InvalidName { .. } => "InvalidName",
             Self::DestinationInsideSource { .. } => "DestinationInsideSource",
+            Self::TooLarge { .. } => "TooLarge",
         }
     }
 }
@@ -302,6 +316,14 @@ mod tests {
                 },
                 "which is inside it",
             ),
+            (
+                EngineError::TooLarge {
+                    operation: "write_file".into(),
+                    limit: 1024,
+                    actual: 2048,
+                },
+                "write_file refused: 2048 bytes exceeds the 1024-byte limit",
+            ),
         ];
 
         for (error, expected) in cases {
@@ -364,6 +386,11 @@ mod tests {
                 source_dir: path(),
                 destination: path(),
             },
+            EngineError::TooLarge {
+                operation: "write_file".into(),
+                limit: 1,
+                actual: 2,
+            },
         ];
         let codes: Vec<&str> = variants.iter().map(EngineError::code).collect();
         for (index, code) in codes.iter().enumerate() {
@@ -373,7 +400,7 @@ mod tests {
                 "duplicate code {code:?}"
             );
         }
-        assert_eq!(codes.len(), 12);
+        assert_eq!(codes.len(), 13);
     }
 
     #[test]

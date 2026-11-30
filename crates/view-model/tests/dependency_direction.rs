@@ -162,6 +162,26 @@ fn is_view(name: &str) -> bool {
     name.starts_with("view-")
 }
 
+fn is_platform(name: &str) -> bool {
+    name.starts_with("engine-platform-")
+}
+
+fn normal_deps(id: &str, metadata: &Value, names: &BTreeMap<String, String>) -> BTreeSet<String> {
+    metadata["resolve"]["nodes"]
+        .as_array()
+        .expect("resolve nodes")
+        .iter()
+        .find(|node| node["id"].as_str() == Some(id))
+        .expect("resolve node")["deps"]
+        .as_array()
+        .expect("node deps")
+        .iter()
+        .filter(|dep| is_normal(dep))
+        .filter_map(|dep| dep["pkg"].as_str().and_then(|id| names.get(id)))
+        .cloned()
+        .collect()
+}
+
 #[test]
 fn dependency_rules_hold() {
     let metadata = metadata();
@@ -172,6 +192,7 @@ fn dependency_rules_hold() {
     let view_host = id_of(&names, "view-host");
     let plugin_host = id_of(&names, "plugin-host");
     let engine_core = id_of(&names, "engine-core");
+    let ai_host = id_of(&names, "ai-host");
 
     let direct = metadata["resolve"]["nodes"]
         .as_array()
@@ -191,6 +212,48 @@ fn dependency_rules_hold() {
         BTreeSet::from(["thiserror".to_owned(), "toml".to_owned()])
     );
 
+    // `ai-host` may depend on no other workspace crate than `engine-core` and
+    // `view-model`, and its closure must stay clear of UI, Lua, plugin and
+    // filesystem-provider crates.
+    let ai_host_direct = normal_deps(&ai_host, &metadata, &names);
+    let ai_host_workspace: BTreeSet<String> = ai_host_direct
+        .iter()
+        .filter(|name| workspace.contains(*name))
+        .cloned()
+        .collect();
+    assert_eq!(
+        ai_host_workspace,
+        BTreeSet::from(["engine-core".to_owned(), "view-model".to_owned()])
+    );
+    let ai_host_closure = closure(&ai_host, &metadata, &names);
+    assert_absent("ai-host", &ai_host_closure, |name| {
+        is_iced(name)
+            || is_mlua(name)
+            || name == "view-host"
+            || name == "plugin-host"
+            || name == "engine-fs-local"
+            || is_platform(name)
+            || name == "app"
+            || name == "morph"
+    });
+
+    // Only the Shell may depend on `ai-host` directly.
+    for id in metadata["workspace_members"]
+        .as_array()
+        .expect("workspace members")
+        .iter()
+        .filter_map(|id| id.as_str())
+    {
+        let owner = names.get(id).expect("workspace member name");
+        let deps = normal_deps(id, &metadata, &names);
+        if deps.contains("ai-host") {
+            assert_eq!(
+                owner, "morph",
+                "{owner} depends directly on ai-host; only morph may"
+            );
+        }
+    }
+
     let view_model = closure(&view_model, &metadata, &names);
     assert_absent("view-model", &view_model, |name| {
         is_iced(name) || is_mlua(name) || name == "tokio" || workspace.contains(name)
@@ -198,22 +261,10 @@ fn dependency_rules_hold() {
 
     let view_host = closure(&view_host, &metadata, &names);
     assert_absent("view-host", &view_host, |name| {
-        name == "plugin-host" || is_mlua(name)
+        name == "plugin-host" || name == "ai-host" || is_mlua(name)
     });
 
-    let plugin_host_direct = metadata["resolve"]["nodes"]
-        .as_array()
-        .expect("resolve nodes")
-        .iter()
-        .find(|node| node["id"].as_str() == Some(plugin_host.as_str()))
-        .expect("plugin-host node")["deps"]
-        .as_array()
-        .expect("plugin-host deps")
-        .iter()
-        .filter(|dep| is_normal(dep))
-        .filter_map(|dep| dep["pkg"].as_str().and_then(|id| names.get(id)))
-        .cloned()
-        .collect::<BTreeSet<_>>();
+    let plugin_host_direct = normal_deps(&plugin_host, &metadata, &names);
     assert_eq!(
         plugin_host_direct,
         BTreeSet::from([
@@ -229,6 +280,7 @@ fn dependency_rules_hold() {
     let plugin_host = closure(&plugin_host, &metadata, &names);
     assert_absent("plugin-host", &plugin_host, |name| {
         name == "view-host"
+            || name == "ai-host"
             || is_iced(name)
             || name == "app"
             || name == "engine-fs-local"
@@ -238,7 +290,11 @@ fn dependency_rules_hold() {
 
     let engine_core = closure(&engine_core, &metadata, &names);
     assert_absent("engine-core", &engine_core, |name| {
-        is_view(name) || name == "plugin-host" || is_iced(name) || is_mlua(name)
+        is_view(name)
+            || name == "plugin-host"
+            || name == "ai-host"
+            || is_iced(name)
+            || is_mlua(name)
     });
 }
 

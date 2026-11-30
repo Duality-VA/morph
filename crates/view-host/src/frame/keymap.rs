@@ -109,6 +109,28 @@ const CTRL_SHIFT: Mods = Mods {
     ..NO_MODS
 };
 
+/// The assistant panel's toggle chord (Requirement 5.1).
+///
+/// It is deliberately not a [`KEYMAP`] row: the assistant interceptor consumes
+/// it before the frame reducer, so it fires inside a text field and never
+/// repeats.
+pub const ASSISTANT_TOGGLE: KeyChord = KeyChord {
+    key: KeyName::Char('a'),
+    mods: CTRL_SHIFT,
+};
+
+/// The assistant toggle's tooltip label.
+pub const ASSISTANT_TOGGLE_LABEL: &str = "Ctrl+Shift+A";
+
+/// Whether `chord` is the assistant panel's toggle.
+pub fn is_assistant_toggle(chord: KeyChord) -> bool {
+    chord.key == ASSISTANT_TOGGLE.key
+        && chord.mods.ctrl == ASSISTANT_TOGGLE.mods.ctrl
+        && chord.mods.alt == ASSISTANT_TOGGLE.mods.alt
+        && chord.mods.shift == ASSISTANT_TOGGLE.mods.shift
+        && chord.mods.logo == ASSISTANT_TOGGLE.mods.logo
+}
+
 /// The whole map, one row per binding, in `view.md` §4.7 order.
 pub static KEYMAP: [KeyBinding; 19] = [
     KeyBinding {
@@ -399,6 +421,36 @@ mod tests {
                 binding.label
             );
         }
+    }
+
+    #[test]
+    fn the_assistant_chord_fires_inside_text_fields_and_ignores_repeat() {
+        assert!(is_assistant_toggle(ASSISTANT_TOGGLE));
+        assert_eq!(ASSISTANT_TOGGLE.key, KeyName::Char('a'));
+        assert_eq!(ASSISTANT_TOGGLE.mods, CTRL_SHIFT);
+
+        // It is not a frame row, so a text field cannot claim it and the frame
+        // reducer never sees it; the assistant interceptor applies the repeat
+        // rule itself.
+        assert!(
+            KEYMAP
+                .iter()
+                .all(|binding| binding.chord != ASSISTANT_TOGGLE)
+        );
+        assert_eq!(resolve(ASSISTANT_TOGGLE, false, true), None);
+        assert_eq!(resolve(ASSISTANT_TOGGLE, false, false), None);
+
+        assert!(!is_assistant_toggle(KeyChord {
+            key: KeyName::Char('a'),
+            mods: CTRL,
+        }));
+        assert!(!is_assistant_toggle(KeyChord {
+            key: KeyName::Char('a'),
+            mods: Mods {
+                logo: true,
+                ..CTRL_SHIFT
+            },
+        }));
     }
 
     #[test]

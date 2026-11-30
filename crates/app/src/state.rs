@@ -10,6 +10,7 @@ use plugin_host::SessionId as HostSessionId;
 use view_host::ClipboardMode;
 use view_model::value::FieldSet;
 
+use crate::assistant::commands::SecretDraft;
 use crate::config::ConfigDir;
 use crate::settings::Settings;
 
@@ -296,6 +297,46 @@ use view_host::view_area::ViewArea;
 use view_host::{FrameState, Place};
 use view_model::selection::Selection;
 
+/// The Shell's assistant-runtime state.
+///
+/// The secret draft lives here, never in `PanelState` (Requirement 7.14). The
+/// handle only queues requests; the events arrive as `Msg::AssistantEvent`.
+#[derive(Debug, Default)]
+pub struct AssistantState {
+    /// The runtime handle, once the runtime started.
+    pub handle: Option<ai_host::AssistantHandle>,
+    /// The Turn currently running, when one does.
+    pub turn: Option<view_model::assistant::TurnId>,
+    /// The typed key of the Setup screen, cleared when Setup ends.
+    pub secret: Option<SecretDraft>,
+    /// The generation the current connection test belongs to.
+    pub test_generation: u64,
+    /// The prior key of an edited connection, for a failed save.
+    pub previous_secret: Option<SecretDraft>,
+    /// The connection being edited, when Setup edits one.
+    pub editing: Option<view_model::assistant::ConnectionId>,
+    /// When the running Turn started.
+    pub turn_started: Option<Instant>,
+    /// The context projection rebuilt after every Location or Selection change.
+    pub context: Option<ai_host::TurnContext>,
+    /// The cards the running Turn waits on, keyed by decision id.
+    #[allow(clippy::type_complexity)]
+    pub cards: std::collections::HashMap<
+        view_model::assistant::DecisionId,
+        tokio::sync::oneshot::Sender<view_model::assistant::ApprovalDecision>,
+    >,
+    /// The install whose load result is still outstanding.
+    pub pending_install: Option<crate::assistant::plugins::PendingInstall>,
+    /// The Session_Grants this process holds.
+    pub session_grants: Vec<ai_host::Grant>,
+    /// The Privacy_Log of this session.
+    pub privacy: ai_host::PrivacyLog,
+    /// Every plugin id this process installed, with the Conversation that owns
+    /// it, so an ownership check can never be faked by a view (Requirement
+    /// 24.16).
+    pub installs: Vec<(view_model::assistant::ConversationId, String)>,
+}
+
 /// The one value the `Update_Function` owns.
 ///
 /// Every field is plain data except `plugin`, which owns the Plugin_Runtime so
@@ -303,6 +344,8 @@ use view_model::selection::Selection;
 pub struct AppState {
     /// The frame the window draws.
     pub frame: FrameState,
+    /// The assistant runtime, its Turn and its secret draft.
+    pub assistant: AssistantState,
     /// The view area.
     pub view_area: ViewArea,
     /// The active template, when the view has one.
@@ -396,6 +439,7 @@ impl AppState {
         let now = Instant::now();
         Self {
             frame: FrameState::new(view_host::DisplaySettings::default()),
+            assistant: AssistantState::default(),
             view_area: ViewArea::new(now),
             template: None,
             location: None,

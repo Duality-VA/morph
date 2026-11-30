@@ -107,6 +107,22 @@ impl ToolbarControl {
     }
 }
 
+/// The assistant toggle's visible label.
+pub const ASSISTANT_LABEL: &str = "Assistant";
+
+/// The assistant toggle's tooltip, including its shortcut.
+pub fn assistant_tooltip() -> String {
+    format!(
+        "{ASSISTANT_LABEL} ({})",
+        crate::frame::keymap::ASSISTANT_TOGGLE_LABEL
+    )
+}
+
+/// Whether the assistant toggle is drawn pressed.
+pub fn assistant_active(state: &FrameState) -> bool {
+    state.assistant.open
+}
+
 /// The visual groups of the toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ToolbarGroup {
@@ -231,6 +247,14 @@ pub fn label_mode(available_width: f32, scale: FontScale) -> LabelMode {
         };
         width += control_width;
     }
+
+    // The Assistant control is appended after Settings, in the View group.
+    let assistant = Crumb {
+        label: ASSISTANT_LABEL.to_owned(),
+        kind: CrumbKind::Root,
+        depth: 0,
+    };
+    width += estimate_crumb_width(&assistant, text) + 8.0;
 
     let separator = f32::from(metrics::TOOLBAR_SEPARATOR_WIDTH)
         + 2.0 * f32::from(metrics::TOOLBAR_SEPARATOR_MARGIN);
@@ -363,9 +387,11 @@ mod tests {
             label_mode(1200.0, FontScale::new(100).expect("step")),
             LabelMode::IconAndLabel
         );
+        // The Assistant control joins the View group, so the labelled row no
+        // longer fits at the 900 px minimum; every label still drops together.
         assert_eq!(
             label_mode(900.0, FontScale::new(100).expect("step")),
-            LabelMode::IconAndLabel
+            LabelMode::IconOnly
         );
     }
 }

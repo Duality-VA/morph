@@ -11,11 +11,13 @@
 #![warn(missing_docs)]
 
 pub mod action;
+pub mod assistant;
 pub mod field;
 pub mod filter;
 pub mod format;
 pub mod group;
 pub mod icon;
+pub mod markdown;
 pub mod natural;
 pub mod node;
 pub mod palette;

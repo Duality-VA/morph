@@ -1,0 +1,33 @@
+[package]
+name = "ai-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+engine-core.workspace = true
+futures.workspace = true
+keyring.workspace = true
+reqwest.workspace = true
+rig-agent.workspace = true
+rig-core.workspace = true
+rig-reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+uuid.workspace = true
+url.workspace = true
+view-model.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
+
+[lints]
+workspace = true

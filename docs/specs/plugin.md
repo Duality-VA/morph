@@ -150,6 +150,13 @@ The same `id` found twice: the first wins, the second gets a duplicate-id
 diagnostic. Plugins load in sorted `id` order, so the result never depends on
 directory enumeration order.
 
+A valid plugin added to the User_Plugin_Directory while Morph is running is
+prepared and discovered without a restart. `prepare_plugin` validates the one
+directory with the same bounded manifest and entry checks, and the Shell adds the
+prepared plugin to the open Plugin_Runtime (`§13`). On the next start the normal
+scan of the User_Plugin_Directory finds the same plugin, so nothing about a
+runtime addition is persisted separately.
+
 ## 6. Plugin module shape
 
 `init.lua` returns a table:
@@ -484,6 +491,43 @@ clicked file into its state. It blocks only the plugin's own thread.
   scroll, expanded folders) is host-held and survives. After reloading the
   active view's plugin, the host re-runs `matches` and re-sends a fresh `data`
   snapshot; the active view does not change unless its view disappeared.
+
+### Adding a plugin at runtime
+
+- **`prepare_plugin(dir)`** performs the blocking discovery work for one plugin
+  directory: the bounded read of `plugin.toml`, the manifest checks, the
+  directory-name check and the entry containment check. It returns a
+  `PreparedPlugin` (validated manifest, directory, unknown-key warnings) or the
+  manifest diagnostics. It holds no open file and no Lua state, and the caller
+  runs it off the UI thread with the same read bounds as startup discovery.
+- **`Runtime::add_plugin(plugin)`** registers the prepared plugin with origin
+  `Runtime`, spawns exactly one worker for it, sends `Load`, and returns the
+  `Load` sequence number without waiting and without a filesystem call. The
+  worker is thereafter treated exactly like a worker found at start: the same
+  sandbox, budgets, diagnostics, reload path and shutdown path.
+- **Worker generations.** Each worker has an internal generation. A runtime
+  worker that is replaced receives `Shutdown` and moves to a retired list; the
+  replacement runs in the next generation. Status and view writes from a
+  non-current generation are ignored, and so is every response whose sequence
+  number belongs to a retired generation. This stops a late old worker from
+  clearing the replacement's views or setting it `Stopped`.
+- **The load result.** The ordinary `Load` response still arrives on Responses.
+  `Runtime::observe` recognises the recorded addition sequence and emits
+  `LocationEvent::PluginAdded { plugin, result, diagnostics }`, where `result` is
+  the registered views or the load error. When the load succeeds and a
+  Location_Session is open with its sample ready, the host immediately runs
+  `matches` for the new plugin's views. Scoring then reports the expanded offered
+  list through the ordinary `LocationEvent::ViewChosen`; the active view is kept,
+  and no second view-switcher update path exists.
+- **Duplicates and replacement.** A startup plugin's `id` is never replaceable,
+  and neither is a runtime-added plugin whose status is `Loading`, `Loaded` or
+  `Stopped`; both cases return a duplicate-id error. Only a runtime-added plugin
+  whose status is `Failed` is replaceable: the old worker is stopped and the new
+  prepared plugin replaces its metadata and worker. A Repair_Attempt may thus
+  load corrected files, including a changed manifest, under the same `id`.
+- **Shutdown.** Bounded shutdown and `Drop` send `Shutdown` to the active worker
+  and join every worker handle, including the retired generations, within the
+  deadline.
 
 ## 14. Budgets
 

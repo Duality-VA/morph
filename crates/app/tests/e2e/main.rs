@@ -6,6 +6,18 @@
 
 mod support;
 
+mod assistant_chat;
+mod assistant_failures;
+mod assistant_history;
+mod assistant_panel;
+mod assistant_plan;
+mod assistant_plugin;
+mod assistant_read;
+mod assistant_repair;
+mod assistant_secrets;
+mod assistant_setup;
+mod assistant_stop;
+mod assistant_threading;
 mod boundary;
 mod clipboard_rules;
 mod diagnostics;

@@ -183,6 +183,9 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             Vec::new()
         }
         FrameMessage::Host(update) => apply_host_update(state, update),
+        // The Shell intercepts assistant messages before this reducer; the arm
+        // keeps the frame's message match total (Requirement 32.1).
+        FrameMessage::Assistant(_) => Vec::new(),
     }
 }
 

@@ -58,6 +58,8 @@ pub enum PlatformOp {
     OpenRead,
     /// [`PlatformFs::create_new`]
     CreateNew,
+    /// [`PlatformFs::replace_file`]
+    ReplaceFile,
     /// [`PlatformFs::read_link`]
     ReadLink,
     /// [`PlatformFs::create_symlink`]
@@ -208,6 +210,12 @@ impl<P: PlatformFs> PlatformFs for CountingPlatform<P> {
     fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
         self.record(PlatformOp::CreateNew, Some(path));
         self.inner.create_new(path)
+    }
+
+    fn replace_file(&self, temp: &Path, target: &Path) -> PlatformResult<()> {
+        self.record(PlatformOp::ReplaceFile, Some(target));
+        let _ = temp;
+        self.inner.replace_file(temp, target)
     }
 
     fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {
@@ -507,6 +515,10 @@ impl<P: PlatformFs> PlatformFs for GatedPlatform<P> {
 
     fn create_new(&self, path: &Path) -> PlatformResult<Box<dyn PlatformWriter>> {
         self.inner.create_new(path)
+    }
+
+    fn replace_file(&self, temp: &Path, target: &Path) -> PlatformResult<()> {
+        self.inner.replace_file(temp, target)
     }
 
     fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {

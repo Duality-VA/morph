@@ -256,3 +256,4 @@ pub mod spi;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod watch;
+mod write;

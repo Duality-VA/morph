@@ -67,6 +67,8 @@ pub enum IconName {
     EyeOff,
     /// Settings.
     Settings,
+    /// The assistant panel.
+    Assistant,
     /// The view switcher.
     Views,
     /// Search.
@@ -97,7 +99,7 @@ pub enum IconName {
 
 impl IconName {
     /// Every icon name.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::Folder,
         Self::FolderOpen,
         Self::File,
@@ -130,6 +132,7 @@ impl IconName {
         Self::Eye,
         Self::EyeOff,
         Self::Settings,
+        Self::Assistant,
         Self::Views,
         Self::Search,
         Self::Star,
@@ -180,6 +183,7 @@ impl IconName {
             Self::Eye => "eye",
             Self::EyeOff => "eye-off",
             Self::Settings => "settings",
+            Self::Assistant => "assistant",
             Self::Views => "views",
             Self::Search => "search",
             Self::Star => "star",
@@ -231,6 +235,7 @@ impl IconName {
             "eye" => Some(Self::Eye),
             "eye-off" => Some(Self::EyeOff),
             "settings" => Some(Self::Settings),
+            "assistant" => Some(Self::Assistant),
             "views" => Some(Self::Views),
             "search" => Some(Self::Search),
             "star" => Some(Self::Star),
@@ -257,7 +262,7 @@ mod tests {
 
     #[test]
     fn all_icon_names_are_present_and_unique() {
-        assert_eq!(IconName::ALL.len(), 45);
+        assert_eq!(IconName::ALL.len(), 46);
 
         let names = IconName::ALL
             .into_iter()

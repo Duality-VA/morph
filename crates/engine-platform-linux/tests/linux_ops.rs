@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use engine_core::{
     OperationEvent, OperationKind, OperationRequest, OperationSummary, ProviderId, Vfs, VfsPath,
+    WriteMode,
 };
 use engine_fs_local::provider::LocalFs;
 use engine_fs_local::testing::{CountingPlatform, PlatformOp};
@@ -283,4 +284,97 @@ fn cross_volume_move_manual() {
 
     // Leave the second volume as it was.
     fs::remove_file(&moved).expect("cleanup: remove the copied file");
+}
+
+/// Requirement 25.5: a replacement swaps the directory entry atomically.
+///
+/// A hard link and an already-open handle keep the old bytes, which shows the
+/// implementation renamed a same-directory temporary over the target instead of
+/// rewriting the file in place. A concurrent reader never observes a partial
+/// file, and no temporary sibling survives.
+#[test]
+fn replace_swaps_the_directory_entry_atomically() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let temp = TempDir::new().expect("test setup: temp dir");
+    let dir = temp.path();
+    let target = dir.join("x.txt");
+    let old = b"old contents".to_vec();
+    fs::write(&target, &old).expect("test setup: target");
+    let alias = dir.join("alias.txt");
+    fs::hard_link(&target, &alias).expect("test setup: hard link");
+    let mut held = fs::File::open(&target).expect("test setup: open handle");
+
+    // Two whole contents large enough that a non-atomic writer would expose a
+    // partial file to the reader thread.
+    let first = vec![b'a'; 256 * 1024];
+    let second = vec![b'b'; 256 * 1024];
+    let stop = Arc::new(AtomicBool::new(false));
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+
+    let reader_path = target.clone();
+    let reader_stop = Arc::clone(&stop);
+    let reader_observed = Arc::clone(&observed);
+    let old_len = old.len();
+    let reader = std::thread::spawn(move || {
+        while !reader_stop.load(Ordering::Relaxed) {
+            if let Ok(bytes) = fs::read(&reader_path) {
+                let complete = bytes == vec![b'a'; 256 * 1024]
+                    || bytes == vec![b'b'; 256 * 1024]
+                    || bytes.len() == old_len;
+                if !complete {
+                    reader_observed
+                        .lock()
+                        .expect("the observation list")
+                        .push(bytes.len());
+                }
+            }
+        }
+    });
+
+    let fs_provider = provider();
+    let dir_path = vpath(dir);
+    for bytes in [&first, &second, &first] {
+        runtime()
+            .block_on(fs_provider.write_file(&dir_path, "x.txt", bytes, WriteMode::Replace))
+            .unwrap_or_else(|err| panic!("replace failed: {err}"));
+    }
+    stop.store(true, Ordering::Relaxed);
+    reader.join().expect("the reader thread");
+
+    assert_eq!(
+        fs::read(&target).expect("the target after the replacements"),
+        first,
+        "the last replacement is not on disk"
+    );
+    assert_eq!(
+        fs::read(&alias).expect("the hard link"),
+        old,
+        "a replacement rewrote the file in place instead of swapping the directory entry"
+    );
+    let mut held_bytes = Vec::new();
+    held.read_to_end(&mut held_bytes).expect("the open handle");
+    assert_eq!(
+        held_bytes, old,
+        "an already-open handle saw the replacement"
+    );
+    let partial = observed.lock().expect("the observation list").clone();
+    assert!(
+        partial.is_empty(),
+        "a concurrent reader saw partial files of {partial:?} bytes"
+    );
+
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("the folder after the replacements")
+        .map(|entry| {
+            entry
+                .expect("a folder entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["alias.txt".to_owned(), "x.txt".to_owned()]);
 }

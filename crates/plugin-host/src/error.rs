@@ -14,7 +14,7 @@ use crate::budget::{BudgetKind, Phase};
 use crate::manifest::PluginId;
 
 /// Everything that can go wrong in the plugin runtime.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// A manifest could not be parsed or validated.
     #[error("invalid plugin manifest {}: {reason}", path.display())]

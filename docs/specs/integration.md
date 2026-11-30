@@ -485,3 +485,97 @@ Requirement 27.3 to 27.5 checks:
 The Windows-machine run (`node tests/windows/windows-test.mjs test`, or the VM
 fallback) and the Linux CI job are developer steps (tasks 24.1 to 24.6) and
 are recorded in Jira story MOR-25, not here.
+
+---
+
+## 15. Assistant integration
+
+### 15.1 Dependency and channels
+
+`app` (the `morph` package) is the only crate that depends on `ai-host`.
+`ai-host` depends on `engine-core` and `view-model` only among workspace crates;
+the private `providers::rig` module is the sole place a `rig_*` crate is named.
+`crates/view-model/tests/dependency_direction.rs` enforces both rules.
+
+The Shell starts `AssistantRuntime` as a `Command` at boot and pumps its
+`AssistantEvents` receiver one message at a time, exactly like the plugin
+response pump. `AssistantHandle::send` only queues, so it is safe on the
+user-interface thread.
+
+```text
+Update_Function ── AssistantRequest ──▶ AssistantRuntime (Tokio)
+      ▲                                        │
+      └──── Msg::AssistantEvent ◀── AssistantEvents pump ◀── AgentLoop
+                                                     │
+                                        ToolRequest │ oneshot
+                                                     ▼
+                                      Msg::AssistantToolRequest
+                                                     │
+                                        Vfs / OperationQueue (Command)
+```
+
+### 15.2 Requests, events and the tool bridge
+
+A request is one of start turn, stop, retry, continue or connection test. The
+runtime fixes the Turn's `TurnContext` and Scope_Folder at start, compiles the
+Instruction_Set and runs the provider stream. Events are text and reasoning
+deltas, Step start/result, Status, Approval, Warning, Error and exactly one
+`Ended`.
+
+`ToolEnvironment` is implemented in `app` as a channel bridge. Each async
+method creates a oneshot reply, sends `Msg::AssistantToolRequest`, then awaits
+the reply. The update function validates the Turn generation and creates
+existing engine Commands; no mutex is held across an await. `ai-host` never
+calls `Vfs` for a user file itself.
+
+### 15.3 Threads
+
+| Work | Thread |
+|---|---|
+| Panel widgets and `assistant::reduce` | user-interface thread |
+| Provider stream, agent loop, chat and tool-log writes | Tokio |
+| OS keychain (`keyring`) | `spawn_blocking` |
+| `prepare_plugin` and plugin discovery | `spawn_blocking` |
+| `Vfs` calls and queued operations | Shell Commands on the Async_Runtime |
+
+A tool call cannot run on the thread that drives the Update_Function. The
+`assistant_threading` e2e scenario fails if a `Vfs`, store, key or provider call
+is observed there.
+
+### 15.4 Data directory, settings and keys
+
+`--data-dir <path>` defaults to `$XDG_DATA_HOME/morph` (`~/.local/share/morph`)
+on Linux and `%APPDATA%\morph` on Windows. Chat files live in
+`<Data_Directory>/chats/<id>.json`, the tool log in
+`<Data_Directory>/tool-log.jsonl` with `tool-log.1.jsonl` as its rotation.
+
+The `[assistant]` settings table stores `open`, `width`, an optional
+`active_connection`, `[[assistant.connections]]` (id, label, provider, URL,
+model id; never a key) and `[[assistant.folder_grants]]`. Assistant fields
+default individually, unknown keys are ignored, and width is clamped to
+300..=640 on load and write. API keys live only in the OS keychain under
+service `morph`, account `connection/<uuid>`, opened lazily by a test, a Save or
+a Turn — never at application start. On Linux, an unavailable Secret Service
+selects a process-memory map for the session and reports `SessionOnly`; a locked
+store stays an error. Windows never falls back.
+
+### 15.5 Plugin-install sequence
+
+```text
+Fake/real model proposes propose_plugin
+  → ai-host validates id, paths, count, bytes and view declarations
+  → Approval_Card
+  → Approve fixes PluginInstallPermit (id, root, files, conversation)
+  → Shell creates <user-plugin-dir>/<id>/views and writes files (CreateNew)
+  → blocking prepare_plugin
+  → Runtime::add_plugin (no filesystem call, no wait)
+  → plugin response pump → Runtime::observe → LocationEvent::PluginAdded
+  → matches → ordinary ViewChosen with the expanded offered list
+  → success card offers Switch to this view
+```
+
+A failed load returns diagnostics as the next tool result. At most three
+repairs may Replace those same files within the same install; after the third
+failure the files stay and one error card names the folder. A view failure from
+a plugin installed by the open Conversation may offer
+`Send diagnostics to the assistant`.

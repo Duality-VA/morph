@@ -186,6 +186,8 @@ fn probe_capabilities() -> Capabilities {
         cross_device: false,
         // The suite must never fill the user's Recycle Bin.
         trash: false,
+
+        faults: false,
     }
 }
 

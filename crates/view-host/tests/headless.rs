@@ -96,13 +96,21 @@ fn an_enabled_toolbar_control_yields_its_message() {
 }
 
 #[test]
-fn toolbar_labels_fit_at_the_minimum_size_and_drop_at_130_percent() {
+fn toolbar_labels_fit_at_the_default_size_and_drop_at_the_minimum() {
     let assets = Assets::load().expect("assets load");
     let base = state();
-    let mut ui = simulator(&base, &assets, (900.0, 560.0));
+    let mut ui = simulator(&base, &assets, (1200.0, 760.0));
     assert!(
         ui.find("New folder").is_ok(),
-        "the labelled toolbar should fit at 900 x 560 and 100 %"
+        "the labelled toolbar should fit at 1200 x 760 and 100 %"
+    );
+
+    // The Assistant control joins the View group, so the labelled row no
+    // longer fits at the 900 px minimum.
+    let mut ui = simulator(&base, &assets, (900.0, 560.0));
+    assert!(
+        ui.find("New folder").is_err(),
+        "the labels should drop together at 900 x 560 and 100 %"
     );
 
     let mut scaled = state();

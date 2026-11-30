@@ -29,6 +29,11 @@ static ISSUED: AtomicU64 = AtomicU64::new(0);
 static WRITES: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The sequence number the next write takes.
+pub(crate) fn next_seq() -> u64 {
+    ISSUED.fetch_add(1, Ordering::SeqCst) + 1
+}
+
 /// Reads the Settings_File and recovers a damaged one (Requirements 23.4,
 /// 23.5).
 ///
@@ -158,6 +163,7 @@ pub fn stored(state: &mut AppState, result: std::result::Result<(), String>) -> 
 fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
     let settings = settings.sanitised();
     state.frame.settings = settings.display();
+    crate::assistant::settings::restore(state, settings.assistant.clone());
     state.settings = settings.clone();
     state.settings_stored = settings.clone();
     state.filters.show_hidden = settings.show_hidden;
@@ -178,7 +184,9 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
 /// comparing the frame's settings with the stored ones.
 pub fn after_frame_change(state: &mut AppState) -> Vec<Command> {
     let display: DisplaySettings = state.frame.settings;
-    let next = Settings::from_display(&display, state.settings.show_hidden);
+    let mut next = Settings::from_display(&display, state.settings.show_hidden);
+    // A display change must not reset the assistant table.
+    next.assistant = state.settings.assistant.clone();
     state.settings = next;
 
     if state.frame.sidebar_dragging {
@@ -189,7 +197,7 @@ pub fn after_frame_change(state: &mut AppState) -> Vec<Command> {
 
 /// Stores the settings when the in-memory value differs from the stored one
 /// (Requirement 23.6).
-fn store_if_changed(state: &mut AppState) -> Vec<Command> {
+pub(crate) fn store_if_changed(state: &mut AppState) -> Vec<Command> {
     if state.settings == state.settings_stored {
         return Vec::new();
     }

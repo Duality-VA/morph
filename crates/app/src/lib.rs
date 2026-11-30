@@ -6,6 +6,7 @@
 //! so the library carries no Iced-free constraint beyond the reducer itself).
 
 pub mod app;
+pub mod assistant;
 pub mod command;
 pub mod config;
 pub mod engine;

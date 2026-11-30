@@ -120,15 +120,15 @@ ranges above; layout and positions do not change. No Lua runs for a theme.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
-│ ← → ↑ ⟳ │ ＋Folder │ ✂ Cut ⧉ Copy 📋 Paste │ ✎ Rename 🗑 Delete │ View ▾ 👁 ⚙ │  toolbar     44 px
+│ ← → ↑ ⟳ │ ＋Folder │ ✂ Cut ⧉ Copy 📋 Paste │ ✎ Rename 🗑 Delete │ View ▾ 👁 ⚙ ✨ Assistant │  toolbar     44 px
 ├────────────────────────────────────────────────────────────────────────┤
 │ Home › projects › morph › docs                          [ Filter…   ] │  path bar    36 px
 ├──────────────┬─────────────────────────────────────────────────────────┤
 │ PLACES       │                                                         │
 │  ⌂ Home      │                                                         │
 │ DEVICES      │                 VIEW AREA (§5–§7)                       │
-│  🖴 /         │                                                         │
-│  🖴 C:  Data  │                                                         │
+│  🖴 /         │                                    ┆  ASSISTANT PANEL    │
+│  🖴 C:  Data  │                                    ┆  (§4.8)             │
 │  🖫 USB       │                                                         │
 ├──────────────┴─────────────────────────────────────────────────────────┤
 │ 42 items · 3 selected · 12.4 MB         Copying 3 items 45 % ✕  ● Live │  status bar  28 px
@@ -148,7 +148,7 @@ do not scale; the density setting changes row heights only.
 | Create | New folder | The location is writable (not known to be read-only) |
 | Clipboard | Cut, Copy, Paste | Cut/Copy: ≥ 1 selected. Paste: Morph's clipboard is not empty |
 | Organise | Rename, Delete | Rename: exactly 1 selected. Delete: ≥ 1 selected |
-| View | View switcher, Show hidden, Settings | Always |
+| View | View switcher, Show hidden, Settings, Assistant | Always |
 
 - The **view switcher** lists the views offered for this folder, highest score
   first (`plugin.md` §8), each with its icon and title. The active view is checked.
@@ -159,6 +159,9 @@ do not scale; the density setting changes row heights only.
   icons and tooltips remain.
 - Delete is Trash. Permanent delete is Shift+Delete only.
 - The host owns the navigable history; Back and Forward follow it.
+- The **Assistant** control sits after Settings at the right end of the View
+  group. Its icon is `assistant` (Tabler `sparkles`), its label is `Assistant`,
+  and its tooltip names Ctrl+Shift+A. It is drawn pressed while the panel is open.
 
 ### 4.2 Path bar
 
@@ -292,6 +295,7 @@ where text editing keys win.
 | 17 | Esc | Esc cascade | Fires | no |
 | 18 | Tab | Focus next region | Fires (leaves the field) | yes |
 | 19 | Shift+Tab | Focus previous region | Fires | yes |
+| 20 | Ctrl+Shift+A | Toggle the Assistant panel | Fires | no |
 
 Matching is exact on the key and all four modifiers (Ctrl, Alt, Shift and the
 logo/Windows key). Character keys use Iced's logical key, lowercased. Selection
@@ -306,6 +310,43 @@ captured, the shell asks whether the filter (and the path editor, when active)
 has focus; no answer means a text field is considered focused.
 
 **Template keys** (§6.1) work inside the view area.
+
+### 4.8 Assistant panel
+
+The Assistant is a host-owned panel on the right of the body. It is not a plugin
+and cannot draw outside its own rectangle.
+
+```text
+docked                                   overlay (window too narrow)
+┌ sidebar ┆ view region        ┆ panel ┐ ┌ sidebar ┆ view region ┌ panel ┐ ┐
+│         ┆ notifications      ┆       │ │         ┆ notifications│ 300 px│ │
+│         ┆ diagnostics        ┆       │ │         ┆ diagnostics  └───────┘ │
+└─────────┴────────────────────┴───────┘ └─────────┴───────────────────────┘
+```
+
+- The body is a fixed sidebar plus one responsive content slot. The panel's
+  width is a stored value clamped to 300..=640; the default is 380.
+- With `available = window - sidebar`, `max_docked = available - 320`. When
+  `max_docked >= 300` the panel docks at `min(stored, max_docked)`; otherwise it
+  overlays the view area's right side at 300 px with a token shadow on its left
+  edge. Resizing recomputes the mode from the stored width, which never changes.
+- The docked panel sits between the path bar and the status bar with a one-pixel
+  divider and the existing six-pixel drag target. The overlay is drawn above the
+  view area and below dialogs.
+- Notifications are inset on the right by the rendered panel width, docked or
+  overlay, so the panel never covers them. The diagnostics drawer stays clipped
+  to the view region.
+- Toolbar, path bar, sidebar and status-bar geometry do not change when the
+  panel opens, closes or resizes. The minimum window stays 900 × 560.
+- The panel is the fourth focus region. While open, Tab cycles Sidebar → Path
+  bar → View area → Panel; when it closes, focus moves to the view area. Panel
+  focus and a non-panel region are never both drawn active.
+- Escape closes an assistant popover first, then returns History or Panel
+  Settings to Chat, and otherwise does nothing. It never stops a Turn and never
+  closes the panel.
+- While a modal frame dialog is open, the panel emits no message.
+- The panel's work is retained while it is closed: its screen, composer,
+  transcript scroll anchor and expanded Steps stay allocated.
 
 ## 5. The view area
 

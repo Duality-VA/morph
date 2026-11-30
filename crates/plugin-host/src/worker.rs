@@ -37,19 +37,27 @@ use crate::runtime::{
 };
 use crate::sandbox::{self, SandboxContext, is_memory_error};
 
+/// The per-worker settings the runtime passes when it spawns a thread.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SpawnOptions {
+    pub(crate) test: TestConfig,
+    /// The worker's generation; an older generation must not write shared state.
+    pub(crate) generation: u64,
+}
+
 pub(crate) fn spawn(
     plugin: PluginId,
     dir: PathBuf,
     entry: String,
     shared: Arc<Shared>,
     responses: UnboundedSender<Response>,
-    test: TestConfig,
+    options: SpawnOptions,
 ) -> std::io::Result<(Sender<Message>, JoinHandle<()>)> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let thread_name = plugin.as_str().to_owned();
     let join = std::thread::Builder::new()
         .name(thread_name)
-        .spawn(move || run(plugin, dir, entry, shared, responses, receiver, test))?;
+        .spawn(move || run(plugin, dir, entry, shared, responses, receiver, options))?;
     Ok((sender, join))
 }
 
@@ -65,6 +73,9 @@ struct WorkerState {
     test_hooks: bool,
     /// Multiplies every Phase's wall-clock limit; 1 outside the tests that set it.
     wall_clock_scale: u32,
+    /// The generation this worker belongs to; an older generation must not
+    /// write shared status or views.
+    generation: u64,
 }
 
 /// The limits for `phase`, with the test-only wall-clock widening applied.
@@ -153,11 +164,14 @@ fn run(
     shared: Arc<Shared>,
     responses: UnboundedSender<Response>,
     receiver: Receiver<Message>,
-    test: TestConfig,
+    options: SpawnOptions,
 ) {
+    let generation = options.generation;
+    let test = options.test;
     let _guard = ExitGuard {
         plugin: plugin.clone(),
         shared: Arc::clone(&shared),
+        generation,
     };
 
     #[cfg(feature = "test-hooks")]
@@ -186,6 +200,7 @@ fn run(
         instance: None,
         test_hooks: test.hooks,
         wall_clock_scale: test.wall_clock_scale.unwrap_or(1),
+        generation,
     };
     let mut queue: VecDeque<Queued> = VecDeque::new();
     let mut arrival = 0_u64;
@@ -361,7 +376,9 @@ fn run(
                     seq,
                     result: Err(error),
                 });
-                mark_failed(&shared, &plugin, message);
+                if is_current(&shared, &plugin, state.generation) {
+                    mark_failed(&shared, &plugin, message);
+                }
                 state.plugin_table = None;
                 if let Some(lua) = state.lua.take() {
                     let _ = catch_unwind(AssertUnwindSafe(move || drop(lua)));
@@ -715,7 +732,7 @@ fn handle(
             state.plugin_table = None;
             state.views.clear();
             state.lua = None;
-            set_status(shared, plugin, LoadStatus::Stopped);
+            set_status(shared, plugin, state.generation, LoadStatus::Stopped);
             Ok(Reply::Stopped)
         }
     }
@@ -1777,7 +1794,8 @@ fn load_fresh(
     entry: &str,
     shared: &Arc<Shared>,
 ) -> Result<(), RuntimeError> {
-    set_status(shared, plugin, LoadStatus::Loading);
+    let generation = state.generation;
+    set_status(shared, plugin, generation, LoadStatus::Loading);
 
     let context = SandboxContext {
         plugin: plugin.clone(),
@@ -1799,7 +1817,7 @@ fn load_fresh(
                 plugin: plugin.clone(),
                 message: error.to_string(),
             };
-            fail(shared, plugin, &runtime_error, None);
+            fail(shared, plugin, generation, &runtime_error, None);
             return Err(runtime_error);
         }
     };
@@ -1809,6 +1827,7 @@ fn load_fresh(
         set_status(
             shared,
             plugin,
+            generation,
             LoadStatus::Failed {
                 reason: error.to_string(),
             },
@@ -1831,7 +1850,7 @@ fn load_fresh(
                 plugin: plugin.clone(),
                 message: error.to_string(),
             };
-            fail(shared, plugin, &runtime_error, None);
+            fail(shared, plugin, generation, &runtime_error, None);
             return Err(runtime_error);
         }
     };
@@ -1846,7 +1865,7 @@ fn load_fresh(
             let validated = match contract::validate(&lua, plugin, &table, &shared.diagnostics) {
                 Ok(validated) => validated,
                 Err(error) => {
-                    fail(shared, plugin, &error, None);
+                    fail(shared, plugin, generation, &error, None);
                     return Err(error);
                 }
             };
@@ -1857,41 +1876,43 @@ fn load_fresh(
                         plugin: plugin.clone(),
                         message: error.to_string(),
                     };
-                    fail(shared, plugin, &runtime_error, None);
+                    fail(shared, plugin, generation, &runtime_error, None);
                     return Err(runtime_error);
                 }
             };
             state.plugin_table = Some(key);
             state.views = validated.slots;
-            shared
-                .views
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(plugin.clone(), validated.infos);
-            {
-                let mut updatable = shared
-                    .updatable
+            if is_current(shared, plugin, generation) {
+                shared
+                    .views
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                updatable.retain(|address| address.plugin() != plugin);
-                updatable.extend(validated.updatable);
-            }
-            {
-                let mut scrapers = shared
-                    .scrapers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                scrapers.retain(|address, _| address.plugin() != plugin);
-                scrapers.extend(validated.scrapers);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(plugin.clone(), validated.infos);
+                {
+                    let mut updatable = shared
+                        .updatable
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    updatable.retain(|address| address.plugin() != plugin);
+                    updatable.extend(validated.updatable);
+                }
+                {
+                    let mut scrapers = shared
+                        .scrapers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    scrapers.retain(|address, _| address.plugin() != plugin);
+                    scrapers.extend(validated.scrapers);
+                }
             }
             state.lua = Some(lua);
-            set_status(shared, plugin, LoadStatus::Loaded);
+            set_status(shared, plugin, generation, LoadStatus::Loaded);
             Ok(())
         }
         Err(error) => {
             let traceback = traceback_of(&error);
             let runtime_error = classify_load(error, tripped, plugin);
-            fail(shared, plugin, &runtime_error, traceback);
+            fail(shared, plugin, generation, &runtime_error, traceback);
             Err(runtime_error)
         }
     }
@@ -1922,7 +1943,16 @@ fn classify_load(
     }
 }
 
-fn fail(shared: &Arc<Shared>, plugin: &PluginId, error: &RuntimeError, traceback: Option<String>) {
+fn fail(
+    shared: &Arc<Shared>,
+    plugin: &PluginId,
+    generation: u64,
+    error: &RuntimeError,
+    traceback: Option<String>,
+) {
+    if !is_current(shared, plugin, generation) {
+        return;
+    }
     let diagnostic = Diagnostic::for_plugin(
         plugin,
         Some(Phase::Load),
@@ -1938,6 +1968,7 @@ fn fail(shared: &Arc<Shared>, plugin: &PluginId, error: &RuntimeError, traceback
     set_status(
         shared,
         plugin,
+        generation,
         LoadStatus::Failed {
             reason: error.to_string(),
         },
@@ -1951,7 +1982,10 @@ fn traceback_of(error: &mlua::Error) -> Option<String> {
     }
 }
 
-fn set_status(shared: &Shared, plugin: &PluginId, status: LoadStatus) {
+fn set_status(shared: &Shared, plugin: &PluginId, generation: u64, status: LoadStatus) {
+    if !is_current(shared, plugin, generation) {
+        return;
+    }
     if matches!(status, LoadStatus::Failed { .. } | LoadStatus::Stopped) {
         clear_views(shared, plugin);
     }
@@ -1964,13 +1998,32 @@ fn set_status(shared: &Shared, plugin: &PluginId, status: LoadStatus) {
     shared.status_changed.notify_all();
 }
 
+/// Whether `generation` is still the current one for `plugin`.
+///
+/// A worker that was replaced keeps running until it observes `Shutdown`; it
+/// must not overwrite the replacement's status or views in the meantime.
+fn is_current(shared: &Shared, plugin: &PluginId, generation: u64) -> bool {
+    shared
+        .generations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(plugin)
+        .copied()
+        .unwrap_or(0)
+        == generation
+}
+
 struct ExitGuard {
     plugin: PluginId,
     shared: Arc<Shared>,
+    generation: u64,
 }
 
 impl Drop for ExitGuard {
     fn drop(&mut self) {
+        if !is_current(&self.shared, &self.plugin, self.generation) {
+            return;
+        }
         let reason = {
             let mut statuses = self
                 .shared

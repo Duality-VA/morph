@@ -279,6 +279,9 @@ pub struct Capabilities {
     /// factories report `false` on purpose: the suite must never fill the
     /// maintainer's Trash.
     pub trash: bool,
+    /// The environment can inject a failure on a named platform operation, so
+    /// the write-cleanup cases can run. Only the in-memory fake reports it.
+    pub faults: bool,
 }
 
 impl Capabilities {
@@ -295,6 +298,7 @@ impl Capabilities {
             special_files: true,
             cross_device: true,
             trash: true,
+            faults: true,
         }
     }
 
@@ -311,6 +315,7 @@ impl Capabilities {
             special_files: false,
             cross_device: false,
             trash: false,
+            faults: false,
         }
     }
 }
@@ -585,6 +590,20 @@ pub trait FixtureFactory {
     ) -> Result<(), String> {
         let _ = (env, change);
         Err("this factory cannot apply fixture changes".to_owned())
+    }
+
+    /// Arms `fault` on the environment's platform.
+    ///
+    /// The default refuses: only an environment that can inject failures (the
+    /// in-memory fake) can run the write-cleanup cases, and it reports
+    /// [`Capabilities::faults`].
+    fn inject_fault(
+        &self,
+        env: &FixtureEnv<Self::Platform>,
+        fault: super::fake::Fault,
+    ) -> Result<(), String> {
+        let _ = (env, fault);
+        Err("this factory cannot inject platform faults".to_owned())
     }
 }
 

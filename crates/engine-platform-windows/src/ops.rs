@@ -140,6 +140,15 @@ pub(crate) fn create_new(path: &Path) -> PlatformResult<Box<dyn PlatformWriter>>
     Ok(Box::new(FileWriter { file }))
 }
 
+/// Atomically replaces the directory entry at `target` with `temp`.
+///
+/// `ReplaceFileW` needs both names to exist and to be on the same volume; the
+/// engine's write path checks the target with `lstat` and creates the
+/// temporary as a sibling, so both hold before this is called.
+pub(crate) fn replace_file(temp: &Path, target: &Path) -> PlatformResult<()> {
+    ffi_ops::replace_file(temp, target).map_err(|err| platform_error(&err))
+}
+
 /// Reads a link without following it.
 ///
 /// The kind comes from the reparse tag, because the tag is the only thing that

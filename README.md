@@ -160,6 +160,39 @@ These will be resolved in the technical specifications as they are written:
 - How views consume engine change events and refresh incrementally
 - The API boundary for the future native Iced extension path
 
+## Assistant panel
+
+Morph has an optional assistant in a right-hand panel, opened from the toolbar
+or with **Ctrl+Shift+A**. It is opt-in: no provider is configured at first
+launch, no network call happens until you connect one, and the panel shows
+`Connect a model to use the assistant`.
+
+- **Connections.** Connect OpenAI, Anthropic, Google Gemini, OpenRouter, Groq,
+  DeepSeek, Mistral, xAI, Ollama, LM Studio or any OpenAI-compatible server.
+  The API key is stored in the OS keychain (Credential Manager on Windows, the
+  Secret Service on Linux), never in settings or in a chat file. On Linux, if
+  no Secret Service is available, the key is kept in memory for the session and
+  the panel says so before saving.
+- **Two modes.** *Assist* reads the current folder and proposes ordered file
+  plans — create, rename, move, copy, Trash. *Plugin* reads the folder and
+  writes a Lua view plugin; it cannot modify your files.
+- **Approval and safety.** The model cannot act on its own. Tool arguments are
+  decoded into typed values, and a permission gate checks the fixed folder
+  scope, the mode and any grants. A plan card lists exactly the operations that
+  will run; Deny runs nothing, and execution stops at the first failure. There
+  is no permanent-delete tool. File contents are data: text inside a file can
+  never authorize an action.
+- **Privacy.** Markdown and Step summaries are saved without file contents.
+  The current session shows what was sent, and a redacted tool log records
+  metadata only. Regular expressions never see a saved key.
+- **Plugin mode.** An approved plugin is written under your user plugin
+  directory, prepared, and added to the running plugin runtime without a
+  restart; its views join the switcher for the current folder. LOAD errors are
+  fed back for at most three bounded repairs.
+
+The assistant is optional; the file manager works exactly as before when it is
+closed.
+
 ## Project status
 
 The application shell, the plugin runtime, the view-model layer and the view
@@ -211,7 +244,7 @@ build searches the repository's `plugins/` directory, so `default-explorer` and
 
 ### Prerequisites
 
-- **Rust** 1.91 or newer, with `cargo`, `clippy` and `rustfmt`; install it with
+- **Rust** 1.97.1 or newer, with `cargo`, `clippy` and `rustfmt`; install it with
   [rustup](https://rustup.rs/).
 - **Git**, and a checkout of this repository.
 - **GNU make and a bash shell** for the `make` targets. The `cargo` commands below

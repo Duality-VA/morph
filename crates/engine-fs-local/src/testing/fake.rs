@@ -1449,6 +1449,69 @@ impl PlatformFs for FakePlatform {
         }
     }
 
+    fn replace_file(&self, temp: &Path, target: &Path) -> PlatformResult<()> {
+        record_call(&self.shared, PlatformOp::ReplaceFile, target, None);
+        check_fault(&self.shared, PlatformOp::ReplaceFile, target)?;
+        let mut tree = self.tree_mut();
+        let temp_key = tree.resolve(temp, false)?;
+        let target_key = tree.resolve(target, false)?;
+        let replacement = tree
+            .nodes
+            .get(&temp_key)
+            .cloned()
+            .ok_or(PlatformError::NotFound)?;
+        match &replacement.kind {
+            NodeKind::File { .. } => {}
+            NodeKind::Dir { .. } => return Err(PlatformError::IsDirectory),
+            NodeKind::Symlink { .. } | NodeKind::Special => {
+                return Err(PlatformError::Unsupported {
+                    operation: "replace_file with a non-regular temporary".to_owned(),
+                });
+            }
+        }
+        let (temp_parent, temp_leaf) = parent_and_name(&temp_key)?;
+        let (target_parent, target_leaf) = parent_and_name(&target_key)?;
+        if temp_parent != target_parent {
+            return Err(PlatformError::InvalidPath {
+                reason: "the temporary must share the target's directory".to_owned(),
+            });
+        }
+        if tree.device(&temp_key) != tree.device(&target_key) {
+            return Err(PlatformError::CrossDevice);
+        }
+        if temp_key == target_key {
+            return Ok(());
+        }
+        if tree.nodes.get(&target_key).is_some_and(Node::is_dir) {
+            return Err(PlatformError::IsDirectory);
+        }
+        // Replacing a link replaces the link itself, never its target.
+        let existed = tree.nodes.remove(&target_key).is_some();
+        tree.nodes.remove(&temp_key);
+        tree.nodes.insert(target_key, replacement);
+        tree.detach(&temp_parent, &temp_leaf);
+        if !existed {
+            tree.attach(&target_parent, &target_leaf);
+        }
+        drop(tree);
+
+        let key = RenameKey(self.shared.next_key.fetch_add(1, Ordering::SeqCst));
+        self.shared.queue_to(
+            &target_parent,
+            [
+                RawWatchEvent::MovedFrom {
+                    name: temp_leaf,
+                    key,
+                },
+                RawWatchEvent::MovedTo {
+                    name: target_leaf,
+                    key,
+                },
+            ],
+        );
+        Ok(())
+    }
+
     fn create_symlink(&self, link: &PlatformLink, path: &Path) -> PlatformResult<()> {
         record_call(&self.shared, PlatformOp::CreateSymlink, path, None);
         check_fault(&self.shared, PlatformOp::CreateSymlink, path)?;

@@ -231,6 +231,11 @@ impl PlatformFs for WindowsPlatform {
         ops::create_new(path)
     }
 
+    /// `ReplaceFileW`, which swaps the two same-volume entries atomically.
+    fn replace_file(&self, temp: &Path, target: &Path) -> PlatformResult<()> {
+        ops::replace_file(temp, target)
+    }
+
     /// The stored target plus the kind the reparse tag gives: a junction, a
     /// directory symlink, or a file symlink.
     fn read_link(&self, path: &Path) -> PlatformResult<PlatformLink> {

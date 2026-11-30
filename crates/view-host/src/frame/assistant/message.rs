@@ -1,0 +1,234 @@
+//! Messages the assistant panel handles.
+
+use view_model::assistant::{
+    ApprovalCard, ApprovalDecision, Capability, Connection, ConnectionId, ConversationId,
+    DecisionId, ErrorAction, ErrorCard, Mode, ModelRow, Provider, Step, StepId, StepOutcome,
+    SuccessCard, TurnId,
+};
+
+use crate::frame::assistant::state::{
+    ComposerAction, GrantRow, HistoryRow, PanelFocus, PrivacyRow, TurnEnd,
+};
+
+/// One event the assistant panel handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelMessage {
+    /// Open the panel when it is closed, or close it when it is open.
+    Toggle,
+    /// Close the panel from its header control.
+    Close,
+    /// The panel's left divider was pressed.
+    DividerPressed,
+    /// The pointer implies this panel width while the divider is dragged.
+    DividerMoved {
+        /// The width the pointer implies, before clamping.
+        width: u16,
+    },
+    /// The divider drag ended.
+    DragEnded,
+    /// A panel control asked for focus.
+    Focus(PanelFocus),
+    /// The composer's text changed.
+    ComposerChanged(String),
+    /// The composer editor produced an edit.
+    ComposerAction(ComposerAction),
+    /// Enter was pressed in the composer.
+    ComposerSubmitted,
+    /// Shift+Enter was pressed in the composer.
+    ComposerNewline,
+    /// The Send button was pressed.
+    SendPressed,
+    /// The Stop button was pressed.
+    StopPressed,
+    /// The Empty_State's Connect button was pressed.
+    Connect,
+    /// The Esc cascade inside the panel.
+    Escape,
+
+    // ---- Setup ----
+    /// A Provider was chosen on the provider step.
+    SetupChooseProvider(Provider),
+    /// Back was pressed.
+    SetupBack,
+    /// Cancel was pressed.
+    SetupCancel,
+    /// The label was edited.
+    SetupLabelChanged(String),
+    /// The base URL was edited.
+    SetupBaseUrlChanged(String),
+    /// The key field produced text; the Shell keeps the value.
+    SetupSecretInput(String),
+    /// The key's projected length changed.
+    SetupKeyChanged {
+        /// How many characters the Shell now holds.
+        length: usize,
+    },
+    /// The show/hide control was pressed.
+    SetupKeyVisibilityToggled,
+    /// Test connection was pressed.
+    SetupTestRequested,
+    /// A connection test succeeded.
+    SetupTested {
+        /// The test generation.
+        generation: u64,
+        /// The listed models.
+        models: Vec<ModelRow>,
+        /// Whether the Provider supports listing.
+        listing_supported: bool,
+        /// The model to select by default.
+        suggested_default: Option<String>,
+    },
+    /// A connection test failed.
+    SetupTestFailed {
+        /// The test generation.
+        generation: u64,
+        /// The safe inline message.
+        message: String,
+    },
+    /// The model search was edited.
+    SetupModelFilterChanged(String),
+    /// A listed model was selected.
+    SetupModelSelected(String),
+    /// A model id was typed when listing is unsupported.
+    SetupModelIdChanged(String),
+    /// Save was pressed.
+    SetupSaveRequested,
+    /// The Shell will store the key in memory only.
+    SetupSessionOnlyKey,
+    /// Saving failed; the model step stays visible.
+    SetupSaveFailed(String),
+    /// Saving succeeded.
+    SetupSaved(Connection),
+
+    // ---- Chat ----
+    /// The mode switch was changed.
+    ModeChanged(Mode),
+    /// A connection was chosen in the model dropdown, or `None` for
+    /// `Add connection…`.
+    ConnectionChosen(Option<ConnectionId>),
+    /// New chat was pressed.
+    NewChat,
+    /// A new chat is requested by an error card.
+    OpenSettings,
+    /// The History control was pressed.
+    OpenHistory,
+    /// The transcript was scrolled away from the bottom.
+    TranscriptScrolledUp,
+    /// The user asked to return to the newest item.
+    ScrollToBottom,
+    /// The Step_Summary was pressed.
+    StepSummaryToggled,
+    /// One expanded Step was pressed.
+    StepToggled(StepId),
+    /// A Turn started.
+    TurnStarted {
+        /// The Turn's identity.
+        turn: TurnId,
+    },
+    /// A text delta arrived.
+    TurnText(String),
+    /// A reasoning delta arrived.
+    TurnReasoning(String),
+    /// A Step started.
+    TurnStepStarted(Step),
+    /// A Step finished.
+    TurnStepFinished {
+        /// The Step's identity.
+        id: StepId,
+        /// What happened.
+        outcome: StepOutcome,
+        /// How long it ran.
+        duration_ms: u64,
+    },
+    /// The Status_Line changed.
+    TurnStatus(Option<String>),
+    /// A warning line arrived.
+    TurnWarning(String),
+    /// An approval card arrived.
+    TurnApproval(ApprovalCard),
+    /// A success card arrived.
+    TurnSuccess(SuccessCard),
+    /// An error card arrived.
+    TurnError(ErrorCard),
+    /// The Turn ended.
+    TurnEnded {
+        /// How it ended.
+        end: TurnEnd,
+        /// How long it ran.
+        duration_ms: u64,
+    },
+    /// An error card's button was pressed.
+    CardAction(ErrorAction),
+    /// An Approval_Card's button was pressed.
+    CardDecision {
+        /// The card being answered.
+        id: DecisionId,
+        /// The answer.
+        decision: ApprovalDecision,
+    },
+    /// A Folder_Grant's `Revoke` was pressed.
+    RevokeGrant {
+        /// The Capability to revoke.
+        capability: Capability,
+        /// The folder it applies to.
+        folder: String,
+    },
+    /// The Shell replaced the Permissions section's rows.
+    GrantsChanged(Vec<GrantRow>),
+    /// The Shell replaced the Privacy section's rows.
+    PrivacyChanged {
+        /// The records, newest first.
+        records: Vec<PrivacyRow>,
+        /// The total bytes sent.
+        total_bytes: u64,
+    },
+    /// The Shell replaced the History list.
+    HistoryChanged(Vec<HistoryRow>),
+    /// A History row's `Open` was pressed.
+    HistoryOpen(ConversationId),
+    /// A History row's `Rename` was pressed.
+    HistoryRename {
+        /// The Conversation.
+        id: ConversationId,
+        /// The new title, already trimmed by the Shell.
+        title: String,
+    },
+    /// A History row is being renamed, and its draft changed.
+    HistoryRenameDraft {
+        /// The Conversation.
+        id: ConversationId,
+        /// The draft title.
+        title: String,
+    },
+    /// A success card's button was pressed.
+    SuccessActionPressed(view_model::assistant::SuccessActionKind),
+    /// A History row's `Delete` was pressed.
+    HistoryDelete(ConversationId),
+    /// `Clear all` was pressed.
+    HistoryClearAll,
+    /// A Connections row's `Set active` was pressed.
+    ConnectionSetActive(ConnectionId),
+    /// A Connections row's `Edit` was pressed.
+    ConnectionEdit(ConnectionId),
+    /// A Connections row's `Remove` was pressed.
+    ConnectionRemove(ConnectionId),
+    /// An `http` or `https` link was pressed.
+    LinkPressed(String),
+    /// An inline-code file link was pressed.
+    FileLinkPressed(String),
+    /// The Shell resolved this Turn's inline code spans against the scope.
+    FileLinksResolved(Vec<String>),
+    /// The Shell replaced the connection list after loading settings.
+    ConnectionsChanged {
+        /// The saved connections.
+        connections: Vec<Connection>,
+        /// The active connection.
+        active: Option<ConnectionId>,
+    },
+    /// The Shell told the panel where generated plugins are installed.
+    PluginFolderChanged(String),
+    /// `Send diagnostics to the assistant` was pressed.
+    SendDiagnostics(String),
+    /// The conversation was reset by the Shell.
+    ConversationOpened(view_model::assistant::Conversation),
+}

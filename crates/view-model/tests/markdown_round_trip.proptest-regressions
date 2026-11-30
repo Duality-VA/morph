@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 08f87754160d907421ed03e3c742e2f3726a7b348439bc380198c70de613abac # shrinks to doc = MarkdownDoc { blocks: [List { ordered: false, items: [ListItem { depth: 1, content: [Italic([])] }] }] }
+cc 6c8ebca9258a01c57e4e082debaf15b82c1f192f6c1dd42dd5dac9d96578354e # shrinks to doc = MarkdownDoc { blocks: [Table { header: [[]], rows: [[[Text("*")]]] }] }
+cc 64a3a2200b82cdb364dd0b898a2dce27a754e0b75e0e13fd394a6437261951e7 # shrinks to doc = MarkdownDoc { blocks: [CodeBlock { language: Some(""), code: "" }] }
+cc f8098705d26c60d18bfdbb04896897f3f249078e22cee40c5f4f8dbb0b1a1a70 # shrinks to doc = MarkdownDoc { blocks: [Table { header: [[], []], rows: [[[Text(" a")], []]] }] }
+cc e9015b4f257f1cbe249f913cc47d93da98dfac08ebea1b1353b07196bfc295a7 # shrinks to doc = MarkdownDoc { blocks: [CodeBlock { language: None, code: "\n" }] }

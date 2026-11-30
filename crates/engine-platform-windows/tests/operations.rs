@@ -413,3 +413,79 @@ fn cross_volume_move_manual() {
     assert!(!source.exists(), "the source survived the move");
     fs::remove_file(&moved).expect("cleanup: remove the copied file");
 }
+
+/// Requirement 25.5: a replacement is atomic on NTFS.
+///
+/// A concurrent reader sees either the old file or one of the two complete new
+/// files, never a partially written target, and no same-directory temporary
+/// survives the replacement.
+#[test]
+fn replace_is_atomic_and_leaves_no_temporary() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let temp = TempDir::new().expect("test setup: temp dir");
+    let dir = temp.path();
+    let target = dir.join("x.txt");
+    let old = b"old contents".to_vec();
+    fs::write(&target, &old).expect("test setup: target");
+
+    let first = vec![b'a'; 256 * 1024];
+    let second = vec![b'b'; 256 * 1024];
+    let stop = Arc::new(AtomicBool::new(false));
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+
+    let reader_path = target.clone();
+    let reader_stop = Arc::clone(&stop);
+    let reader_observed = Arc::clone(&observed);
+    let old_len = old.len();
+    let expected_first = first.clone();
+    let expected_second = second.clone();
+    let reader = std::thread::spawn(move || {
+        while !reader_stop.load(Ordering::Relaxed) {
+            if let Ok(bytes) = fs::read(&reader_path) {
+                let complete =
+                    bytes == expected_first || bytes == expected_second || bytes.len() == old_len;
+                if !complete {
+                    reader_observed
+                        .lock()
+                        .expect("the observation list")
+                        .push(bytes.len());
+                }
+            }
+        }
+    });
+
+    let store = provider();
+    let dir_path = vpath(dir);
+    for bytes in [&first, &second, &first] {
+        runtime()
+            .block_on(store.write_file(&dir_path, "x.txt", bytes, engine_core::WriteMode::Replace))
+            .unwrap_or_else(|err| panic!("replace failed: {err}"));
+    }
+    stop.store(true, Ordering::Relaxed);
+    reader.join().expect("the reader thread");
+
+    assert_eq!(
+        fs::read(&target).expect("the target after the replacements"),
+        first,
+        "the last replacement is not on disk"
+    );
+    let partial = observed.lock().expect("the observation list").clone();
+    assert!(
+        partial.is_empty(),
+        "a concurrent reader saw partial files of {partial:?} bytes"
+    );
+
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("the folder after the replacements")
+        .map(|entry| {
+            entry
+                .expect("a folder entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["x.txt".to_owned()]);
+}

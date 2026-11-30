@@ -14,6 +14,7 @@ use plugin_host::{FsAccess, Responses, RuntimeConfig};
 use tokio::sync::mpsc::UnboundedSender;
 use view_host::Effect;
 
+use crate::assistant::commands::SecretDraft;
 use crate::message::{Msg, Reply};
 use crate::state::CancelToken;
 
@@ -153,6 +154,155 @@ pub enum Command {
         /// after a newer one cannot replace it.
         seq: u64,
     },
+    /// Start the Assistant_Runtime on the Async_Runtime (Requirement 31.1).
+    StartAssistant,
+    /// Read assistant events and deliver each in receive order
+    /// (Requirement 31.2).
+    PumpAssistant(ai_host::AssistantEvents),
+    /// Test one connection with a single 15-second limit (PD-6).
+    AssistantTestConnection {
+        /// The test generation.
+        generation: u64,
+        /// The connection and its key.
+        connection: Box<ai_host::ConnectionSecret>,
+    },
+    /// Save a key and then the Settings_File, rolling the key back when the
+    /// settings write fails (Requirement 7.13).
+    AssistantSaveConnection {
+        /// The Setup generation.
+        generation: u64,
+        /// The saved connection description.
+        connection: view_model::assistant::Connection,
+        /// The key to write, or the existing key when editing with an empty
+        /// field.
+        secret: Option<SecretDraft>,
+        /// The key the edited connection had before, for a rollback.
+        previous_secret: Option<SecretDraft>,
+        /// Whether this saves an existing Connection.
+        editing: bool,
+        /// The Settings the save commits.
+        settings: crate::settings::Settings,
+        /// The Settings_File.
+        path: PathBuf,
+        /// The write's position in the write order.
+        seq: u64,
+    },
+    /// Queue one Turn on the Assistant_Runtime (Requirement 11.1).
+    AssistantStartTurn {
+        /// The runtime handle.
+        handle: ai_host::AssistantHandle,
+        /// The Turn's identity.
+        turn: view_model::assistant::TurnId,
+        /// The conversation before the Turn.
+        conversation: view_model::assistant::Conversation,
+        /// The fixed context and scope.
+        context: ai_host::TurnContext,
+        /// The saved connection; the runner reads its key.
+        connection: view_model::assistant::Connection,
+        /// The User_Instructions file, when one is configured.
+        instructions: Option<PathBuf>,
+        /// The plugin folder and ids the Turn may install into, when it may.
+        plugin: Option<ai_host::PluginContext>,
+        /// The Grants already held for this Turn.
+        grants: Vec<ai_host::Grant>,
+    },
+    /// Stop one Turn.
+    AssistantStop {
+        /// The runtime handle.
+        handle: ai_host::AssistantHandle,
+        /// The Turn to stop.
+        turn: view_model::assistant::TurnId,
+    },
+    /// Save the open Conversation through the Chat_Store.
+    AssistantSaveChat {
+        /// The store under the Data_Directory.
+        store: ai_host::ChatStore,
+        /// The conversation to save.
+        conversation: view_model::assistant::Conversation,
+    },
+    /// Open one `http` or `https` URL in the platform browser.
+    OpenUrl {
+        /// The URL, already checked by the panel.
+        url: String,
+    },
+    /// Perform one read tool call on the Async_Runtime (Requirement 15.2).
+    AssistantToolRead {
+        /// The Turn's Scope_Folder.
+        scope: VfsPath,
+        /// Whether hidden entries are visible.
+        show_hidden: bool,
+        /// The already-decided call.
+        request: ai_host::ToolRequest,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<ai_host::ToolResult>,
+    },
+    /// Run one approved Plan on the Async_Runtime (Requirement 15.5).
+    AssistantRunPlan {
+        /// The immutable approved Plan.
+        plan: Box<ai_host::ApprovedPlan>,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<Vec<ai_host::PlanOutcome>>,
+    },
+    /// Write one approved plugin install and add it to the Plugin_Runtime
+    /// (Requirements 24.5, 24.7).
+    AssistantInstallPlugin {
+        /// The immutable install permit.
+        permit: Box<ai_host::PluginInstallPermit>,
+        /// The files the approved proposal carries.
+        files: Vec<(String, String)>,
+    },
+    /// Resolve this Turn's inline code spans against the Scope_Folder.
+    AssistantResolveLinks {
+        /// The Turn's Scope_Folder.
+        scope: VfsPath,
+        /// The candidate code spans.
+        texts: Vec<String>,
+    },
+    /// Load the History list from the Chat_Store.
+    AssistantHistoryLoad {
+        /// The store under the Data_Directory.
+        store: ai_host::ChatStore,
+    },
+    /// Open one saved Conversation.
+    AssistantHistoryOpen {
+        /// The store under the Data_Directory.
+        store: ai_host::ChatStore,
+        /// The Conversation to open.
+        id: view_model::assistant::ConversationId,
+    },
+    /// Rename one saved Conversation.
+    AssistantHistoryRename {
+        /// The store under the Data_Directory.
+        store: ai_host::ChatStore,
+        /// The Conversation.
+        id: view_model::assistant::ConversationId,
+        /// The new title.
+        title: String,
+    },
+    /// Delete one saved Conversation.
+    AssistantHistoryDelete {
+        /// The store under the Data_Directory.
+        store: ai_host::ChatStore,
+        /// The Conversation.
+        id: view_model::assistant::ConversationId,
+    },
+    /// Delete every saved Conversation.
+    AssistantHistoryClear {
+        /// The store under the Data_Directory.
+        store: ai_host::ChatStore,
+    },
+    /// Remove one Connection: its key first, then its settings entry.
+    AssistantRemoveConnection {
+        /// The Connection to remove.
+        id: view_model::assistant::ConnectionId,
+    },
+    /// `stat` one inline-code file link and report the entry.
+    AssistantFileLink {
+        /// The Turn's Scope_Folder.
+        scope: VfsPath,
+        /// The link text.
+        path: String,
+    },
 }
 
 /// What a Command needs to reach the outside world.
@@ -178,6 +328,10 @@ pub struct RunnerCtx {
     pub operation_done: Arc<AtomicBool>,
     /// The Opener every `OpenInDefaultApp` Command uses (Requirement 22.4).
     pub opener: Arc<dyn crate::opener_impl::Opener>,
+    /// The provider the Assistant_Runtime uses.
+    pub assistant_provider: Option<Arc<dyn ai_host::ProviderClient>>,
+    /// The Key_Store, when a test supplies a memory double.
+    pub key_store: Option<Arc<dyn ai_host::KeyStore>>,
 }
 
 impl RunnerCtx {
@@ -191,7 +345,23 @@ impl RunnerCtx {
             watch_generation,
             operation_done: Arc::new(AtomicBool::new(true)),
             opener: Arc::new(crate::opener_impl::SystemOpener),
+            assistant_provider: None,
+            key_store: None,
         }
+    }
+
+    /// Installs the provider the Assistant_Runtime starts with.
+    #[must_use]
+    pub fn with_assistant_provider(mut self, provider: Arc<dyn ai_host::ProviderClient>) -> Self {
+        self.assistant_provider = Some(provider);
+        self
+    }
+
+    /// Installs a Key_Store double, which the e2e suite does.
+    #[must_use]
+    pub fn with_key_store(mut self, store: Arc<dyn ai_host::KeyStore>) -> Self {
+        self.key_store = Some(store);
+        self
     }
 
     /// Installs a different Opener, which the e2e suite does.
@@ -217,6 +387,35 @@ fn superseded(changes: &tokio::sync::watch::Receiver<u64>, generation: u64) -> b
     *changes.borrow() != generation
 }
 
+/// The History rows one Chat_Store reports, newest first.
+fn history_rows(store: &ai_host::ChatStore) -> Vec<view_host::frame::assistant::HistoryRow> {
+    let entries = store.list().unwrap_or_default();
+    let mut rows: Vec<view_host::frame::assistant::HistoryRow> = entries
+        .into_iter()
+        .map(|entry| match entry {
+            ai_host::ChatEntry::Saved(summary) => view_host::frame::assistant::HistoryRow {
+                id: Some(summary.id),
+                title: summary.title,
+                mode: summary.mode,
+                changed_at_ms: summary.changed_at_ms,
+                damaged: false,
+            },
+            ai_host::ChatEntry::Damaged {
+                path,
+                modified_at_ms,
+            } => view_host::frame::assistant::HistoryRow {
+                id: None,
+                title: path,
+                mode: view_model::assistant::Mode::Assist,
+                changed_at_ms: modified_at_ms.unwrap_or(0),
+                damaged: true,
+            },
+        })
+        .collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.changed_at_ms));
+    rows
+}
+
 /// Makes sure `directory` exists, then hands it to the Opener
 /// (Requirement 12.8).
 ///
@@ -235,6 +434,11 @@ fn open_plugin_directory(
     let path = VfsPath::new(ProviderId::new(crate::engine::PROVIDER_ID), directory)
         .map_err(|error| OpenError::new(format!("{}: {error}", directory.display())))?;
     opener.open(&path)
+}
+
+/// The safe text for a Key_Store failure (Requirement 7.13).
+fn error_text_key(error: &ai_host::KeyStoreError) -> String {
+    error.to_string()
 }
 
 /// Runs one Command on the Async_Runtime and sends what it produced to `sink`.
@@ -524,6 +728,379 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let result = crate::update::settings::store(&path, &settings, seq)
                     .map_err(|error| error.to_string());
                 let _ = sink.send(Msg::Reply(Reply::SettingsStored { result }));
+            });
+        }
+        Command::StartAssistant => match ctx.assistant_provider.clone() {
+            Some(provider) => {
+                ctx.handle.spawn(async move {
+                    let (handle, events) = ai_host::start(provider);
+                    let _ = sink.send(Msg::Reply(Reply::AssistantStarted { handle, events }));
+                });
+            }
+            None => {
+                let _ = sink.send(Msg::Reply(Reply::CommandFailed {
+                    what: "no assistant provider is configured".to_owned(),
+                }));
+            }
+        },
+        Command::PumpAssistant(mut events) => {
+            ctx.handle.spawn(async move {
+                while let Some(event) = events.recv().await {
+                    if sink.send(Msg::AssistantEvent(event)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Command::AssistantTestConnection {
+            generation,
+            connection,
+        } => {
+            let Some(provider) = ctx.assistant_provider.clone() else {
+                let _ = sink.send(Msg::Reply(Reply::AssistantTested {
+                    generation,
+                    result: Err("No provider adapter is available in this build".to_owned()),
+                }));
+                return;
+            };
+            let base_url = connection.connection.base_url.clone();
+            ctx.handle.spawn(async move {
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    provider.test_connection(&connection),
+                )
+                .await;
+                let result = match result {
+                    Ok(Ok(discovery)) => Ok(discovery),
+                    Ok(Err(error)) => {
+                        Err(crate::assistant::commands::error_text(&error, &base_url))
+                    }
+                    Err(_) => Err("The request timed out".to_owned()),
+                };
+                let _ = sink.send(Msg::Reply(Reply::AssistantTested { generation, result }));
+            });
+        }
+        Command::AssistantSaveConnection {
+            generation,
+            connection,
+            secret,
+            previous_secret,
+            editing,
+            settings,
+            path,
+            seq,
+        } => {
+            let store = ctx
+                .key_store
+                .clone()
+                .unwrap_or_else(|| Arc::new(ai_host::OsKeyStore::new()));
+            ctx.handle.spawn(async move {
+                let id = connection.id;
+                let mut previous_secret = previous_secret;
+                if editing && previous_secret.is_none() {
+                    previous_secret = store
+                        .get(&id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|secret| SecretDraft::new(secret.expose_secret()));
+                }
+                let mut wrote_key = false;
+                if let Some(secret) = secret {
+                    match store.set(&id, secret.into_secret()).await {
+                        Ok(_) => wrote_key = true,
+                        Err(error) => {
+                            let _ = sink.send(Msg::Reply(Reply::AssistantConnectionSaved {
+                                generation,
+                                connection,
+                                result: Err(error_text_key(&error)),
+                            }));
+                            return;
+                        }
+                    }
+                }
+                let stored = tokio::task::spawn_blocking({
+                    let path = path.clone();
+                    let settings = settings.clone();
+                    move || crate::update::settings::store(&path, &settings, seq)
+                })
+                .await
+                .map_err(|_| "the settings task failed".to_owned())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+                if let Err(message) = stored {
+                    if wrote_key {
+                        match previous_secret {
+                            Some(previous) => {
+                                let _ = store.set(&id, previous.into_secret()).await;
+                            }
+                            None => {
+                                let _ = store.delete(&id).await;
+                            }
+                        }
+                    }
+                    let _ = sink.send(Msg::Reply(Reply::AssistantConnectionSaved {
+                        generation,
+                        connection,
+                        result: Err(message),
+                    }));
+                    return;
+                }
+                let _ = sink.send(Msg::Reply(Reply::AssistantConnectionSaved {
+                    generation,
+                    connection,
+                    result: Ok(()),
+                }));
+            });
+        }
+        Command::AssistantStartTurn {
+            handle,
+            turn,
+            conversation,
+            context,
+            connection,
+            instructions,
+            plugin,
+            grants,
+        } => {
+            let bridge_sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let (user_instructions, warning) = match instructions {
+                    Some(path) => match tokio::task::spawn_blocking(move || std::fs::read(&path))
+                        .await
+                    {
+                        Ok(Ok(bytes)) => {
+                            let too_long = bytes.len() > 16 * 1024;
+                            let cut = bytes.len().min(16 * 1024);
+                            let mut end = cut;
+                            while end > 0 && std::str::from_utf8(&bytes[..end]).is_err() {
+                                end -= 1;
+                            }
+                            (
+                                Some(String::from_utf8_lossy(&bytes[..end]).into_owned()),
+                                too_long
+                                    .then(|| "Your instructions were cut to 16 KiB.".to_owned()),
+                            )
+                        }
+                        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                            (None, None)
+                        }
+                        _ => (
+                            None,
+                            Some("Your instructions could not be read.".to_owned()),
+                        ),
+                    },
+                    None => (None, None),
+                };
+                if let Some(warning) = warning {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantWarning(warning)));
+                }
+                let store = ctx
+                    .key_store
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(ai_host::OsKeyStore::new()));
+                let secret = match store.get(&connection.id).await {
+                    Ok(Some(secret)) => secret,
+                    Ok(None) => {
+                        let _ = sink.send(Msg::Reply(Reply::AssistantMissingKey { connection }));
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = sink.send(Msg::Reply(Reply::CommandFailed {
+                            what: format!("reading the assistant key: {error}"),
+                        }));
+                        return;
+                    }
+                };
+                let connection = ai_host::ConnectionSecret { connection, secret };
+                let mode = context.mode;
+                let environment: Arc<dyn ai_host::ToolEnvironment> = Arc::new(
+                    crate::assistant::bridge::ShellEnvironment::new(bridge_sink, turn, plugin),
+                );
+                let input = ai_host::TurnInput {
+                    turn,
+                    conversation,
+                    context,
+                    connection,
+                    user_instructions,
+                    plugin_skills: None,
+                    tools: ai_host::tools::tool_specs(mode),
+                    environment,
+                    grants,
+                };
+                if handle
+                    .send(ai_host::AssistantRequest::StartTurn(Box::new(input)))
+                    .is_err()
+                {
+                    let _ = sink.send(Msg::Reply(Reply::CommandFailed {
+                        what: "queueing the assistant turn".to_owned(),
+                    }));
+                } else {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantTurnQueued { turn }));
+                }
+            });
+        }
+        Command::AssistantToolRead {
+            scope,
+            show_hidden,
+            request,
+            reply,
+        } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            ctx.handle.spawn(async move {
+                let result =
+                    crate::assistant::tools::read_tool(&vfs, &scope, show_hidden, &request).await;
+                if result.content_bytes > 0 {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantPrivacy {
+                        path: result.path.clone(),
+                        bytes: result.content_bytes,
+                    }));
+                }
+                let _ = reply.send(result);
+                let _ = sink.send(Msg::Reply(Reply::AssistantServed));
+            });
+        }
+        Command::AssistantRunPlan { plan, reply } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            ctx.handle.spawn(async move {
+                let outcomes = crate::assistant::plans::run(vfs, &plan).await;
+                let _ = reply.send(outcomes);
+                let _ = sink.send(Msg::Reply(Reply::AssistantServed));
+            });
+        }
+        Command::AssistantInstallPlugin { permit, files } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let plugin_id = permit.id.clone();
+            let folder = permit.root.clone();
+            ctx.handle.spawn(async move {
+                let written = crate::assistant::tools::write_install(&vfs, &permit, &files).await;
+                let prepared = match written {
+                    Ok(install) => {
+                        let native = install.folder.as_path().to_path_buf();
+                        match tokio::task::spawn_blocking(move || {
+                            plugin_host::prepare_plugin(&native)
+                        })
+                        .await
+                        {
+                            Ok(Ok(prepared)) => Ok(Box::new(prepared)),
+                            Ok(Err(diagnostics)) => Err(diagnostics
+                                .into_iter()
+                                .map(|diagnostic| diagnostic.message)
+                                .collect()),
+                            Err(error) => Err(vec![error.to_string()]),
+                        }
+                    }
+                    Err(message) => {
+                        let _ = folder;
+                        Err(vec![message])
+                    }
+                };
+                let _ = sink.send(Msg::Reply(Reply::AssistantPrepared {
+                    plugin_id,
+                    prepared,
+                }));
+            });
+        }
+        Command::AssistantResolveLinks { scope, texts } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            ctx.handle.spawn(async move {
+                let resolved = crate::assistant::tools::resolve_links(&vfs, &scope, &texts).await;
+                let _ = sink.send(Msg::Reply(Reply::AssistantLinksResolved(resolved)));
+            });
+        }
+        Command::AssistantHistoryLoad { store } => {
+            ctx.handle.spawn_blocking(move || {
+                let rows = history_rows(&store);
+                let _ = sink.send(Msg::Reply(Reply::AssistantHistory(rows)));
+            });
+        }
+        Command::AssistantHistoryOpen { store, id } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = match store.load(&id) {
+                    Ok(conversation) => {
+                        let _ = sink.send(Msg::Reply(Reply::AssistantChatOpened(Box::new(
+                            conversation,
+                        ))));
+                        Ok(history_rows(&store))
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = sink.send(Msg::Reply(Reply::AssistantHistoryChanged { result }));
+            });
+        }
+        Command::AssistantHistoryRename { store, id, title } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = store
+                    .rename(&id, &title)
+                    .map(|()| history_rows(&store))
+                    .map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::AssistantHistoryChanged { result }));
+            });
+        }
+        Command::AssistantHistoryDelete { store, id } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = store
+                    .delete(&id)
+                    .map(|()| history_rows(&store))
+                    .map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::AssistantHistoryChanged { result }));
+            });
+        }
+        Command::AssistantHistoryClear { store } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = store
+                    .clear()
+                    .map(|()| history_rows(&store))
+                    .map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::AssistantHistoryChanged { result }));
+            });
+        }
+        Command::AssistantRemoveConnection { id } => {
+            ctx.handle.spawn(async move {
+                let store = ctx
+                    .key_store
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(ai_host::OsKeyStore::new()));
+                let result = store.delete(&id).await.map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::AssistantConnectionRemoved { id, result }));
+            });
+        }
+        Command::AssistantStop { handle, turn } => {
+            let _ = handle.send(ai_host::AssistantRequest::Stop(turn));
+            let _ = sink.send(Msg::Reply(Reply::AssistantStopped));
+        }
+        Command::AssistantSaveChat {
+            store,
+            conversation,
+        } => {
+            ctx.handle.spawn_blocking(move || {
+                let result = store.save(&conversation).map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::AssistantChatSaved { result }));
+            });
+        }
+        Command::OpenUrl { url } => {
+            let opener = Arc::clone(&ctx.opener);
+            ctx.handle.spawn_blocking(move || {
+                let result = opener.open_url(&url);
+                let _ = sink.send(Msg::Reply(Reply::UrlOpened { result }));
+            });
+        }
+        Command::AssistantFileLink { scope, path } => {
+            ctx.handle.spawn(async move {
+                let provider = scope.provider().clone();
+                let target = if std::path::Path::new(&path).is_absolute() {
+                    VfsPath::new(provider, &path)
+                } else {
+                    scope.join(&path)
+                };
+                let result = match target {
+                    Ok(target) => match ctx.vfs.stat(&target).await {
+                        Ok(entry) => Ok(Some((target, entry))),
+                        Err(engine_core::EngineError::NotFound { .. }) => Ok(None),
+                        Err(error) => Err(error.to_string()),
+                    },
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = sink.send(Msg::Reply(Reply::AssistantFileLink { path, result }));
             });
         }
         // Frame effects and restore operations are Iced widget tasks

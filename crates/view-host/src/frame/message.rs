@@ -6,6 +6,7 @@ use engine_core::error::EngineError;
 use view_model::palette::{SystemMode, ThemeChoice};
 use view_model::tokens::{Density, FontScale};
 
+use crate::frame::assistant::PanelMessage;
 use crate::frame::diagnostics::DiagnosticRow;
 use crate::frame::dialog::{DialogMessage, DialogRequest};
 use crate::frame::keymap::KeyChord;
@@ -99,6 +100,8 @@ pub enum FrameMessage {
     Tick(Instant),
     /// A host update arrived.
     Host(HostUpdate),
+    /// The assistant panel sent a message.
+    Assistant(PanelMessage),
 }
 
 /// A message from a notification card.
@@ -294,6 +297,8 @@ pub enum FieldSlot {
     Filter,
     /// The open dialog's name field.
     DialogName,
+    /// The assistant panel's composer.
+    PanelComposer,
 }
 
 /// A command the keymap resolves to.

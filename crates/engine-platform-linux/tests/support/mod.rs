@@ -205,6 +205,8 @@ fn probe_capabilities() -> Capabilities {
         cross_device,
         // Real-disk factories never let the suite use the user's Trash.
         trash: false,
+
+        faults: false,
     }
 }
 

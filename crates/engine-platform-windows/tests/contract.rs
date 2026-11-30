@@ -33,6 +33,7 @@ fn capability_is_absent(capabilities: Capabilities, name: &str) -> bool {
         "special_files" => !capabilities.special_files,
         "cross_device" => !capabilities.cross_device,
         "trash" => !capabilities.trash,
+        "faults" => !capabilities.faults,
         _ => false,
     }
 }
