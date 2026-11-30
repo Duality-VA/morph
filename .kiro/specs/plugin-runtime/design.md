@@ -1874,7 +1874,8 @@ this adds.
 - **First content time (26.3, A-39).** Measured through the app e2e seam, not a new
   accessor. The `HeadlessDriver` opens the Large_Fixture with `default-explorer.details`
   (26.2) and measures the `Instant` elapsed from the driver delivering the first
-  listing page (the `Reply::Listed` it feeds back) to the first state in which
+  listing page (the app's `Reply::Listed` message, `Msg::Reply(Reply::Listed { .. })`
+  from `crates/app/src/message.rs`) to the first state in which
   `AppState::template` is `Some` and its `display().entry_ids` is non-empty, with the
   default render spacing (the e2e path uses `RuntimeConfig` defaults, i.e. the 100 ms
   `RENDER_SPACING`, not a test override). Both `AppState::template` and
