@@ -550,25 +550,25 @@ Assistant section and its "Project status" is not edited.
     - **Validates: Requirements 30.2, 30.4**
 
 - [ ] 16. Approval UI and decisions
-  - [ ] 16.1 Draw cards and the Permissions and Privacy sections (`crates/view-host/src/frame/assistant/state.rs`, `message.rs`, `reduce.rs`, `ui.rs`)
+  - [x] 16.1 Draw cards and the Permissions and Privacy sections (`crates/view-host/src/frame/assistant/state.rs`, `message.rs`, `reduce.rs`, `ui.rs`)
     - Plan Approval_Card with one line per operation, outside marks and `Approve`, `Approve for this session`, `Always for this folder`, `Deny`; an out-of-scope read card naming path and Capability; decided cards show the decision and then each outcome; the grant audit card `Approved by your grant for <folder>`
     - Decision messages carry the card's `DecisionId`; a stale id does nothing
     - Panel_Settings Permissions section (folder, Capabilities, `Revoke`) and Privacy section (records newest first, total bytes); Back and Escape return to Chat
     - _Requirements: 16.3, 16.8, 17.2, 17.3, 17.8, 17.9, 17.10, 18.4, 18.7, 19.3, 20.1, 20.3_
-  - [ ] 16.2 Wire decisions, Grants and revocation in the Shell (`crates/app/src/assistant/update.rs`)
+  - [x] 16.2 Wire decisions, Grants and revocation in the Shell (`crates/app/src/assistant/update.rs`)
     - A card button event becomes the `ApprovalDecision` for that `DecisionId`; session and folder approvals record the Grant before running; Folder_Grants are stored; revoke updates the gate and settings with rollback and an inline error on failure; save the Conversation when a Plan is decided
     - _Requirements: 17.4, 17.6, 18.1, 18.2, 18.6, 19.3, 27.2_
-  - [ ] 16.3 Write card tests (new `crates/view-host/tests/assistant_cards.rs`)
+  - [x] 16.3 Write card tests (new `crates/view-host/tests/assistant_cards.rs`)
     - Each decision button, stale and replayed `DecisionId`, decided state, outcomes, audit card, Revoke
     - _Requirements: 17.3, 17.8, 18.4, 18.7, 19.3_
-  - [ ] 16.4 Write the Assist Plan e2e scenario (`crates/app/tests/e2e/assistant_plan.rs`)
+  - [x] 16.4 Write the Assist Plan e2e scenario (`crates/app/tests/e2e/assistant_plan.rs`)
     - Fake_Model proposes a Plan under the Recording_Vfs: card rows equal the parsed operations; Deny runs nothing; Approve runs them in order through the existing queue; no `Vfs` call on the driving thread
     - Required test: the Plan half of 31.3
     - _Requirements: 15.5, 17.2, 17.4, 17.6, 31.3_
-  - [ ] 16.5 Write the read and Stop e2e scenarios (`crates/app/tests/e2e/assistant_read.rs`, `assistant_stop.rs`)
+  - [x] 16.5 Write the read and Stop e2e scenarios (`crates/app/tests/e2e/assistant_read.rs`, `assistant_stop.rs`)
     - Location context, a bounded read, the privacy line and log; Stop during streaming, a waiting approval and a running operation all end `Stopped`
     - _Requirements: 11.5, 15.10, 16.3, 20.1, 21.1, 22.4_
-  - [ ] 16.6 Write property test for setup secrets (`crates/app/tests/e2e/assistant_secrets.rs`)
+  - [x] 16.6 Write property test for setup secrets (`crates/app/tests/e2e/assistant_secrets.rs`)
     - **Property 7: Setup secrets never enter panel or persisted data**
     - **Validates: Requirements 7.14, 8.2**
 
@@ -697,6 +697,7 @@ Assistant section and its "Project status" is not edited.
 - Requirement 33.7, the manual Linux run with a real Provider (connect, one Assist Plan, one generated plugin in the view switcher), cannot be done by a coding agent. The developer records its observed result in Jira MOR-27 after task 24.2. Nothing is claimed before it is observed.
 - The Windows runs in tasks 5 and 24.2 need a pushed branch and the `hc` machine (`AGENTS.md`). The Recycle Bin group is not needed unless Trash code changes, which no task plans.
 - `rig-reqwest` is not in the design's dependency list. Task 9.5 adds it only if wrapping the caller-built client requires it, and records why.
+- **Three points shipped differently from this plan.** `docs/specs/integration.md` §15.6 states each deviation and the reason it was needed: the Permission_Gate runs in the wrapped `ToolEnvironment` rather than the adapter's `GateHook` (so the Fake_Model obeys the same policy), an approved Plan runs through `Vfs::start` on the runtime rather than the interactive Operation_Queue (the queue is owned by `update/operations.rs`, which task 15.2 may not change), and the privacy line is recorded and listed in Settings but not written inside the Step row (the Step text belongs to the adapter). Design decisions D-AI-20, D-AI-21 and D-AI-22 record the same three with their rationale.
 - Tasks 11.x touch only `view-host` and run beside tasks 9.x and 10.x in `ai-host`. Tasks that share `frame/assistant/{state,message,reduce,ui}.rs`, `crates/ai-host/src/lib.rs`, `app/src/assistant/update.rs` or `app/src/settings.rs` run in separate waves.
 
 ## Task Dependency Graph

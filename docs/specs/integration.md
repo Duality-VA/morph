@@ -579,3 +579,60 @@ repairs may Replace those same files within the same install; after the third
 failure the files stay and one error card names the folder. A view failure from
 a plugin installed by the open Conversation may offer
 `Send diagnostics to the assistant`.
+
+### 15.6 Known deviations from the MOR-27 implementation plan
+
+Three points shipped differently from `.kiro/specs/ai-panel/design.md`. Each is
+deliberate, and each has the reason it was needed. The requirement behind the
+behaviour is still met unless the row says otherwise.
+
+**1. The Permission_Gate runs in the wrapped `ToolEnvironment`, not in the
+adapter's `GateHook` (design D-AI-4, task 14.14).**
+
+`ProviderClient::run_turn` has two implementations: the private Rig adapter and
+`FakeModel`. Only the adapter has Rig hooks, so a gate inside `GateHook` would
+apply to exactly one of them. Requirement 19.4 and the property tests of 33.2
+require a `Fake_Model` Turn to obey the same policy — including that no file
+effect happens without a user event or an eligible grant — so the single policy
+point has to sit at the boundary both providers already cross. `agent::run`
+wraps the Shell's environment in `GatedEnvironment`, so every call decodes into
+typed arguments, asks the gate, awaits a card when the gate asks, and only then
+reaches the Shell. `AllowedCall` remains unconstructible outside the gate. The
+adapter's `GateHook` keeps its own job: it decodes the arguments and refuses a
+call that does not match its tool's struct, so a malformed call never reaches
+the gate or the Shell.
+
+**2. Approved Plans run on the Async_Runtime through `Vfs::start`, one
+operation at a time, instead of through the interactive Operation_Queue
+(Requirement 15.5).**
+
+A plan runs inside a tool call, which is answered on a `oneshot` from Tokio.
+The Operation_Queue's state machine is owned by the `Update_Function` and is
+driven by `Msg::Reply(OperationEvent)`; awaiting a queue-owned operation from
+the tool call would make `update/operations.rs` hold assistant plan state across
+an unbounded number of operation events and would keep the reply channel alive
+across them. That file is shared with MOR-26 and task 15.2 explicitly forbids
+changing it. `Vfs::start` is the same engine entry point the queue submits to,
+so the properties that matter still hold: one operation at a time in card order,
+each awaited to its summary, stop at the first failure with later rows NotRun,
+cancellation, the final Keep_Both name, and `This location has no Trash` for an
+unsupported Trash. The loss is presentational only: the status bar does not
+animate plan progress.
+
+**3. The privacy line is recorded and shown in Panel_Settings, but is not
+written inside the Step row (Requirement 20.1).**
+
+Requirements 20.2, 20.3 and 20.4 are met: the Shell adds one `PrivacyRecord`
+with the time, path, bytes, Connection label and Conversation title when a
+content-bearing result is sent, keeps it in memory, and the Privacy section
+lists the session newest first with the total. The Step row's text, however, is
+ownered by the provider adapter, which builds it from the tool *result* before
+the Shell can know the byte count. Writing `Sent <name> (<size>) to <Provider>`
+inside that row would need a second, assistant-specific mutation path from the
+Shell into the adapter's event stream. The record and its visible list were kept
+instead of adding that path.
+
+Two further notes that are not deviations but were found by the gates: a
+`gsk_` key containing `sk-` was redacted in two passes (Property 42 idempotency),
+and Windows reports `CreateNew` over an existing directory as ACCESS_DENIED,
+which now maps to `AlreadyExists`.
