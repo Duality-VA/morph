@@ -11,7 +11,11 @@ use engine_core::{ProviderId, VfsPath};
 use proptest::prelude::*;
 
 fn scope() -> VfsPath {
-    VfsPath::new(ProviderId::new("local"), "/tmp/work").expect("absolute")
+    VfsPath::new(
+        ProviderId::new("local"),
+        std::env::temp_dir().join("morph-ai-work"),
+    )
+    .expect("absolute")
 }
 
 proptest! {

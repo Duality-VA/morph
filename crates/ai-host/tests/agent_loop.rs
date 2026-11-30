@@ -39,8 +39,8 @@ fn conversation() -> Conversation {
 
 fn context() -> TurnContext {
     TurnContext {
-        scope: VfsPath::new(ProviderId::new("local"), "/tmp").expect("absolute path"),
-        display_path: "/tmp".to_owned(),
+        scope: VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path"),
+        display_path: std::env::temp_dir().display().to_string(),
         mode: Mode::Assist,
         platform: Platform::host(),
         selected_names: Vec::new(),
@@ -423,6 +423,14 @@ impl ToolEnvironment for Scripted {
     }
 }
 
+/// The folder an install test writes into, absolute on every host.
+fn plugins_root() -> String {
+    std::env::temp_dir()
+        .join("morph-ai-plugins")
+        .display()
+        .to_string()
+}
+
 fn plan_call() -> FakeScriptItem {
     FakeScriptItem::ToolCall {
         tool: "propose_plan".to_owned(),
@@ -689,7 +697,7 @@ async fn a_failed_load_feeds_diagnostics_back_and_repairs_without_a_new_card() {
     input.context.mode = Mode::Plugin;
     let environment = Arc::new(Scripted {
         decisions: Mutex::new(VecDeque::from([ApprovalDecision::Approve])),
-        ..Scripted::with_plugin("/tmp/plugins", &[])
+        ..Scripted::with_plugin(&plugins_root(), &[])
     });
     environment.install_failures.store(2, Ordering::SeqCst);
     input.environment = Arc::clone(&environment) as Arc<dyn ToolEnvironment>;
@@ -732,7 +740,7 @@ async fn the_fourth_failed_load_ends_with_one_error_card() {
     input.context.mode = Mode::Plugin;
     let environment = Arc::new(Scripted {
         decisions: Mutex::new(VecDeque::from([ApprovalDecision::Approve])),
-        ..Scripted::with_plugin("/tmp/plugins", &[])
+        ..Scripted::with_plugin(&plugins_root(), &[])
     });
     environment.install_failures.store(99, Ordering::SeqCst);
     input.environment = Arc::clone(&environment) as Arc<dyn ToolEnvironment>;
@@ -749,7 +757,7 @@ async fn the_fourth_failed_load_ends_with_one_error_card() {
     assert_eq!(errors.len(), 1, "exactly one error card after the limit");
     assert!(errors[0].message.contains("init.lua:3"));
     assert!(
-        errors[0].message.contains("/tmp/plugins"),
+        errors[0].message.contains(&plugins_root()),
         "the folder path"
     );
     assert_eq!(

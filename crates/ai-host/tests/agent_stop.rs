@@ -59,8 +59,8 @@ fn input(script: Vec<FakeScriptItem>) -> (TurnInput, Arc<FakeModel>) {
         changed_at_ms: 0,
     };
     let context = TurnContext {
-        scope: VfsPath::new(ProviderId::new("local"), "/tmp").expect("absolute path"),
-        display_path: "/tmp".to_owned(),
+        scope: VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path"),
+        display_path: std::env::temp_dir().display().to_string(),
         mode: Mode::Assist,
         platform: Platform::host(),
         selected_names: Vec::new(),

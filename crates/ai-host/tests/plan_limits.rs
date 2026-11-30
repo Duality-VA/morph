@@ -11,7 +11,11 @@ use proptest::prelude::*;
 use view_model::assistant::{Capability, Mode, PlanId};
 
 fn scope() -> VfsPath {
-    VfsPath::new(ProviderId::new("local"), "/tmp/work").expect("absolute")
+    VfsPath::new(
+        ProviderId::new("local"),
+        std::env::temp_dir().join("morph-ai-work"),
+    )
+    .expect("absolute")
 }
 
 proptest! {
@@ -41,7 +45,13 @@ proptest! {
         let mut operations = Vec::new();
         for index in 0..outside_count {
             operations.push(ai_host::tools::plan::PlanOperationArgs::Trash {
-                source: format!("/tmp/other/{index}"),
+                source: format!(
+                    "{}",
+                    std::env::temp_dir()
+                        .join("morph-ai-other")
+                        .join(index.to_string())
+                        .display()
+                ),
             });
         }
         for index in 0..3 {

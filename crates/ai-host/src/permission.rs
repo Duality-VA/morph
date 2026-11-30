@@ -374,7 +374,11 @@ mod tests {
     use engine_core::ProviderId;
 
     fn scope() -> VfsPath {
-        VfsPath::new(ProviderId::new("local"), "/tmp/work").expect("absolute")
+        VfsPath::new(
+            ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-work"),
+        )
+        .expect("absolute")
     }
 
     fn target(relative: &str) -> VfsPath {
@@ -417,7 +421,11 @@ mod tests {
             gate.decide(&access(Capability::ReadContents, target("a.txt"))),
             GateDecision::Allow(_)
         ));
-        let outside = VfsPath::new(ProviderId::new("local"), "/tmp/other").expect("absolute");
+        let outside = VfsPath::new(
+            ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-other"),
+        )
+        .expect("absolute");
         assert!(matches!(
             gate.decide(&access(Capability::ReadContents, outside)),
             GateDecision::Ask(_)

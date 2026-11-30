@@ -13,7 +13,11 @@ use proptest::prelude::*;
 use view_model::assistant::{ApprovalDecision, Mode, PlanId};
 
 fn scope() -> VfsPath {
-    VfsPath::new(ProviderId::new("local"), "/tmp/work").expect("absolute")
+    VfsPath::new(
+        ProviderId::new("local"),
+        std::env::temp_dir().join("morph-ai-work"),
+    )
+    .expect("absolute")
 }
 
 struct Failing {

@@ -312,7 +312,11 @@ mod tests {
     use engine_core::ProviderId;
 
     fn root() -> VfsPath {
-        VfsPath::new(ProviderId::new("local"), "/home/u/.config/morph/plugins").expect("absolute")
+        VfsPath::new(
+            ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-plugins"),
+        )
+        .expect("absolute")
     }
 
     fn package(id: &str) -> ProposePluginArgs {
