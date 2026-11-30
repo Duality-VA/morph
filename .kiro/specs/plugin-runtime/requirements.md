@@ -27,9 +27,20 @@ text described an obsolete model and is not kept for compatibility. `design.md`
 and `tasks.md` in this directory still describe that obsolete model until the
 design and task phases rewrite them.
 
+Requirements 18 to 31 extend this spec with Jira story MOR-26, "Integration:
+shipped plugins and POC acceptance" (slices P7 and P8, requirement P-017). They
+depend on MOR-21 (rendering, actions, scrapers), MOR-23 (templates), MOR-24
+(primitives and view-area states), and MOR-25 (the running app). The timeline
+plugin (P-018), the demo video, the GitHub mirror, and the submission write-up
+are out of scope. Observed results (acceptance, performance, gates) are recorded
+in the Completion_Report when the runs happen, never in this document.
+`design.md` and `tasks.md` do not yet cover Requirements 18 to 31.
+
 Some acceptance criteria make decisions that `plugin.md` leaves open. Each one is
 marked **(Addition A-n)** and listed in "Additions to plugin.md" at the end, so it
-can be folded into `plugin.md` or overruled there.
+can be folded into `plugin.md` or overruled there. A criterion that only restates
+a rule already settled in `plugin.md` or `view.md` cites that section instead and
+carries no A-n mark.
 
 ## Glossary
 
@@ -66,6 +77,26 @@ Terms specific to this spec:
 - **Diagnostic_Buffer**: the per-plugin ring buffer that holds the most recent 200 Diagnostics.
 - **Runtime_Diagnostics**: the Diagnostics that cannot be attributed to a valid Plugin_Id, such as an invalid manifest.
 - **RuntimeError**: the error type of `plugin.md` §15.
+
+Terms specific to Requirements 18 to 31 (MOR-26, integration):
+
+- **Frame**: the host-owned window parts around the view area (`view.md` §4).
+- **Public_API**: the Host API of `plugin.md` §11 together with the Sandbox of §12.
+- **API_Allowlist**: the set of global names that plugin code may read, made of the Sandbox's Lua globals and the Public_API namespaces. The names `_G` and `_ENV` are not in the API_Allowlist.
+- **Default_Explorer**: the shipped plugin in `plugins/default-explorer/` with the Views `details`, `tree`, and `icons`.
+- **Notes_Plugin**: the shipped plugin in `plugins/notes/` with the View `cards`.
+- **Demo_Fixtures**: the committed folders under `tests/fixtures/demo/`: the **Mixed_Fixture** (files of several types) and the **Notes_Fixture** (Markdown notes).
+- **Large_Fixture**: a listing of 10,000 entries that the Performance_Check generates in memory at test time. It creates no file on disk.
+- **Global_Scan_Test**: the test that scans the Lua sources of a shipped plugin for globals outside the API_Allowlist and for any reference to `_G` or `_ENV`. It is a defence-in-depth check; the Sandbox is what confines plugin code.
+- **Boundary_Scan_Test**: the test that scans the Rust sources under `crates/engine-core/src/` for plugin ids and content-type terms, and the Discovery, Worker, and Sandbox sources for the id `default-explorer`.
+- **Golden_Test**: a test that renders a shipped View for a Page_Description and compares the `ViewNode` JSON with an expected file.
+- **Page_Description**: a list kept in a Golden_Test with one record per Demo_Fixture entry (name, kind, size, and modification time), from which the Golden_Test builds the `DirectoryPage` it feeds to the Runtime.
+- **Repository_Root**: the directory that holds the workspace `Cargo.toml` and the `plugins/` and `tests/` directories. A test finds it from `CARGO_MANIFEST_DIR`, so a path under it keeps working when `cargo test` runs with the crate directory as the working directory.
+- **Tag_Group**: a group of the `cards` View whose id and title are the exact text of one tag.
+- **Performance_Check**: the release-only, ignored-by-default test that measures first content time and scroll frame time on the Large_Fixture.
+- **View_Switcher**: the frame control that lists the Views scoring above 0 for the current Location (`plugin.md` §8).
+- **Acceptance_Run**: one recorded execution of the POC acceptance steps of Requirement 28 on one platform, automated or manual.
+- **Completion_Report**: the written account of the story's observed results; observed results are recorded there and never in this document.
 
 ## Requirements
 
@@ -322,9 +353,239 @@ Terms specific to this spec:
 2. WHEN the story is reported done THEN `cargo test --workspace` SHALL have passed on Windows, run directly with cargo on a Windows development machine or through `tests/vm/windows/vm.sh test` from a Linux host.
 3. THE completion report SHALL state the observed result of each gate and the platform it ran on.
 
+### Requirement 18: The default-explorer package (P-017, P7)
+
+**User Story:** As a user, I want the default explorer to be a normal plugin with three views, so that the first thing I see is an ordinary file explorer and the plugin boundary has no privileged path.
+
+#### Acceptance Criteria
+
+1. THE Default_Explorer SHALL live in the Repository_Root's `plugins/default-explorer/` with a `plugin.toml` Manifest whose `id` is `default-explorer`, an `init.lua` Entry_Script, and its view modules under `views/`.
+2. THE Default_Explorer Manifest SHALL pass the Manifest_Parser and Discovery with no warning and no Runtime_Diagnostic.
+3. THE Default_Explorer SHALL declare exactly three Views, with the ids `details`, `tree`, and `icons` and the titles `Details`, `Tree`, and `Icons`. **(Addition A-45)**
+4. THE `details` View SHALL render the `ui.table` template with four columns, in this order: the fields `name`, `size`, `kind`, and `modified`, where the `kind` column carries the label "Type". The field reference `type` is not valid and SHALL NOT appear in the view definition.
+5. THE `tree` View SHALL render the `ui.tree` template.
+6. THE `icons` View SHALL render the `ui.grid` template.
+7. THE `matches` function of each Default_Explorer View SHALL return 1 for every Location.
+8. THE `details` View SHALL show the `size` and `modified` values as the Frame shows them, which the `ui.table` template does by field type (`view.md` §6.1), and SHALL make no `fmt.*` call for a column. The `fmt.*` namespace remains available to a View built from primitives (`plugin.md` §11).
+9. THE Default_Explorer SHALL provide a `README.md` that describes its three Views and states that it uses only the Public_API.
+
+### Requirement 19: The default explorer uses only the public API (P-017)
+
+**User Story:** As a maintainer, I want a test that proves the default explorer reaches nothing but the documented API, so that "no privileged path" is observed rather than asserted.
+
+#### Acceptance Criteria
+
+1. THE API_Allowlist SHALL consist of the Lua 5.4 globals and library members that the Sandbox provides (Requirement 7), except `_G` and `_ENV`, and the namespaces and functions of `plugin.md` §11.
+2. THE Global_Scan_Test SHALL scan every Lua source file under the Repository_Root's `plugins/default-explorer/` and SHALL collect every global name that the sources read or assign.
+3. IF the Global_Scan_Test finds a global name that is not in the API_Allowlist THEN THE Global_Scan_Test SHALL fail and name the file and the global name, and SHALL name the line where the implementation can report one. **(Addition A-37)**
+4. THE Global_Scan_Test SHALL treat a local variable, a function parameter, and a module-local name as non-global, and SHALL collect the global names read or assigned inside the body of every function the source defines, not only the names the chunk touches when it loads. Serving a chunk to `load` alone does not meet this criterion, because a function body runs only when it is called; the test SHALL use a source scan, or a scan that also calls each function. **(Addition A-37)**
+5. WHEN a Lua source file under the Repository_Root's `plugins/default-explorer/` assigns a global variable THEN THE Global_Scan_Test SHALL fail and name the file and the global name. **(Addition A-22)**
+6. THE Global_Scan_Test SHALL apply the same API_Allowlist and the same scanner to the Repository_Root's `plugins/notes/`.
+7. THE Discovery, Worker, and Sandbox code SHALL load the Default_Explorer through the same code path as a third-party Plugin, with no branch in any of those three components that tests for the Plugin_Id `default-explorer`. This criterion does not cover the app shell, whose "Use default explorer" fallback names the Plugin_Id.
+8. IF a Lua source file under the Repository_Root's `plugins/default-explorer/` or `plugins/notes/` contains the identifier `_G` or `_ENV` THEN THE Global_Scan_Test SHALL fail and name the file and the line. **(Addition A-37)**
+9. THE Boundary_Scan_Test of Requirement 28.4 SHALL scan the sources of the Discovery, Worker, and Sandbox components (`crates/plugin-host/src/discovery.rs`, `worker.rs`, and `sandbox.rs`) for the text `default-explorer` and SHALL fail if it appears in any of them, so that criterion 7 is observed rather than asserted.
+
+### Requirement 20: The notes package and its `matches` (P-017, P8)
+
+**User Story:** As a user, I want a folder of Markdown files to appear as notes without any configuration, so that Morph shows its purpose when I open the folder.
+
+#### Acceptance Criteria
+
+1. THE Notes_Plugin SHALL live in the Repository_Root's `plugins/notes/` with a `plugin.toml` Manifest whose `id` is `notes`, an `init.lua` Entry_Script, and its modules under `views/`.
+2. THE Notes_Plugin Manifest SHALL pass the Manifest_Parser and Discovery with no warning and no Runtime_Diagnostic.
+3. THE Notes_Plugin SHALL declare exactly one View, `cards`, with the title `Notes`. **(Addition A-45)**
+4. WHEN at least half of the entries in `ctx.sample` have `ext` equal to `md` THEN THE `matches` function of the `cards` View SHALL return 60.
+5. IF fewer than half of the entries in `ctx.sample` have `ext` equal to `md` THEN THE `matches` function of the `cards` View SHALL return 0.
+6. IF `ctx.sample` is empty THEN THE `matches` function of the `cards` View SHALL return 0, as the `plugin.md` §6 example does with `#ctx.sample > 0 and md * 2 >= #ctx.sample`.
+7. FOR ALL generated samples, THE `matches` function SHALL return 60 when the sample is not empty and twice the count of `md` entries is at least the sample size, and SHALL return 0 otherwise (metamorphic property over sample composition).
+8. THE Notes_Plugin SHALL provide a `README.md` that describes the `cards` View, the front matter it reads, and the 8 KiB read limit.
+
+### Requirement 21: The notes scraper (P-017, P-010, P8)
+
+**User Story:** As a user, I want each note's title, tags, and a short excerpt shown on its card, so that I can recognise a note without opening it.
+
+#### Acceptance Criteria
+
+1. THE Notes_Plugin scraper SHALL declare the fields `title` as `text`, `tags` as `list`, and `excerpt` as `text`, and SHALL declare a `version`.
+2. THE `wants` function of the scraper SHALL return true only for file entries whose `ext` is `md`, and SHALL perform no `fs` call.
+3. WHEN the scraper runs for an entry THEN THE scraper SHALL read at most the first 8 KiB (8,192 bytes) of that entry through `fs.read`.
+4. WHEN the read bytes, after dropping one leading UTF-8 byte order mark (EF BB BF) if present, begin with a `---` line and contain a later `---` line THEN THE scraper SHALL parse the YAML front matter between them for `title` and `tags`. A line ends with LF or CRLF, or at the end of the input, and the scraper SHALL NOT include a CR in any value it returns. **(Addition A-40)**
+5. THE scraper SHALL accept `tags` as a YAML inline list (`[a, b]`), as a YAML block list (`- a` lines), and as a single scalar value, which is one tag. **(Addition A-42)**
+6. WHEN front matter has a `title` whose value, with surrounding quotes and whitespace removed, is not empty THEN THE scraper SHALL return that value as the `title` field. IF that value is empty (a `title:` with no value, a whitespace-only value, or a quoted empty string) THEN THE scraper SHALL omit the `title` field, so that the host shows the entry name for that card (`view.md` §6.4). **(Addition A-46)**
+7. THE scraper SHALL return as `excerpt` the text of the first paragraph that follows the front matter, or the first paragraph of the read bytes when there is no front matter, with a leading `---` line dropped, Markdown heading markers removed and line endings normalised to LF, then truncated to the `text` field limit of `plugin.md` §9.1 at a UTF-8 character boundary, so that the cut does not depend on CRLF. **(Addition A-24)**
+8. IF the closing `---` line (with LF or CRLF ending, as in criterion 4) is not within the first 8 KiB THEN THE scraper SHALL return no `title` and no `tags` for that entry, SHALL treat the read bytes as body, and SHALL return the excerpt of that body. **(Addition A-24)**
+9. IF the read bytes end inside a multi-byte UTF-8 sequence THEN THE scraper SHALL drop the incomplete sequence and SHALL NOT return a malformed text value.
+10. IF the front matter is malformed or the file is empty THEN THE scraper SHALL return the fields it could determine, or `nil` when none, and SHALL NOT raise an error.
+11. IF `fs.read` returns `nil, err` THEN THE scraper SHALL return `nil` for that entry and SHALL NOT raise an error.
+12. THE scraper SHALL return at most 32 tags per entry, matching the `list` limit of `plugin.md` §9.1. IF a tag is longer than the `text` limit of 1 KiB (1,024 bytes) THEN THE scraper SHALL drop that tag and SHALL NOT truncate it. IF more than 32 tags remain after empty and oversize tags are dropped THEN THE scraper SHALL return the first 32 in the order in which they appear in the front matter. **(Addition A-47)**
+13. FOR ALL generated Markdown byte strings, THE scraper SHALL return either `nil` or a table whose values conform to the declared field types, and SHALL raise no Lua error (robustness property).
+14. FOR ALL generated front matter built from a title and a list of tags, THE scraper SHALL return the same `title` and `tags` for the inline-list and block-list spellings, and, when the list holds at most one tag, for the scalar spelling too (metamorphic property). **(Addition A-42)**
+15. FOR ALL generated Markdown byte strings of at most 4 KiB that contain no CR and do not begin with a UTF-8 byte order mark, THE scraper SHALL return the same field values for the byte string, for the same byte string with every LF replaced by CRLF, and for the byte string with one leading UTF-8 byte order mark added (metamorphic property). **(Addition A-40)**
+16. FOR ALL generated tag lists whose tags have byte lengths from 0 to 1,100 and whose count is from 0 to 40, THE scraper SHALL return the tags of the list that are not empty and not longer than 1,024 bytes, each unchanged and in the original order, limited to the first 32 of them (filter property). **(Addition A-47)**
+17. FOR ALL generated `title` values, THE scraper SHALL return a `title` field only when the value, with surrounding quotes and whitespace removed, is not empty, and every returned `title` SHALL be non-empty (invariant property). **(Addition A-46)**
+
+### Requirement 22: The notes cards view (P-017, P8)
+
+**User Story:** As a user, I want notes as cards grouped by tag, with a way to turn grouping off, so that I can see both the structure and the plain list.
+
+#### Acceptance Criteria
+
+1. THE `cards` View SHALL render the `ui.grid` template with a card per entry that shows the `title`, the `excerpt`, and the `tags` fields, and SHALL fall back to the entry name when `title` is absent (`view.md` §6.4).
+2. WHEN the `cards` View opens THEN THE `cards` View SHALL render with the grouping "by tag", as defined in criteria 10 to 12.
+3. THE `cards` View SHALL render two `ui.button` primitives, labelled "by tag" and "no grouping", above the grid, and SHALL give the button of the active grouping the style `primary` and the other button the style `secondary`. **(Addition A-43)**
+4. WHEN the user presses the "by tag" button THEN THE Runtime SHALL deliver the button's action to the `update` function of the `cards` View, and THE `cards` View SHALL re-render with the grouping "by tag" and the "by tag" button in the style `primary`.
+5. WHEN the user presses the "no grouping" button THEN THE Runtime SHALL deliver the button's action to the `update` function of the `cards` View, and THE `cards` View SHALL re-render as one grid that passes no `groups` property, so that the host draws no group header, with the "no grouping" button in the style `primary`. **(Addition A-43)**
+6. THE `cards` View SHALL keep the grouping choice in its view state, so that the choice survives scrape batches and store changes within the same View session.
+7. THE `cards` View SHALL use only the actions `action.open`, `action.select`, and plain action tables routed to `update` (`plugin.md` §10.2).
+8. THE `cards` View SHALL style every element through tokens (`plugin.md` §10.1) and SHALL name no literal color or pixel font size.
+9. WHEN scrape batches deliver fields after the first frame THEN THE `cards` View SHALL show cards without fields at once, in the trailing group `Other` while the grouping is "by tag" (the by-tag state always passes a `groups` list, empty until a tag is known), and SHALL add titles, excerpts, and tags as the batches finish, moving each card to its Tag_Group. **(Addition A-43)**
+10. WHILE the grouping is "by tag", THE `cards` View SHALL place each entry that has at least one tag in exactly one Tag_Group, namely the Tag_Group of the first of its tags in ascending byte order of the tag text, so that the host records no duplicate-group note (`view.md` §6.4). **(Addition A-36)**
+11. THE `cards` View SHALL use the exact tag text, compared case-sensitively and without further normalisation, as both the id and the title of a Tag_Group, so that the tags `Rust` and `rust` form two Tag_Groups. A tag whose text is empty SHALL NOT count as a tag. **(Addition A-36)**
+12. WHILE the grouping is "by tag", THE `cards` View SHALL pass its Tag_Groups to the grid in ascending byte order of their tag text and SHALL place entries without a tag in no group, so that the host collects them in its trailing group `Other` (`view.md` §6.4). A tag whose text is `Other` forms an ordinary Tag_Group at its alphabetical position, so it and the host's trailing group can both be titled `Other`; the plugin SHALL NOT rename either. **(Addition A-36)**
+13. FOR ALL generated sets of entries with tag lists, THE Tag_Groups of the `cards` View SHALL partition the tagged entries, with each tagged entry in exactly one Tag_Group and each entry without a tag in none, and SHALL be in ascending byte order of their ids (partition property).
+
+### Requirement 23: Demo fixtures
+
+**User Story:** As a judge, I want small, committed example folders, so that I can see both shipped plugins work on a clean checkout.
+
+#### Acceptance Criteria
+
+1. THE Demo_Fixtures SHALL live in the Repository_Root's `tests/fixtures/demo/` and SHALL consist of a Mixed_Fixture directory and a Notes_Fixture directory.
+2. THE Mixed_Fixture SHALL contain at least one subdirectory and files of at least four types among text, image, PDF, archive, source code, and Markdown, with fewer than half of the files being `.md`. **(Addition A-26)**
+3. THE Notes_Fixture SHALL contain at least six `.md` files and no other entry, of which at least three carry YAML front matter with a title and tags, at least one has no front matter, and at least two share a tag. **(Addition A-44)**
+4. THE Demo_Fixtures SHALL total less than 256 KiB of committed content. **(Addition A-27)**
+5. THE Demo_Fixtures SHALL contain no third-party copyrighted text or images and no file whose content includes a native absolute path.
+6. THE Demo_Fixtures SHALL be tracked in git, and no ignore rule SHALL exclude any of their files.
+7. THE tests that depend on the Demo_Fixtures SHALL either set the modification times they assert on or SHALL NOT assert on modification times. **(Addition A-28)**
+8. THE `.gitattributes` file SHALL contain the rule `tests/fixtures/demo/** text eol=lf` for the text fixtures and a `binary` rule for each binary extension the fixtures use (for example `tests/fixtures/demo/**/*.png binary`), so that a checkout with `core.autocrlf=true` reproduces the committed bytes for both text and binary files. **(Addition A-40)**
+
+### Requirement 24: Golden tests (§19)
+
+**User Story:** As a maintainer, I want each shipped view rendered to an expected `ViewNode` document, so that schema drift in a plugin or in the host shows up as a diff.
+
+#### Acceptance Criteria
+
+1. THE Golden_Tests of the shipped Views SHALL extend the existing golden harness (`crates/plugin-host/tests/golden.rs` and `plugin_host::print::canonical_json`), and FOR EACH of the Views `default-explorer.details`, `default-explorer.tree`, `default-explorer.icons`, and `notes.cards`, THE Golden_Test SHALL load the Plugin from the Repository_Root's `plugins/` through the Runtime, render a Page_Description, and compare the resulting `ViewNode` JSON document to an expected JSON file committed beside the test.
+2. THE Golden_Tests of the `default-explorer` Views SHALL use a Page_Description of the Mixed_Fixture, and THE Golden_Test for `notes.cards` SHALL use a Page_Description of the Notes_Fixture and SHALL render after the scraper has finished. THE Golden_Tests SHALL NOT take an entry's size or modification time from a directory listing, so that those values come from the Page_Description and not from the checkout; a listing SHALL be used only for the name check of criterion 11. WHEN the scraper reads an entry of the Notes_Fixture, THE `fs.read` call SHALL return the committed bytes of the file with the same name. **(Addition A-38)**
+3. THE Golden_Test for `notes.cards` SHALL include one expected document for the "by tag" state, which is the state when the View opens, and one for the "no grouping" state, reached by delivering the "no grouping" button action to `update`. THE "by tag" document SHALL list its groups in ascending byte order of tag text, SHALL list each tagged entry id in exactly one group, and SHALL list no entry without a tag in any group.
+4. WHEN the rendered JSON differs from the expected JSON THEN THE Golden_Test SHALL fail and show the differing path.
+5. THE Golden_Test SHALL serialise `ViewNode` values with sorted keys and a fixed indentation, so that the expected files are stable across Linux and Windows.
+6. THE expected documents SHALL contain no native path, no timestamp that depends on the test machine, and no value that depends on directory enumeration order.
+7. WHERE the environment variable `MORPH_UPDATE_GOLDEN` is set, THE Golden_Test SHALL write the rendered documents to the expected files instead of comparing. **(Addition A-29)**
+8. THE Golden_Tests SHALL run on both Linux and Windows against the same expected files.
+9. THE shipped-view expected files SHALL be exactly these five files in `crates/plugin-host/tests/golden/shipped/`: `default-explorer-details.json`, `default-explorer-tree.json`, `default-explorer-icons.json`, `notes-cards-by-tag.json`, and `notes-cards-no-grouping.json`. **(Addition A-38)**
+10. THE `.gitattributes` file SHALL contain the rule `crates/plugin-host/tests/golden/shipped/*.json text eol=lf`, because the existing rule `crates/plugin-host/tests/golden/*.json` matches only the single directory level.
+11. THE Golden_Tests SHALL include a check that the entry names of each Page_Description equal the sorted entry names found in the Demo_Fixture directory it describes, and that check SHALL NOT compare sizes or modification times. **(Addition A-38)**
+
+### Requirement 25: Boundary test (§17, §19)
+
+**User Story:** As a judge, I want proof that the default explorer has no privileged path, so that "every view is a plugin" is a fact about the build.
+
+#### Acceptance Criteria
+
+1. WHEN the app starts with Plugin_Roots that contain the Notes_Plugin but not the Default_Explorer and the Mixed_Fixture is opened, THE app SHALL show the view-area state "No views available for this folder" (`view.md` §5.2).
+2. WHEN the app starts with one Plugin_Root that is an empty temporary directory, THE app SHALL show the view-area state "No views available for this folder" for every Location.
+3. WHILE the view area shows "No views available for this folder", THE app SHALL keep the toolbar, the path bar, the places sidebar, and the status bar working.
+4. WHILE the view area shows "No views available for this folder", THE app SHALL complete navigation to another folder, going back, going forward, and going up.
+5. THE boundary test SHALL run through the same app wiring (MOR-25) as the product, with only the Plugin_Roots changed.
+6. THE boundary test SHALL leave the Repository_Root's `plugins/default-explorer/` in the repository, by building its Plugin_Roots in a temporary directory that holds copies of the other plugins from the Repository_Root's `plugins/`. **(Addition A-30)**
+
+### Requirement 26: Performance check (view.md §8.1)
+
+**User Story:** As a maintainer, I want measured numbers for a 10,000-entry folder, so that the performance budgets are observed rather than assumed.
+
+#### Acceptance Criteria
+
+1. THE Performance_Check SHALL generate the 10,000 entries of the Large_Fixture in memory at test time, SHALL create no file for them on disk, and SHALL commit no generated entry.
+2. THE Performance_Check SHALL open the Large_Fixture with the `default-explorer.details` View.
+3. THE Performance_Check SHALL measure the first content time with the app e2e driver (`crates/app/tests/e2e`), as the `Instant` elapsed from the driver's delivery of the first listing page to the first driver state in which `AppState::template` is `Some` and its Display_Order is non-empty, with the default render spacing, and SHALL compare it with the 100 ms budget of `view.md` §8.1. This is the seam `crates/app/tests/e2e/views.rs` already uses; the measurement SHALL NOT require a public accessor for `TemplateState`'s `TemplateSpec`. **(Addition A-39)**
+4. THE Performance_Check SHALL measure the scroll frame time of the 10,000-entry table by the same headless procedure as `scroll_frame_10000_under_budget` in `crates/view-host/tests/template_performance.rs` — build and draw one frame per scroll offset — applied to the `TemplateSpec` built from the `default-explorer.details` `ViewNode` and not to that test's synthetic table, and SHALL compare it with the 16 ms budget of `view.md` §8.1. **(Addition A-39)**
+5. THE Performance_Check SHALL print each measured value, its unit, its budget, the build profile, and the platform.
+6. IF a measured value exceeds its budget THEN THE Performance_Check SHALL list that budget with its measured value in its output and in the completion report, and THE Performance_Check SHALL leave the budget unchanged.
+7. WHEN the Performance_Check finishes THEN THE completion report SHALL record the measured values and the machine that produced them, and THE requirements SHALL record no measured value. **(Addition A-31)**
+8. THE Performance_Check SHALL make no assertion about the order of the generated entries.
+9. THE Performance_Check SHALL be marked `#[ignore]` with a reason that names a command scoped to its own test target, of the form `cargo test --release -p <package> --test <target> -- --ignored`, so that `cargo test --workspace` does not run it. The reason SHALL NOT name a bare `cargo test --release -- --ignored`, which also runs `cross_volume_move_manual` in `crates/engine-platform-linux/tests/linux_ops.rs` and `crates/engine-platform-windows/tests/operations.rs`, and those panic when `MORPH_XVOL_DIR` is unset. **(Addition A-35)**
+
+### Requirement 27: Automatic view selection and switching (P-005, P-006)
+
+**User Story:** As a user, I want Morph to open a notes folder as notes and an ordinary folder as a normal explorer, and to keep my manual choice, so that the right view appears without configuration.
+
+#### Acceptance Criteria
+
+1. WHEN the Notes_Fixture is opened with both shipped plugins loaded and no remembered choice, THE app SHALL select the View `notes.cards`.
+2. WHEN the Mixed_Fixture is opened with both shipped plugins loaded and no remembered choice, THE app SHALL select the View `default-explorer.details`.
+3. WHEN the Notes_Fixture is open, THE View_Switcher SHALL list `notes.cards` first, because it scores 60 and each Default_Explorer View scores 1, and then the three Default_Explorer Views in the order the host uses for equal scores: `default-explorer.details`, `default-explorer.icons`, then `default-explorer.tree`, by `<plugin-id>.<view-id>` text ascending (`plugin.md` §8.2 and §8.3.2).
+4. WHEN the user chooses a View in the View_Switcher for a Location, THE app SHALL show that View and SHALL remember the choice for that Location for the rest of the session.
+5. WHEN the user leaves a Location after choosing a View and returns to it in the same session, THE app SHALL show the remembered View.
+6. WHEN the user chooses a View in one Location, THE app SHALL leave the remembered choice of every other Location unchanged.
+7. THE selection tests SHALL run through the Runtime and the view registry with the shipped plugins from `plugins/`, and SHALL use no stand-in plugins.
+
+### Requirement 28: POC acceptance (product.md, hackathon.md)
+
+**User Story:** As the project owner, I want the credibility checks of `product.md` observed on both platforms, so that the submission claims only what was seen working.
+
+#### Acceptance Criteria
+
+1. WHEN the app is started on Linux and on Windows, THE app SHALL open a real window, open a real folder, and list its real files, as observed in an Acceptance_Run on each platform.
+2. THE Acceptance_Run SHALL show that the Default_Explorer is a Lua Plugin that is discovered and loaded through the Runtime, and that the Global_Scan_Test passes for it.
+3. THE Acceptance_Run SHALL show that the Notes_Plugin is a separate Plugin directory, and that its `cards` View looks different from the three Default_Explorer Views.
+4. THE Boundary_Scan_Test SHALL scan every `.rs` file under `crates/engine-core/src/`, ignoring any `#[cfg(test)]` module, and SHALL NOT scan `crates/engine-core/tests/` or any manifest. THE Boundary_Scan_Test SHALL fail on any occurrence, as a whole word and ignoring ASCII case, of a shipped Plugin_Id or of the terms `notes`, `front_matter`, `markdown`, and `tag`. THE Boundary_Scan_Test SHALL also scan the Discovery, Worker, and Sandbox sources (`crates/plugin-host/src/discovery.rs`, `worker.rs`, and `sandbox.rs`), ignoring any `#[cfg(test)]` module, for the text `default-explorer` and SHALL fail if it appears in any of them. **(Addition A-32)**
+5. THE app SHALL support multi-select with the keyboard and the pointer in the `details`, `tree`, `icons`, and `cards` Views.
+6. WHEN the user copies, cuts, and pastes the selection from the Frame, THE app SHALL copy or move the entries into the target folder, as observed in an Acceptance_Run.
+7. WHEN the user renames an entry from the Frame, THE app SHALL rename it on disk.
+8. WHEN the user creates a new folder from the Frame, THE app SHALL create it on disk.
+9. WHEN the user sends the selection to the Trash from the Frame, THE app SHALL move the entries to the Trash of the platform.
+10. WHEN the user permanently deletes the selection from the Frame after confirming, THE app SHALL remove the entries from disk.
+11. THE file operations of criteria 6 to 10 SHALL work in the same way while each of `details`, `tree`, `icons`, and `cards` is the active View, because the Frame performs them (`plugin.md` §21, D1 and D2).
+12. THE automated parts of the Acceptance_Run SHALL run on Windows directly with cargo on a Windows development machine or, from a Linux host, through `tests/windows/windows-test.mjs` or `tests/vm/windows/vm.sh`, and on Linux with cargo.
+13. THE Windows Recycle Bin tests SHALL run with the `--trash` option only when the change touches Windows trash code (`AGENTS.md`).
+14. THE completion report SHALL record each observed Acceptance_Run result with its platform and its date, and THE requirements SHALL record none of them.
+15. IF an Acceptance_Run step cannot be run or fails THEN THE completion report SHALL state that step as not observed or failed.
+16. THE app SHALL build and launch from a clean checkout with `cargo run -p morph` in the debug profile, which finds the shipped plugins in the repository `plugins/` directory (`crates/app/src/config.rs`). **(Addition A-41)**
+
+### Requirement 29: README status and getting started
+
+**User Story:** As a judge, I want the README to describe the working app and how to run it, so that I can build and launch it from a clean checkout.
+
+#### Acceptance Criteria
+
+1. THE root `README.md` "Project status" section SHALL describe what the app does now, the shipped plugins, and the platforms on which it was observed to run.
+2. THE root `README.md` "Getting started" section SHALL list the prerequisites and the commands that build and launch the app on Linux and on Windows, and SHALL give `cargo run -p morph` (debug profile) as the launch command for the shipped plugins. **(Addition A-41)**
+3. THE root `README.md` SHALL state that the timeline plugin, the demo video, the GitHub mirror, and the submission write-up are not part of this change.
+4. THE root `README.md` SHALL describe each capability as working only after an Acceptance_Run or an automated test has observed it, and SHALL mark every other capability as planned.
+5. THE root `README.md` SHALL link to `plugins/default-explorer/README.md`, `plugins/notes/README.md`, and `docs/specs/plugin.md`.
+6. THE Acceptance_Run SHALL run the "Getting started" commands on a clean checkout.
+7. THE root `README.md` SHALL list as a known limitation that release builds and packages (`cargo build --release -p morph` and `make package`) contain no shipped plugins, because the repository `plugins/` path is searched in debug builds only and the package holds only the binary; such a build finds the shipped plugins only when a `plugins/` directory is placed beside the executable. A copy step is not part of this change. **(Addition A-41)**
+
+### Requirement 30: Property-test evidence
+
+**User Story:** As a hackathon author, I want a record of the property test that caught a bug unit tests missed, so that the Kiro usage write-up cites a real case.
+
+#### Acceptance Criteria
+
+1. THE completion report SHALL name at least one property test from the stories MOR-17 to MOR-25 that failed on a defect which the existing unit tests had not caught, or SHALL state that none was found.
+2. WHEN a property test is named, THE completion report SHALL give the test's file and name, the shrunk failing input that `proptest` printed, the defect, the commit that fixed it, and the unit tests that existed at that time.
+3. THE evidence SHALL come from `proptest` regression files, commit history, spec notes, or a replay of the defect, and THE completion report SHALL cite which of these it used.
+4. IF the evidence for a candidate cannot be confirmed THEN THE completion report SHALL list the candidate as unconfirmed and SHALL NOT use the candidate as the named case.
+5. THE evidence SHALL be recorded in a file under `docs/references/` that the completion report names, that `docs/references/README.md` lists, and that `AGENTS.md` links in its "References" section. **(Addition A-34)**
+
+### Requirement 31: Quality gates for the integration story
+
+**User Story:** As a maintainer, I want the integration story to count as done only when the workspace gates pass on both platforms with the shipped plugins in place, so that nothing is claimed that was not observed.
+
+#### Acceptance Criteria
+
+1. WHEN the integration story is reported done THEN `cargo fmt --all` (leaving no diff), `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` SHALL have passed on Linux.
+2. WHEN the integration story is reported done THEN `cargo fmt --all` (leaving no diff), `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` SHALL have passed on Windows, run directly with cargo on a Windows development machine or through `tests/windows/windows-test.mjs` or `tests/vm/windows/vm.sh`.
+3. THE Golden_Tests, the Global_Scan_Test, the Boundary_Scan_Test, the boundary test, and the selection tests SHALL be part of `cargo test --workspace`.
+4. THE Performance_Check SHALL be ignored by default and SHALL NOT run as part of `cargo test --workspace`, and the README and the test's module documentation SHALL give the literal scoped command for the release-profile run, not a form with placeholders, and SHALL NOT give a bare `cargo test --release -- --ignored`, for the reason in Requirement 26.9. **(Addition A-35)**
+5. THE completion report SHALL state the observed result of each gate and the platform it ran on, and SHALL state the result of the release-profile Performance_Check run or state that it was not observed.
+6. THE shipped plugins and the Demo_Fixtures SHALL add no crate to the workspace and no dependency to any `Cargo.toml`.
+7. THE `.kiro/` directory and every file under it SHALL remain tracked in git.
+
 ## Out of scope
 
-These items belong to later stories. Do not add them to MOR-19.
+These items are outside Requirements 1 to 17 (MOR-19). The row that names MOR-26 is the subject of Requirements 18 to 31 of this spec. Every other row is out of scope for this story and is not added here.
 
 | Item | Owner |
 |---|---|
@@ -336,10 +597,14 @@ These items belong to later stories. Do not add them to MOR-19.
 | Templates, primitives, tokens, the frame, the failure card, the diagnostics panel UI | MOR-22, MOR-23, MOR-24 |
 | Choosing the Plugin_Roots (bundled and user directories) and wiring the Runtime into the app | MOR-25 |
 | A startup or `require` timeout/watchdog for plugin source on slow or hung network shares (reads of plugin source are blocking and outside every Budget) | MOR-25 |
-| Shipped plugins `default-explorer`, `notes`, `timeline` | MOR-26 |
+| Shipped plugins `default-explorer` and `notes`, demo fixtures, golden, boundary, and performance tests, and POC acceptance (Requirements 18 to 31) | MOR-26 |
+| Shipped plugin `timeline` (P-018, P9), the demo video, the GitHub mirror, and the submission write-up | Not part of MOR-26 |
+| Copying the shipped plugins into release builds and packages (`make package` ships only the binary); Requirement 29.7 records the limitation | Not scheduled |
 | Should items: auto-reload on file change (P-015), persisted view choice (P-007), visible-first scraping (P-011), deprecation warnings (P-016) | Future, not scheduled |
 
 ## Traceability
+
+The first table maps the MOR-19 acceptance criteria to Requirements 1 to 17. The second maps the `plugin.md` §18 ids to the requirements of the whole spec, including the MOR-26 rows P-017, P-005, P-006, and P-010. The third maps the MOR-26 acceptance criteria to Requirements 18 to 31.
 
 | MOR-19 acceptance criterion | Requirements |
 |---|---|
@@ -363,11 +628,28 @@ These items belong to later stories. Do not add them to MOR-19.
 | P-012 Budgets | 9, 10 |
 | P-013 Diagnostics | 10, 11 |
 | P-014 Reload | 13 |
+| P-017 Ship `default-explorer` and `notes` (slices P7, P8) | 18, 19, 20, 21, 22 |
+| P-005, P-006 View choice and session memory (verified with shipped plugins) | 27 |
+| P-010 Scrapers (exercised by `notes`) | 21 |
+
+| MOR-26 acceptance criterion | Requirements |
+|---|---|
+| `default-explorer`: manifest, `init.lua`, `views/` modules, three views, `matches` returns 1, public API only, README | 18, 19 |
+| Test scans default-explorer Lua sources for globals outside the API (defence in depth; the Sandbox confines the code), and the three plugin-host components for the id | 19, 28.4 |
+| `notes`: `matches` 60 at half `.md`, scraper with front matter and excerpt within 8 KiB, grid of cards by tag (one group per entry, first tag in byte order), buttons through `update`, README | 20, 21, 22 |
+| Demo fixtures (mixed folder, notes folder), small enough to commit, line endings pinned | 23 |
+| Golden tests: each shipped view to expected `ViewNode` JSON (five expected files) | 24 |
+| Boundary test: no `default-explorer`, "No views available for this folder", frame works | 25 |
+| Performance check: 10,000 entries against `view.md` §8.1, release-only, missed budgets listed with values | 26, 31.4 |
+| Auto selection: notes folder to `notes.cards`, mixed folder to `default-explorer.details`, switcher offers both, choice kept for the session | 27 |
+| POC acceptance on Linux and Windows; engine-core knows no content type and the three plugin-host components name no `default-explorer` branch; frame file operations; README status, getting started, and the release-build limitation | 28, 29 |
+| Property-test evidence from MOR-17 to MOR-25 | 30 |
+| fmt, clippy, and test pass on Linux and Windows | 31 |
 
 ## Additions to plugin.md
 
 These decisions are not in `docs/specs/plugin.md`. They should be added to it, or
-overruled there, before MOR-19 merges.
+overruled there, before MOR-26 merges.
 
 | # | Addition | Reason |
 |---|---|---|
@@ -391,3 +673,37 @@ overruled there, before MOR-19 merges.
 | A-18 | The sandbox also removes `string.dump`, `collectgarbage`, `rawset`, `rawget`, and `warn` | `string.dump` produces bytecode; `collectgarbage` distorts the memory budget; `rawset`/`rawget` bypass the locked `host`/`log` metatables; `warn` is a free output channel that would bypass diagnostics (design N7) |
 | A-19 | Entry and module source files over 1 MiB are refused | The host reads source outside Lua's memory accounting, so the read needs its own cap (design N13) |
 | A-20 | `require` module names and the manifest `entry` must match the on-disk letter case of the file and its directories | Case-insensitive file systems such as Windows' would load `views/cards.lua` for `require("Views.Cards")` (or `init.lua` for `entry = "Init.lua"`), and the same plugin would fail on Linux; an exact match keeps plugins portable and stops one file being cached under two names |
+
+Additions for MOR-26 (Requirements 18 to 31):
+
+| # | Addition | Reason |
+|---|---|---|
+| A-22 | The Global_Scan_Test fails on any global assignment in a shipped plugin | Plugins share one Lua state per plugin; a stray global is a hidden channel between modules and a typo hazard |
+| A-24 | `excerpt` is the first paragraph, heading markers removed, line endings normalised to LF, cut to the 1 KiB `text` limit; when the front matter has no closing delimiter, the whole read is body with a leading `---` line dropped | §9.1 fixes the limit and the story names the excerpt but not its shape; the unclosed case needs a body start so the excerpt is defined |
+| A-26 | The Mixed_Fixture has fewer than half `.md` files and at least four file types | Guarantees `matches` returns 0 for `notes.cards` and the folder is visibly mixed |
+| A-27 | Demo_Fixtures total under 256 KiB | "Small enough to commit" needs a number a test can check |
+| A-28 | Tests set fixture modification times or do not assert on them | Git does not preserve modification times, so goldens would differ per checkout |
+| A-29 | `MORPH_UPDATE_GOLDEN` regenerates expected documents | Keeps schema changes reviewable as diffs instead of hand edits |
+| A-30 | The boundary test builds its Plugin_Roots in a temporary directory | The repository keeps `plugins/default-explorer/`, so removal is simulated and nothing is deleted |
+| A-31 | Measured performance values live in the Completion_Report, not in the requirements | Results must be observed when the run happens |
+| A-32 | The Boundary_Scan_Test scans `crates/engine-core/src/` for plugin ids and the terms `notes`, `front_matter`, `markdown`, and `tag`, and the Discovery, Worker, and Sandbox sources for `default-explorer` | Turns "engine-core knows no content type" and "no privileged path" into checks; the term list may be extended. `crates/engine-core/tests/unsafe_policy.rs` already says "reparse tag" for a Windows filesystem concept, so tests are outside the scan |
+| A-34 | Property-test evidence is a file under `docs/references/`, listed in `docs/references/README.md` and linked from `AGENTS.md` | The hackathon write-up needs a citable source in the repository, and `docs/references/README.md` asks that new references are surfaced in `AGENTS.md` |
+| A-35 | The Performance_Check is release-only and ignored by default, runs with a command scoped to its own test target (`cargo test --release -p <package> --test <target> -- --ignored`), and generates its 10,000 entries in memory at test time | The existing 10,000-entry checks in `crates/view-host/tests/template_performance.rs` follow the ignore pattern; debug timings mean nothing, and 10,000 file creations would slow every `cargo test --workspace` run. A bare `cargo test --release -- --ignored` also runs the two `cross_volume_move_manual` tests, which panic without `MORPH_XVOL_DIR` |
+| A-36 | The `cards` grouping places each entry in the group of its first tag in ascending byte order. The tag's exact text, case-sensitive, is the group id and title. Groups are in ascending byte order, and untagged entries fall into the host's trailing `Other` group. An empty tag is not a tag, and a tag spelled `Other` is an ordinary group | `view.md` §6.4 allows one group per entry and records a diagnostic for a duplicate, so a multi-tag note needs a rule. Exact text keeps `Rust` and `rust` apart without a normalisation rule, and a fixed order makes the "by tag" golden deterministic |
+| A-37 | The Global_Scan_Test is defence in depth, and the shipped Lua sources reference neither `_G` nor `_ENV`. The scan covers function bodies, and it names the line only when its implementation can report one | The Sandbox removes only `dofile`, `loadfile`, `load`, `collectgarbage`, `rawset`, `rawget`, `warn`, and `string.dump`, so `_G` and `_ENV` stay reachable and `_G["f".."s"]` would pass any static scan. A load-only `_ENV` proxy misses every call inside a function body, which is where the API use lives. The Sandbox is the guarantee, and the scan catches mistakes in first-party code |
+| A-38 | The shipped-view goldens extend the existing harness, build their `DirectoryPage` from a Page_Description instead of listing the fixture folder, read committed bytes for `fs.read`, and consist of five files in `tests/golden/shipped/` | A listing would carry checkout-dependent modification times (see A-28) and, under a CRLF checkout, different sizes, and a name check keeps the description in step with the folder |
+| A-39 | First content time is measured with the app e2e driver, and scroll frame time with the headless renderer procedure of `template_performance.rs` applied to the plugin's `TemplateSpec` | The Performance_Check needs an instrument that runs without a window; both exist in the repository. The e2e seam is `AppState::template` with a non-empty Display_Order, and the scroll procedure must run on the shipped definition rather than on the test's synthetic table |
+| A-40 | The Demo_Fixtures are pinned to LF in `.gitattributes`, binary fixtures are marked `binary`, and the notes scraper tolerates CRLF line endings and a leading UTF-8 byte order mark | `core.autocrlf=true` on the developer machine would change fixture bytes and sizes, and editors on Windows add a byte order mark; a `text` rule on a binary file corrupts it on `git add` |
+| A-41 | The documented launch command is `cargo run -p morph` in the debug profile, and the README lists the release and package limitation | `crates/app/src/config.rs` searches the repository `plugins/` path under `debug_assertions` only, and `make package` ships only the binary, so those builds find no shipped plugins unless a `plugins/` directory sits beside the executable |
+| A-42 | The `notes` scraper accepts `tags` as an inline list, a block list, or a scalar, and the scalar spelling is compared only for a list of at most one tag | §9.1 declares `tags` as a `list` but not its YAML spellings; a scalar cannot express two tags, so the metamorphic check compares it only where it is expressible |
+| A-43 | The `cards` buttons are labelled `by tag` and `no grouping`; the `no grouping` state passes no `groups` property, while the by-tag state always passes a list, empty until a tag is known | The ticket names the two modes; `plugin.md` §6's example uses different labels and a folder mode, so the shipped plugin overrides it. `groups = nil` draws no header while `groups = {}` draws the host's `Other` header (`view.md` §6.4) |
+| A-44 | The Notes_Fixture holds only `.md` files | `matches` returns 60 only when at least half the sample is `.md`; allowing other entries could drop the fixture below half and defeat Requirement 27.1 |
+| A-45 | The shipped Views have the titles `Details`, `Tree`, `Icons`, and `Notes` | `title` is required and the View_Switcher shows it, and neither the ticket nor `plugin.md` gives the four titles |
+| A-46 | The `notes` scraper omits `title` when the value is empty after removing quotes and whitespace | The host shows the entry name only for an absent field: `crates/view-host/src/template/widget.rs` falls back for `CellContent::Empty`, and a `Text("")` value gives a blank tile title (`view.md` §6.4, Q6). Omitting the field lets the existing fallback apply without a host change |
+| A-47 | The `notes` scraper drops a tag longer than 1 KiB instead of truncating it, drops empty tags, and keeps the first 32 remaining tags in front-matter order | Truncation could turn two distinct long tags into one text, or into a tag that equals a shorter real tag, which breaks the exact-text grouping rule (A-36). Dropping before counting keeps the 32-tag limit independent of discarded values |
+
+A-21, A-23, A-25, and A-33 are withdrawn: each restated a rule that `plugin.md` or
+`view.md` already settles (`plugin.md` §11 for `fmt`, the §6 example for an empty
+`ctx.sample`, `view.md` §6.4 for the title fallback, and `plugin.md` §21 D1 and D2
+for the Frame owning file operations). The criteria cite those sections, and the
+numbers are not reused.

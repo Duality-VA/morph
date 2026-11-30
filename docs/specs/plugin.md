@@ -536,7 +536,7 @@ pub enum RuntimeError {
 
 | Plugin | Views | Demonstrates | Priority |
 |---|---|---|---|
-| `default-explorer` | `details` (table: name, size, type, modified), `tree`, `icons` (grid) | The default experience, built only from the public API. `matches` returns 1 | Must |
+| `default-explorer` | `details` (table: name, size, `kind` labelled "Type", modified), `tree`, `icons` (grid) | The default experience, built only from the public API. `matches` returns 1 | Must |
 | `notes` | `cards`: Markdown files as cards (title, excerpt, tags from YAML front matter), grouped by tag | A scraper, custom primitives, custom actions, and automatic selection by `matches` | Must |
 | `timeline` | `months`: entries grouped by modified month, with a per-month density bar | Grouping without a scraper | Should |
 
