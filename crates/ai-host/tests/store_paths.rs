@@ -3,8 +3,6 @@
 //! Feature: ai-panel, Property 41: Store paths never escape the DataDirectory
 //! **Validates: Requirements 27.12**
 
-use std::path::Path;
-
 use ai_host::chat_store::ChatStore;
 use ai_host::redact::Redactor;
 use proptest::prelude::*;
