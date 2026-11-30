@@ -316,7 +316,7 @@ Terms specific to Requirements 18 to 31 (MOR-26, integration):
 
 #### Acceptance Criteria
 
-1. THE `plugin-host` crate SHALL depend only on `engine-core`, `mlua`, `thiserror`, `toml`, and `tokio`, each declared with `workspace = true`, plus dev-dependencies, and SHALL NOT depend on `iced`, `view-host`, or `app`.
+1. THE `plugin-host` crate SHALL depend only on `engine-core`, `view-model`, `mlua`, `thiserror`, `toml`, and `tokio`, each declared with `workspace = true`, plus dev-dependencies, and SHALL NOT depend on `iced`, `view-host`, or `app`.
 2. THE `plugin-host` crate SHALL use the workspace `tokio` pin with default features off and only the features it needs, including `sync`.
 3. THE public API of `plugin-host` SHALL expose no `mlua` type, no raw platform handle, and no open file descriptor.
 4. THE `plugin-host` crate SHALL contain no `unsafe` code.

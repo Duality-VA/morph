@@ -1418,7 +1418,8 @@ repository root
     notes/              only .md files                      (Notes_Fixture)
   crates/plugin-host/tests/
     golden/shipped/*.json   five expected ViewNode documents
-    shipped_golden.rs       Golden_Tests over the shipped plugins
+    golden.rs               Golden_Tests over the shipped plugins
+    golden_support/         Page_Description, fixture Vfs, golden helpers
     global_scan.rs          Global_Scan_Test (defence in depth)
     notes_plugin.rs         property tests for the notes matches/scraper/grouping
   crates/engine-core/tests/
@@ -1672,12 +1673,12 @@ and `utf8`.
 
 ### The cards view (Req 22)
 
-`init` returns `{ group = "by-tag" }` (Requirement 22.2). `render(state, data)`
+`init` returns `{ group = "tag" }` (Requirement 22.2). `render(state, data)`
 returns a `ui.column` of a `ui.row` of two `ui.button`s above one `ui.grid`:
 
 ```lua
 render = function(state, data)
-    local by_tag = state.group == "by-tag"
+    local by_tag = state.group == "tag"
     return ui.column {
         ui.row {
             ui.button { label = "by tag",      style = by_tag and "primary" or "secondary",
@@ -1701,7 +1702,7 @@ end
   button is `primary`, the other `secondary` (22.3, A-43). `ButtonStyle` has exactly
   `primary`/`secondary`/`ghost` (`convert/elements.rs`), so no new token is needed.
 - `update(state, action, data)` handles the plain action `{ type = "group", by }`:
-  it sets `state.group` and returns it (22.4, 22.5). The action is routed to
+  it sets `state.group = action.by` and returns it (22.4, 22.5). The action is routed to
   `update` because its `type` is not `host.*` (`plugin.md` §10.2; `delivery.rs`
   `deliver_action`). The by-tag state passes a `groups` list; the no-grouping state
   passes **no** `groups` property (grid `groups = nil`), so the host draws no group
@@ -1792,8 +1793,9 @@ does not rewrite its bytes. If the fixtures gain another binary extension, a mat
 The shipped-view goldens extend the existing harness
 (`crates/plugin-host/tests/golden.rs` and `plugin_host::print::canonical_json`,
 which prints a `ViewNode` with sorted keys, two-space indent and `\n` line ends,
-24.5). A new `crates/plugin-host/tests/shipped_golden.rs` loads each shipped plugin
-from the Repository_Root's `plugins/` through the Runtime (as `golden.rs` does),
+24.5). The existing `crates/plugin-host/tests/golden.rs`, extended with a
+`golden_support/` module, keeps the fixture test and adds the shipped-plugin cases:
+each loads the plugin from the Repository_Root's `plugins/` through the Runtime,
 renders a Page_Description, and compares `canonical_json(&node)` to a committed file
 (24.1).
 
@@ -2124,7 +2126,7 @@ group.
 
 ## MOR-26 testing strategy
 
-- **Shipped-plugin goldens** (`crates/plugin-host/tests/shipped_golden.rs`): five
+- **Shipped-plugin goldens** (`crates/plugin-host/tests/golden.rs` + `golden_support/`): five
   golden `ViewNode` documents, Page_Description inputs, a name check, and
   `MORPH_UPDATE_GOLDEN` regeneration (Req 24).
 - **Global scan** (`crates/plugin-host/tests/global_scan.rs`): the static Lua scan of
