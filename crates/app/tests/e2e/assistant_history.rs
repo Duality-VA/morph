@@ -154,5 +154,35 @@ fn a_saved_conversation_is_redacted_reopened_renamed_and_deleted() {
     assert_eq!(driver.state().frame.assistant.history.confirming, Some(id));
     send(&mut driver, PanelMessage::HistoryDelete(id));
     driver.wait_until(|state| state.frame.assistant.history.rows.is_empty());
-    assert!(chats(&driver).is_empty(), "the file is gone");
+
+    // The rows are empty; the directory must be too. The message names what is
+    // left, because a leftover whose name is not a UUID would be invisible to
+    // `ChatStore::list` and would only show up here.
+    let left = chats(&driver);
+    let listing: Vec<String> = left
+        .iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("<non-utf8>");
+            let bytes = std::fs::read(path).unwrap_or_default();
+            let head: String =
+                String::from_utf8_lossy(&bytes[..bytes.len().min(60)]).replace('\n', " ");
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            let looks_like_uuid = stem.len() == 36 && stem.split('-').count() == 5;
+            format!(
+                "{name} (uuid={looks_like_uuid}, {} bytes, {head:?})",
+                bytes.len()
+            )
+        })
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the file is gone; left in {}: {listing:?}",
+        driver.data_root().join("chats").display()
+    );
 }

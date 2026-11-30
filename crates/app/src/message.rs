@@ -318,12 +318,59 @@ impl Reply {
     ///
     /// The headless harness uses it to know when the shell is idle: a watch
     /// yields its `WatchOpened` and then any number of `WatchEvent` values and
-    /// one `WatchEnded`, while every other Command yields exactly one reply.
+    /// one `WatchEnded`, while every other Command yields exactly one terminal
+    /// reply.
+    ///
+    /// So a Command that reports more than once must have exactly one terminal
+    /// reply among them. `AssistantHistoryOpen` reports the opened conversation
+    /// first and then the reloaded History list; only the list completes it. The
+    /// counter is otherwise decremented twice for one Command, the harness stops
+    /// waiting while a conversation save is still running, and that late save can
+    /// recreate a chat file the user has just deleted.
     #[must_use]
     pub fn is_terminal(&self) -> bool {
         !matches!(
             self,
-            Self::WatchEvent { .. } | Self::WatchEnded { .. } | Self::OperationEvent { .. }
+            Self::WatchEvent { .. }
+                | Self::WatchEnded { .. }
+                | Self::OperationEvent { .. }
+                | Self::AssistantChatOpened(_)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use view_model::assistant::Conversation;
+
+    #[test]
+    fn a_command_has_exactly_one_terminal_reply() {
+        // The history open reports twice; only the list completes the Command,
+        // or the harness stops waiting while the conversation save still runs.
+        assert!(
+            !Reply::AssistantChatOpened(Box::new(Conversation {
+                id: view_model::assistant::ConversationId::from_bytes([0; 16]),
+                title: String::new(),
+                mode: view_model::assistant::Mode::Assist,
+                messages: Vec::new(),
+                timeline: Vec::new(),
+                created_at_ms: 0,
+                changed_at_ms: 0,
+            }))
+            .is_terminal()
+        );
+        assert!(
+            Reply::AssistantHistoryChanged {
+                result: Ok(Vec::new())
+            }
+            .is_terminal(),
+            "the reloaded list completes the open"
+        );
+        // A command that answers on its own channel still acks once.
+        assert!(Reply::AssistantServed.is_terminal());
+        // A stream yields one terminal reply at its end.
+        assert!(!Reply::WatchEnded { generation: 1 }.is_terminal());
+        assert!(Reply::Roots(Ok(Vec::new())).is_terminal());
     }
 }
