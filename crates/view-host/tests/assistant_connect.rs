@@ -138,6 +138,7 @@ fn every_provider_in_order_fills_the_documented_fields() {
             "DeepSeek",
             "Mistral",
             "xAI",
+            "OpenCode Go",
             "Ollama",
             "LM Studio",
             "Custom OpenAI-compatible",
@@ -270,9 +271,9 @@ fn a_test_failure_stays_on_credentials_with_the_inline_error() {
 }
 
 #[test]
-fn a_successful_test_shows_models_with_the_suggested_default_selected() {
+fn a_successful_test_saves_at_once_with_the_suggested_default() {
     let (mut state, generation) = tested_state(Provider::OpenAi);
-    reduce(
+    let effects = reduce(
         &mut state,
         PanelMessage::SetupTested {
             generation,
@@ -281,11 +282,14 @@ fn a_successful_test_shows_models_with_the_suggested_default_selected() {
             suggested_default: Some("beta-model".to_owned()),
         },
     );
+    assert!(
+        matches!(effects.as_slice(), [PanelEffect::SaveConnection { .. }]),
+        "a listing provider skips the model step: {effects:?}"
+    );
     let setup = setup(&state);
-    assert_eq!(setup.step, SetupStep::Model);
+    assert_eq!(setup.step, SetupStep::Saving);
     assert_eq!(setup.models.len(), 2);
     assert_eq!(setup.selected_model.as_deref(), Some("beta-model"));
-    assert!(setup.can_save());
 }
 
 #[test]
@@ -349,7 +353,7 @@ fn back_walks_the_steps_and_cancel_returns_to_empty() {
             suggested_default: None,
         },
     );
-    assert_eq!(setup(&state).step, SetupStep::Model);
+    assert_eq!(setup(&state).step, SetupStep::Saving);
 
     reduce(&mut state, PanelMessage::SetupBack);
     assert_eq!(setup(&state).step, SetupStep::Credentials);
@@ -363,7 +367,7 @@ fn back_walks_the_steps_and_cancel_returns_to_empty() {
 }
 
 #[test]
-fn save_moves_to_saving_and_a_failure_returns_to_the_model_step() {
+fn a_save_failure_returns_to_the_step_the_user_acted_on() {
     let (mut state, generation) = tested_state(Provider::OpenAi);
     reduce(
         &mut state,
@@ -374,7 +378,32 @@ fn save_moves_to_saving_and_a_failure_returns_to_the_model_step() {
             suggested_default: None,
         },
     );
+    assert_eq!(setup(&state).step, SetupStep::Saving);
+    reduce(
+        &mut state,
+        PanelMessage::SetupSaveFailed("The key store refused".to_owned()),
+    );
+    assert_eq!(setup(&state).step, SetupStep::Credentials);
+    assert_eq!(
+        setup(&state).error.as_deref(),
+        Some("The key store refused")
+    );
 
+    // A server that cannot list models saves from its typed-model step.
+    let (mut state, generation) = tested_state(Provider::Ollama);
+    reduce(
+        &mut state,
+        PanelMessage::SetupTested {
+            generation,
+            models: Vec::new(),
+            listing_supported: false,
+            suggested_default: None,
+        },
+    );
+    reduce(
+        &mut state,
+        PanelMessage::SetupModelIdChanged("llama-3".to_owned()),
+    );
     let effects = reduce(&mut state, PanelMessage::SetupSaveRequested);
     assert!(matches!(
         effects.as_slice(),

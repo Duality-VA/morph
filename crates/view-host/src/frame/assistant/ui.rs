@@ -8,10 +8,12 @@ use iced::widget::{
     button, container, mouse_area, row, rule, scrollable, text, text_editor, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Element, Length, Padding, Rectangle, Shadow, Size, Theme, Vector,
+    Alignment, Background, Border, Color, Element, Length, Padding, Rectangle, Shadow, Size, Theme,
+    Vector, keyboard,
 };
 use view_model::assistant::{
-    Message, MessageRole, MessageStatus, Mode, Provider, Step, StepOutcome, TimelineItem,
+    ConnectionId, Message, MessageRole, MessageStatus, Mode, Provider, Step, StepOutcome,
+    TimelineItem,
 };
 use view_model::icon::IconName;
 use view_model::node::ButtonStyle;
@@ -22,8 +24,8 @@ use crate::assets::Assets;
 use crate::frame::assistant::markdown;
 use crate::frame::assistant::message::PanelMessage;
 use crate::frame::assistant::state::{
-    ChatState, ComposerAction, PanelLayout, PanelScreen, SetupState, SetupStep, panel_layout,
-    step_output_text,
+    Catalog, ChatState, ComposerAction, PanelFocus, PanelLayout, PanelPopover, PanelScreen,
+    SetupState, SetupStep, matching_models, panel_layout, step_output_text,
 };
 use crate::frame::message::FrameMessage;
 use crate::frame::metrics;
@@ -73,7 +75,10 @@ pub(crate) fn body<'a, M: Clone + 'a>(
         rendered: PanelLayout::Closed,
         window_width: 0,
         panel_left: 0.0,
-        dragging: false,
+        // The widget is rebuilt after every message, so the drag must live in
+        // the frame state; a widget field would forget it after the press.
+        dragging: state.assistant.open && state.assistant.dragging,
+        panel_focused: state.assistant.has_focus(),
         map,
     })
 }
@@ -152,42 +157,22 @@ fn panel_element<'a>(
     .on_press(FrameMessage::Assistant(PanelMessage::DividerPressed))
     .interaction(mouse::Interaction::ResizingHorizontally);
 
-    let header = container(
-        row![
-            icon_element(
-                assets,
-                IconName::Assistant,
-                f32::from(metrics::TOOLBAR_ICON),
-                col(palette, ColorToken::Text),
-            ),
-            text("Assistant")
-                .size(px(state, TextSize::Lg))
-                .font(crate::frame::ui::BOLD)
-                .color(col(palette, ColorToken::Text)),
-            iced::widget::Space::new().width(Length::Fill),
-            close_button(assets, palette),
-        ]
-        .spacing(space(SpaceToken::Sm))
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([
-        space(SpaceToken::Sm),
-        space(SpaceToken::Md),
-    ]));
-
-    let mut children: Vec<Element<'a, FrameMessage>> = vec![header.into()];
-    children.push(container(rule::horizontal(1).style(theme::separator(palette))).into());
-    children.push(screen_content(state, assets, palette));
-    if state.assistant.screen == PanelScreen::Chat {
-        children.push(composer(state, palette));
+    let mut children: Vec<Element<'a, FrameMessage>> = vec![
+        header(state, assets, palette),
+        container(rule::horizontal(1).style(theme::separator(palette))).into(),
+        screen_content(state, assets, palette),
+    ];
+    if state.assistant.screen == PanelScreen::Chat && state.assistant.chat.has_connection() {
+        if state.assistant.popover == Some(PanelPopover::Models) {
+            children.push(model_picker(state, assets, palette));
+        }
+        children.push(composer(state, assets, palette));
     }
 
     let content = container(
         iced::widget::column(children)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .spacing(space(SpaceToken::Sm)),
+            .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -199,18 +184,125 @@ fn panel_element<'a>(
         .into()
 }
 
-fn close_button<'a>(assets: &'a Assets, palette: Palette) -> Element<'a, FrameMessage> {
-    iced::widget::button(icon_element(
+/// The panel header: the title, then New chat, History, Settings and Close as
+/// icon buttons, so every control fits the 300 px minimum width.
+fn header<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let screen = state.assistant.screen;
+    let mut items: Vec<Element<'a, FrameMessage>> = vec![
+        icon_element(
+            assets,
+            IconName::Assistant,
+            f32::from(metrics::TOOLBAR_ICON),
+            col(palette, ColorToken::Accent),
+        ),
+        text("Assistant")
+            .size(px(state, TextSize::Md))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text))
+            .into(),
+        iced::widget::Space::new().width(Length::Fill).into(),
+    ];
+    let chat_controls = state.assistant.chat.has_connection()
+        && matches!(
+            screen,
+            PanelScreen::Chat | PanelScreen::History | PanelScreen::Settings
+        );
+    if chat_controls {
+        items.push(icon_button(
+            state,
+            assets,
+            palette,
+            IconName::Rename,
+            "New chat",
+            Some(PanelMessage::NewChat),
+            false,
+        ));
+        items.push(icon_button(
+            state,
+            assets,
+            palette,
+            IconName::Note,
+            "History",
+            Some(PanelMessage::OpenHistory),
+            screen == PanelScreen::History,
+        ));
+        items.push(icon_button(
+            state,
+            assets,
+            palette,
+            IconName::Settings,
+            "Settings",
+            Some(PanelMessage::OpenSettings),
+            screen == PanelScreen::Settings,
+        ));
+    }
+    items.push(icon_button(
+        state,
         assets,
+        palette,
         IconName::Close,
-        f32::from(metrics::TOOLBAR_ICON),
-        col(palette, ColorToken::TextMuted),
-    ))
-    .width(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
-    .height(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
+        "Close",
+        Some(PanelMessage::Close),
+        false,
+    ));
+
+    container(
+        row(items)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(f32::from(metrics::PATH_BAR_HEIGHT)))
+    .align_y(Alignment::Center)
+    .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+    .into()
+}
+
+/// The square, borderless size of a panel icon button.
+const ICON_BUTTON: f32 = 28.0;
+/// The icon size inside a panel icon button.
+const ICON_SIZE: f32 = 16.0;
+
+/// A square icon button with a tooltip naming it; `None` draws it disabled.
+fn icon_button<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    icon: IconName,
+    label: &'static str,
+    message: Option<PanelMessage>,
+    active: bool,
+) -> Element<'a, FrameMessage> {
+    let color = if message.is_none() {
+        ColorToken::TextMuted
+    } else if active {
+        ColorToken::OnSelection
+    } else {
+        ColorToken::Text
+    };
+    let button = button(
+        container(icon_element(assets, icon, ICON_SIZE, col(palette, color)))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(ICON_BUTTON))
+    .height(Length::Fixed(ICON_BUTTON))
     .padding(Padding::from(0))
-    .style(theme::toolbar_button(palette, false))
-    .on_press(FrameMessage::Assistant(PanelMessage::Close))
+    .style(theme::toolbar_button(palette, active))
+    .on_press_maybe(message.map(FrameMessage::Assistant));
+
+    iced::widget::tooltip(
+        button,
+        text(label).size(px(state, TextSize::Sm)),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
     .into()
 }
 
@@ -233,7 +325,7 @@ fn screen_content<'a>(
             Some(setup) => setup_screen(state, setup, palette),
             None => empty_state(state, assets, palette),
         },
-        PanelScreen::Chat => chat_screen(state, palette),
+        PanelScreen::Chat => chat_screen(state, assets, palette),
         PanelScreen::History => history_screen(state, palette),
         PanelScreen::Settings => settings_screen(state, palette),
     };
@@ -297,36 +389,25 @@ fn setup_screen<'a>(
     setup: &'a SetupState,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
-    let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
-    children.push(
-        text(match setup.step {
-            SetupStep::Provider => "Choose a provider",
-            SetupStep::Credentials => "Connect",
-            SetupStep::Testing => "Testing the connection",
-            SetupStep::Model => "Choose a model",
-            SetupStep::Saving => "Saving the connection",
-        })
-        .size(px(state, TextSize::Lg))
-        .font(BOLD)
-        .color(col(palette, ColorToken::Text))
-        .into(),
-    );
+    let mut children: Vec<Element<'a, FrameMessage>> = vec![setup_crumbs(state, setup, palette)];
 
     match setup.step {
         SetupStep::Provider => {
+            children.push(heading(state, palette, "Choose a provider"));
+            children.push(muted(
+                state,
+                palette,
+                "Your API key stays on this computer, in the system keychain.",
+            ));
+            let mut list: Vec<Element<'a, FrameMessage>> = Vec::new();
             for provider in Provider::ALL {
-                let mut label = provider.display_name().to_owned();
-                if provider.is_local() {
-                    label.push_str("  \u{b7} local");
-                }
-                children.push(action_button(
-                    state,
-                    palette,
-                    label,
-                    PanelMessage::SetupChooseProvider(provider),
-                    false,
-                ));
+                list.push(provider_row(state, palette, provider));
             }
+            children.push(
+                iced::widget::column(list)
+                    .spacing(space(SpaceToken::Xs))
+                    .into(),
+            );
             children.push(action_button(
                 state,
                 palette,
@@ -336,31 +417,45 @@ fn setup_screen<'a>(
             ));
         }
         SetupStep::Credentials | SetupStep::Testing => {
+            if let Some(provider) = setup.provider {
+                children.push(provider_card(state, palette, provider));
+            }
             let fields = setup.fields();
-            children.push(field(
+            children.push(labelled(
                 state,
                 palette,
                 "Name",
-                &setup.label,
-                false,
-                PanelMessage::SetupLabelChanged,
+                field(
+                    state,
+                    palette,
+                    "Name",
+                    &setup.label,
+                    false,
+                    PanelMessage::SetupLabelChanged,
+                ),
             ));
             if fields.show_key {
-                let key_label = if fields.key_required {
+                let key_label = if setup.editing.is_some() {
+                    "API key (leave empty to keep the saved key)"
+                } else if fields.key_required {
                     "API key"
                 } else {
                     "API key (optional)"
                 };
                 let value = setup.key.masked_text();
-                children.push(
+                children.push(labelled(
+                    state,
+                    palette,
+                    key_label,
                     row![
-                        text_input(key_label, &value)
+                        text_input("Paste your key", &value)
                             .secure(!setup.key.visible)
                             .on_input(|text| FrameMessage::Assistant(
                                 PanelMessage::SetupSecretInput(text)
                             ))
+                            .on_submit(FrameMessage::Assistant(PanelMessage::SetupTestRequested))
                             .size(px(state, TextSize::Sm))
-                            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+                            .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
                             .style(theme::text_field(palette, false)),
                         action_button(
                             state,
@@ -371,161 +466,402 @@ fn setup_screen<'a>(
                         ),
                     ]
                     .spacing(space(SpaceToken::Xs))
+                    .align_y(Alignment::Center)
                     .into(),
-                );
+                ));
             }
             if fields.show_base_url {
-                children.push(field(
+                children.push(labelled(
                     state,
                     palette,
                     "Base URL",
-                    &setup.base_url,
-                    false,
-                    PanelMessage::SetupBaseUrlChanged,
+                    field(
+                        state,
+                        palette,
+                        "https://…",
+                        &setup.base_url,
+                        false,
+                        PanelMessage::SetupBaseUrlChanged,
+                    ),
                 ));
+            }
+            if let Some(help) = setup.provider.and_then(provider_help) {
+                children.push(muted(state, palette, help));
             }
             if let Some(reason) = setup.validation().reason {
-                children.push(
-                    text(reason)
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Danger))
-                        .into(),
-                );
+                children.push(danger(state, palette, reason));
             }
             if let Some(error) = &setup.error {
-                children.push(
-                    text(error)
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Danger))
-                        .into(),
-                );
+                children.push(danger(state, palette, error));
             }
-            let test: Element<'a, FrameMessage> = if setup.testing {
-                text("Testing\u{2026}")
-                    .size(px(state, TextSize::Sm))
-                    .color(col(palette, ColorToken::TextMuted))
-                    .into()
-            } else {
-                if setup.validation().test_enabled() {
-                    action_button(
-                        state,
-                        palette,
-                        "Test connection",
-                        PanelMessage::SetupTestRequested,
-                        true,
-                    )
-                } else {
-                    disabled_button(state, palette, "Test connection")
-                }
-            };
-            children.push(test);
-            children.push(action_button(
-                state,
-                palette,
-                "Back",
-                PanelMessage::SetupBack,
-                false,
-            ));
-        }
-        SetupStep::Model | SetupStep::Saving => {
-            if setup.listing_supported {
-                children.push(field(
+            let connect: Element<'a, FrameMessage> = if setup.testing {
+                disabled_button(state, palette, "Connecting\u{2026}")
+            } else if setup.validation().test_enabled() {
+                action_button(
                     state,
                     palette,
-                    "Search models",
-                    &setup.model_search,
-                    false,
-                    PanelMessage::SetupModelFilterChanged,
-                ));
-                for model in setup.visible_models() {
-                    let selected = setup.selected_model.as_deref() == Some(model.id.as_str());
-                    let mark = if selected { "\u{2713} " } else { "  " };
-                    let label = format!(
-                        "{mark}{}  {}  {}  {}",
-                        model.id,
-                        model
-                            .context_window
-                            .map_or_else(String::new, |window| format!("{window} tokens")),
-                        model.reasoning.map_or_else(String::new, |reasoning| {
-                            if reasoning {
-                                "reasoning".to_owned()
-                            } else {
-                                "no reasoning".to_owned()
-                            }
-                        }),
-                        model.price.clone().unwrap_or_default(),
-                    );
-                    children.push(action_button(
-                        state,
-                        palette,
-                        label,
-                        PanelMessage::SetupModelSelected(model.id.clone()),
-                        selected,
-                    ));
-                }
+                    if setup.editing.is_some() {
+                        "Save"
+                    } else {
+                        "Connect"
+                    },
+                    PanelMessage::SetupTestRequested,
+                    true,
+                )
             } else {
-                children.push(field(
+                disabled_button(state, palette, "Connect")
+            };
+            children.push(
+                row![
+                    action_button(state, palette, "Back", PanelMessage::SetupBack, false),
+                    iced::widget::Space::new().width(Length::Fill),
+                    connect,
+                ]
+                .spacing(space(SpaceToken::Xs))
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        }
+        SetupStep::Model | SetupStep::Saving => {
+            if let Some(provider) = setup.provider {
+                children.push(provider_card(state, palette, provider));
+            }
+            if setup.listing_supported {
+                // A listing provider is saved straight after its test; this
+                // only shows while that save runs.
+                children.push(muted(state, palette, "Saving the connection\u{2026}"));
+            } else {
+                children.push(muted(
+                    state,
+                    palette,
+                    "This server does not list its models. Type the model id to use.",
+                ));
+                children.push(labelled(
                     state,
                     palette,
                     "Model id",
-                    &setup.model_id,
-                    false,
-                    PanelMessage::SetupModelIdChanged,
+                    field(
+                        state,
+                        palette,
+                        "Model id",
+                        &setup.model_id,
+                        false,
+                        PanelMessage::SetupModelIdChanged,
+                    ),
                 ));
             }
             if setup.session_only {
-                children.push(
-                    text("No keychain found. The key will be forgotten when Morph exits.")
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::TextMuted))
-                        .into(),
-                );
+                children.push(muted(
+                    state,
+                    palette,
+                    "No keychain found. The key will be forgotten when Morph exits.",
+                ));
             }
             if let Some(error) = &setup.error {
-                children.push(
-                    text(error)
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Danger))
-                        .into(),
-                );
+                children.push(danger(state, palette, error));
             }
-            if setup.step == SetupStep::Saving {
-                children.push(
-                    text("Saving\u{2026}")
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::TextMuted))
-                        .into(),
-                );
+            let save: Element<'a, FrameMessage> = if setup.step == SetupStep::Saving {
+                disabled_button(state, palette, "Saving\u{2026}")
+            } else if setup.can_save() {
+                action_button(
+                    state,
+                    palette,
+                    "Save",
+                    PanelMessage::SetupSaveRequested,
+                    true,
+                )
             } else {
-                if setup.can_save() {
-                    children.push(action_button(
-                        state,
-                        palette,
-                        "Save",
-                        PanelMessage::SetupSaveRequested,
-                        true,
-                    ));
-                } else {
-                    children.push(disabled_button(state, palette, "Save"));
-                }
-            }
-            children.push(action_button(
-                state,
-                palette,
-                "Back",
-                PanelMessage::SetupBack,
-                false,
-            ));
+                disabled_button(state, palette, "Save")
+            };
+            children.push(
+                row![
+                    action_button(state, palette, "Back", PanelMessage::SetupBack, false),
+                    iced::widget::Space::new().width(Length::Fill),
+                    save,
+                ]
+                .spacing(space(SpaceToken::Xs))
+                .align_y(Alignment::Center)
+                .into(),
+            );
         }
     }
 
     scrollable(
         iced::widget::column(children)
             .width(Length::Fill)
-            .spacing(space(SpaceToken::Sm)),
+            .spacing(space(SpaceToken::Md))
+            // Room for the scrollbar, so row chevrons stay visible.
+            .padding(Padding {
+                top: 0.0,
+                right: space(SpaceToken::Md),
+                bottom: 0.0,
+                left: 0.0,
+            }),
     )
     .height(Length::Fill)
     .into()
+}
+
+/// The setup breadcrumbs: `Provider › Connect`, plus `Model` for a server
+/// that cannot list models. Earlier crumbs go back.
+fn setup_crumbs<'a>(
+    state: &'a FrameState,
+    setup: &'a SetupState,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let editing = setup.editing.is_some();
+    let typed_model =
+        matches!(setup.step, SetupStep::Model | SetupStep::Saving) && !setup.listing_supported;
+    let current = match setup.step {
+        SetupStep::Provider => 0,
+        SetupStep::Credentials | SetupStep::Testing => 1,
+        SetupStep::Model | SetupStep::Saving if typed_model => 2,
+        SetupStep::Model | SetupStep::Saving => 1,
+    };
+    let mut crumbs: Vec<(&'static str, Option<PanelMessage>)> = Vec::new();
+    if editing {
+        crumbs.push(("Settings", Some(PanelMessage::SetupCancel)));
+        crumbs.push(("Edit connection", None));
+    } else {
+        crumbs.push(("Provider", None));
+        crumbs.push(("Connect", None));
+    }
+    if typed_model {
+        crumbs.push(("Model", None));
+    }
+
+    let mut items: Vec<Element<'a, FrameMessage>> = Vec::new();
+    for (index, (label, message)) in crumbs.into_iter().enumerate() {
+        if index > 0 {
+            items.push(
+                text("\u{203a}")
+                    .size(px(state, TextSize::Sm))
+                    .color(col(palette, ColorToken::TextMuted))
+                    .into(),
+            );
+        }
+        let is_current = index == current;
+        let color = if is_current {
+            ColorToken::Text
+        } else {
+            ColorToken::TextMuted
+        };
+        let label_text = text(label)
+            .size(px(state, TextSize::Sm))
+            .font(if is_current {
+                BOLD
+            } else {
+                iced::Font::DEFAULT
+            })
+            .color(col(palette, color));
+        // An earlier step is a link back; the provider crumb steps back from
+        // Connect, the Settings crumb leaves an edit.
+        let message = message.or_else(|| {
+            (!editing && index < current && index + 1 == current).then_some(PanelMessage::SetupBack)
+        });
+        items.push(match message {
+            Some(message) if !is_current => button(label_text)
+                .padding(Padding::from([0.0, 2.0]))
+                .style(theme::crumb(palette))
+                .on_press(FrameMessage::Assistant(message))
+                .into(),
+            _ => label_text.into(),
+        });
+    }
+    row(items)
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// A provider's initials badge. Morph draws no third-party logos.
+fn provider_badge<'a>(
+    palette: Palette,
+    provider: Provider,
+    size: f32,
+) -> Element<'a, FrameMessage> {
+    let mut fill = col(palette, ColorToken::Accent);
+    fill.a = 0.18;
+    container(
+        text(provider_initials(provider))
+            .size(size * 0.4)
+            .font(BOLD)
+            .color(col(palette, ColorToken::Accent)),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .center_x(Length::Fixed(size))
+    .center_y(Length::Fixed(size))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: (size / 4.0).into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// The two letters a provider badge shows.
+fn provider_initials(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenAi => "OA",
+        Provider::Anthropic => "AN",
+        Provider::Gemini => "GE",
+        Provider::OpenRouter => "OR",
+        Provider::Groq => "GQ",
+        Provider::DeepSeek => "DS",
+        Provider::Mistral => "MI",
+        Provider::Xai => "XA",
+        Provider::OpenCodeGo => "OC",
+        Provider::Ollama => "OL",
+        Provider::LmStudio => "LM",
+        Provider::CustomOpenAi => "CU",
+    }
+}
+
+/// The one-line description under a provider's name.
+fn provider_subtitle(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenCodeGo => "OpenCode Go subscription key",
+        Provider::Ollama | Provider::LmStudio => "Runs on this computer",
+        Provider::CustomOpenAi => "Any OpenAI-compatible server",
+        _ => "Cloud API key",
+    }
+}
+
+/// A hint under the credentials of providers that need one.
+fn provider_help(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::OpenCodeGo => Some(
+            "Requests go to opencode.ai/inference/go, which draws on the Go subscription's \
+             limits rather than the workspace balance.",
+        ),
+        Provider::CustomOpenAi => {
+            Some("Use the address that ends before /chat/completions, for example …/v1.")
+        }
+        _ => None,
+    }
+}
+
+/// One row of the provider list.
+fn provider_row<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    provider: Provider,
+) -> Element<'a, FrameMessage> {
+    let mut subtitle = provider_subtitle(provider).to_owned();
+    if provider.is_local() {
+        subtitle.push_str(" \u{b7} local");
+    }
+    button(
+        row![
+            provider_badge(palette, provider, 32.0),
+            iced::widget::column![
+                text(provider.display_name())
+                    .size(px(state, TextSize::Md))
+                    .color(col(palette, ColorToken::Text)),
+                text(subtitle)
+                    .size(px(state, TextSize::Xs))
+                    .color(col(palette, ColorToken::TextMuted)),
+            ]
+            .spacing(2.0)
+            .width(Length::Fill),
+            text("\u{203a}")
+                .size(px(state, TextSize::Lg))
+                .color(col(palette, ColorToken::TextMuted)),
+        ]
+        .spacing(space(SpaceToken::Sm))
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([
+        space(SpaceToken::Xs),
+        space(SpaceToken::Sm),
+    ]))
+    .style(theme::primitive_button(palette, ButtonStyle::Ghost))
+    .on_press(FrameMessage::Assistant(PanelMessage::SetupChooseProvider(
+        provider,
+    )))
+    .into()
+}
+
+/// The chosen provider above the credential fields.
+fn provider_card<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    provider: Provider,
+) -> Element<'a, FrameMessage> {
+    container(
+        row![
+            provider_badge(palette, provider, 36.0),
+            iced::widget::column![
+                text(provider.display_name())
+                    .size(px(state, TextSize::Md))
+                    .font(BOLD)
+                    .color(col(palette, ColorToken::Text)),
+                text(provider_subtitle(provider))
+                    .size(px(state, TextSize::Xs))
+                    .color(col(palette, ColorToken::TextMuted)),
+            ]
+            .spacing(2.0),
+        ]
+        .spacing(space(SpaceToken::Sm))
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(space(SpaceToken::Sm))
+    .style(card_style(palette, None))
+    .into()
+}
+
+/// A field with its label above it.
+fn labelled<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    label: &'a str,
+    input: Element<'a, FrameMessage>,
+) -> Element<'a, FrameMessage> {
+    iced::widget::column![
+        text(label)
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::TextMuted)),
+        input,
+    ]
+    .spacing(space(SpaceToken::Xs))
+    .into()
+}
+
+fn heading<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    value: &'a str,
+) -> Element<'a, FrameMessage> {
+    text(value)
+        .size(px(state, TextSize::Lg))
+        .font(BOLD)
+        .color(col(palette, ColorToken::Text))
+        .into()
+}
+
+fn muted<'a>(state: &'a FrameState, palette: Palette, value: &'a str) -> Element<'a, FrameMessage> {
+    text(value)
+        .size(px(state, TextSize::Sm))
+        .color(col(palette, ColorToken::TextMuted))
+        .into()
+}
+
+fn danger<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    value: &'a str,
+) -> Element<'a, FrameMessage> {
+    text(value)
+        .size(px(state, TextSize::Sm))
+        .color(col(palette, ColorToken::Danger))
+        .into()
 }
 
 fn field<'a>(
@@ -545,10 +881,13 @@ fn field<'a>(
         .into()
 }
 
-fn chat_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
+fn chat_screen<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
     let chat = &state.assistant.chat;
-    let header = chat_header(state, palette);
-    let mut children: Vec<Element<'a, FrameMessage>> = vec![header];
+    let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
 
     if chat.mode() == Mode::Plugin {
         let folder = chat
@@ -556,10 +895,28 @@ fn chat_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, Frame
             .clone()
             .unwrap_or_else(|| "the user plugin folder".to_owned());
         children.push(
-            text(format!("Creates plugins in {folder}"))
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::TextMuted))
-                .into(),
+            container(
+                row![
+                    icon_element(
+                        assets,
+                        IconName::Code,
+                        14.0,
+                        col(palette, ColorToken::Accent)
+                    ),
+                    text(format!("Plugin mode creates plugins in {folder}"))
+                        .size(px(state, TextSize::Sm))
+                        .color(col(palette, ColorToken::TextMuted)),
+                ]
+                .spacing(space(SpaceToken::Xs))
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([
+                space(SpaceToken::Xs),
+                space(SpaceToken::Md),
+            ]))
+            .style(card_style(palette, None))
+            .into(),
         );
     }
 
@@ -567,48 +924,34 @@ fn chat_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, Frame
     // turn (Requirement 24.15).
     if let Some(plugin) = chat.repair_offer.clone() {
         children.push(
-            row![
-                text(format!("The view from {plugin} failed."))
-                    .size(px(state, TextSize::Sm))
-                    .color(col(palette, ColorToken::Warning)),
-                action_button(
-                    state,
-                    palette,
-                    "Send diagnostics to the assistant",
-                    PanelMessage::SendDiagnostics(plugin),
-                    false,
-                ),
-            ]
-            .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::Center)
-            .wrap()
+            container(
+                iced::widget::column![
+                    text(format!("The view from {plugin} failed."))
+                        .size(px(state, TextSize::Sm))
+                        .color(col(palette, ColorToken::Warning)),
+                    action_button(
+                        state,
+                        palette,
+                        "Send diagnostics to the assistant",
+                        PanelMessage::SendDiagnostics(plugin),
+                        false,
+                    ),
+                ]
+                .spacing(space(SpaceToken::Xs)),
+            )
+            .width(Length::Fill)
+            .padding(space(SpaceToken::Sm))
+            .style(card_style(palette, Some(ColorToken::Warning)))
             .into(),
         );
     }
 
-    let full_path = state
-        .pane
-        .location
-        .as_ref()
-        .map(|location| format!("/{}", location.path.segments.join("/")))
-        .unwrap_or_else(|| "/".to_owned());
-    children.push(
-        iced::widget::tooltip(
-            text(context_label(state))
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::TextMuted)),
-            text(full_path).size(px(state, TextSize::Sm)),
-            iced::widget::tooltip::Position::Top,
-        )
-        .gap(space(SpaceToken::Xs))
-        .padding(space(SpaceToken::Xs))
-        .style(theme::tooltip(palette))
-        .into(),
-    );
-
     let mut transcript: Vec<Element<'a, FrameMessage>> = Vec::new();
+    if chat.conversation.timeline.is_empty() {
+        transcript.push(empty_conversation(state, assets, palette));
+    }
     for item in &chat.conversation.timeline {
-        transcript.push(timeline_item(state, palette, item, chat));
+        transcript.push(timeline_item(state, assets, palette, item, chat));
     }
     if let Some(status) = &chat.status {
         transcript.push(
@@ -618,103 +961,77 @@ fn chat_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, Frame
                 .into(),
         );
     }
-    if chat.new_messages {
-        transcript.push(action_button(
-            state,
-            palette,
-            "New messages",
-            PanelMessage::ScrollToBottom,
-            false,
-        ));
-    }
     children.push(
         scrollable(
             iced::widget::column(transcript)
                 .width(Length::Fill)
-                .spacing(space(SpaceToken::Sm)),
+                .spacing(space(SpaceToken::Md))
+                .padding(Padding::from([
+                    space(SpaceToken::Md),
+                    space(SpaceToken::Md),
+                ])),
         )
         .id(iced::widget::Id::new(TRANSCRIPT_ID))
         .height(Length::Fill)
         .into(),
     );
+    if chat.new_messages {
+        children.push(
+            container(action_button(
+                state,
+                palette,
+                "New messages",
+                PanelMessage::ScrollToBottom,
+                false,
+            ))
+            .center_x(Length::Fill)
+            .into(),
+        );
+    }
 
     iced::widget::column(children)
         .width(Length::Fill)
         .height(Length::Fill)
-        .spacing(space(SpaceToken::Sm))
+        .spacing(space(SpaceToken::Xs))
         .into()
 }
 
 /// The transcript widget id.
 pub(crate) const TRANSCRIPT_ID: &str = "morph.assistant.transcript";
 
-fn chat_header<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
-    let mode = state.assistant.chat.mode();
-    let mut header = row![
-        action_button(
-            state,
-            palette,
-            Mode::Assist.label(),
-            PanelMessage::ModeChanged(Mode::Assist),
-            mode == Mode::Assist,
-        ),
-        action_button(
-            state,
-            palette,
-            Mode::Plugin.label(),
-            PanelMessage::ModeChanged(Mode::Plugin),
-            mode == Mode::Plugin,
-        ),
-    ]
-    .spacing(space(SpaceToken::Xs));
-
-    for connection in &state.assistant.chat.connections {
-        let mark = if state.assistant.chat.active == Some(connection.id) {
-            "\u{2713} "
-        } else {
-            "  "
-        };
-        header = header.push(action_button(
-            state,
-            palette,
-            format!("{mark}{} \u{b7} {}", connection.label, connection.model_id),
-            PanelMessage::ConnectionChosen(Some(connection.id)),
-            state.assistant.chat.active == Some(connection.id),
-        ));
-    }
-    header = header
-        .push(action_button(
-            state,
-            palette,
-            "Add connection\u{2026}",
-            PanelMessage::ConnectionChosen(None),
-            false,
-        ))
-        .push(action_button(
-            state,
-            palette,
-            "New",
-            PanelMessage::NewChat,
-            false,
-        ))
-        .push(action_button(
-            state,
-            palette,
-            "History",
-            PanelMessage::OpenHistory,
-            false,
-        ))
-        .push(action_button(
-            state,
-            palette,
-            "Settings",
-            PanelMessage::OpenSettings,
-            false,
-        ));
-    header
-        .spacing(space(SpaceToken::Xs))
-        .align_y(Alignment::Center)
-        .into()
+/// What an empty Conversation shows above the composer.
+fn empty_conversation<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let hint = match state.assistant.chat.mode() {
+        Mode::Assist => "Ask about the files in this folder or the current selection.",
+        Mode::Plugin => "Describe a view, and the assistant writes a plugin for it.",
+    };
+    container(
+        iced::widget::column![
+            icon_element(
+                assets,
+                IconName::Assistant,
+                px(state, TextSize::Xl) * 1.4,
+                col(palette, ColorToken::TextMuted),
+            ),
+            text(hint)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::TextMuted))
+                .align_x(iced::alignment::Horizontal::Center),
+        ]
+        .spacing(space(SpaceToken::Sm))
+        .align_x(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([
+        space(SpaceToken::Lg) * 2.0,
+        space(SpaceToken::Md),
+    ]))
+    .center_x(Length::Fill)
+    .into()
 }
 
 /// The context bar: the last two path segments and the selection count.
@@ -742,20 +1059,35 @@ fn context_label(state: &FrameState) -> String {
 
 fn timeline_item<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     palette: Palette,
     item: &'a TimelineItem,
     chat: &'a ChatState,
 ) -> Element<'a, FrameMessage> {
     match item {
-        TimelineItem::Message(message) => message_item(state, palette, message),
+        TimelineItem::Message(message) => message_item(state, assets, palette, message),
         TimelineItem::StepSummary(summary) => {
-            let mut list: Vec<Element<'a, FrameMessage>> = vec![action_button(
-                state,
-                palette,
-                summary.label(),
-                PanelMessage::StepSummaryToggled,
-                chat.summary_expanded,
-            )];
+            let chevron = if chat.summary_expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+            let mut list: Vec<Element<'a, FrameMessage>> = vec![
+                button(
+                    row![
+                        icon_element(assets, chevron, 12.0, col(palette, ColorToken::TextMuted)),
+                        text(summary.label())
+                            .size(px(state, TextSize::Sm))
+                            .color(col(palette, ColorToken::TextMuted)),
+                    ]
+                    .spacing(space(SpaceToken::Xs))
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+                .style(theme::primitive_button(palette, ButtonStyle::Ghost))
+                .on_press(FrameMessage::Assistant(PanelMessage::StepSummaryToggled))
+                .into(),
+            ];
             if chat.summary_expanded {
                 for step in &summary.steps {
                     list.push(step_line(state, palette, step, chat));
@@ -767,35 +1099,67 @@ fn timeline_item<'a>(
         }
         TimelineItem::Approval(card) => approval_card(state, palette, card),
         TimelineItem::Success(card) => success_card(state, palette, card),
-        TimelineItem::Error(card) => error_card(state, palette, card),
-        TimelineItem::Warning(text_value) => text(text_value)
-            .size(px(state, TextSize::Sm))
-            .color(col(palette, ColorToken::Warning))
-            .into(),
+        TimelineItem::Error(card) => error_card(state, assets, palette, card),
+        TimelineItem::Warning(text_value) => row![
+            icon_element(
+                assets,
+                IconName::Warning,
+                14.0,
+                col(palette, ColorToken::Warning)
+            ),
+            text(text_value)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Warning)),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .into(),
     }
 }
 
+/// A user Message as a right-aligned bubble, an assistant Message as
+/// full-width Markdown under a small role label.
 fn message_item<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     palette: Palette,
     message: &'a Message,
 ) -> Element<'a, FrameMessage> {
-    let muted = message.role == MessageRole::User;
-    let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
-    if muted {
-        children.push(
+    if message.role == MessageRole::User {
+        let bubble = container(
             text(&message.text)
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::Text))
-                .into(),
-        );
-    } else {
-        children.push(markdown::blocks(
-            state,
-            palette,
-            &view_model::markdown::parse(&message.text),
-        ));
+                .size(px(state, TextSize::Md))
+                .color(col(palette, ColorToken::Text)),
+        )
+        .padding(Padding::from([
+            space(SpaceToken::Sm),
+            space(SpaceToken::Md),
+        ]))
+        .max_width(f32::from(state.assistant.clamped_width()) * 0.85)
+        .style(bubble_style(palette));
+        return container(bubble)
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .into();
     }
+
+    let mut children: Vec<Element<'a, FrameMessage>> = vec![
+        row![
+            icon_element(
+                assets,
+                IconName::Assistant,
+                14.0,
+                col(palette, ColorToken::Accent)
+            ),
+            text("Assistant")
+                .size(px(state, TextSize::Sm))
+                .font(BOLD)
+                .color(col(palette, ColorToken::TextMuted)),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center)
+        .into(),
+        markdown::blocks(state, palette, &view_model::markdown::parse(&message.text)),
+    ];
     match message.status {
         MessageStatus::Stopped => children.push(
             text("Stopped")
@@ -813,6 +1177,7 @@ fn message_item<'a>(
     }
     iced::widget::column(children)
         .spacing(space(SpaceToken::Xs))
+        .width(Length::Fill)
         .into()
 }
 
@@ -884,15 +1249,26 @@ fn step_line<'a>(
 
 fn error_card<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     palette: Palette,
     card: &'a view_model::assistant::ErrorCard,
 ) -> Element<'a, FrameMessage> {
     let mut children: Vec<Element<'a, FrameMessage>> = vec![
-        text(&card.title)
-            .size(px(state, TextSize::Sm))
-            .font(BOLD)
-            .color(col(palette, ColorToken::Danger))
-            .into(),
+        row![
+            icon_element(
+                assets,
+                IconName::Warning,
+                14.0,
+                col(palette, ColorToken::Danger)
+            ),
+            text(&card.title)
+                .size(px(state, TextSize::Sm))
+                .font(BOLD)
+                .color(col(palette, ColorToken::Danger)),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center)
+        .into(),
         text(&card.message)
             .size(px(state, TextSize::Sm))
             .color(col(palette, ColorToken::Text))
@@ -908,11 +1284,68 @@ fn error_card<'a>(
             false,
         ));
     }
-    children.push(row(buttons).spacing(space(SpaceToken::Xs)).wrap().into());
-    iced::widget::column(children)
-        .spacing(space(SpaceToken::Xs))
-        .into()
+    if !buttons.is_empty() {
+        children.push(row(buttons).spacing(space(SpaceToken::Xs)).wrap().into());
+    }
+    card_container(children, palette, Some(ColorToken::Danger))
 }
+
+/// A transcript card: a padded column on a raised surface with a border.
+fn card_container<'a>(
+    children: Vec<Element<'a, FrameMessage>>,
+    palette: Palette,
+    accent: Option<ColorToken>,
+) -> Element<'a, FrameMessage> {
+    container(
+        iced::widget::column(children)
+            .spacing(space(SpaceToken::Xs))
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([
+        space(SpaceToken::Sm),
+        space(SpaceToken::Md),
+    ]))
+    .style(card_style(palette, accent))
+    .into()
+}
+
+/// The style of a transcript card; `accent` colours its border.
+fn card_style(palette: Palette, accent: Option<ColorToken>) -> impl Fn(&Theme) -> container::Style {
+    // The plain surface keeps secondary buttons, which use the alternative
+    // surface, visible inside the card.
+    move |_| container::Style {
+        text_color: Some(col(palette, ColorToken::Text)),
+        background: Some(Background::Color(col(palette, ColorToken::Surface))),
+        border: Border {
+            color: col(palette, accent.unwrap_or(ColorToken::Border)),
+            width: 1.0,
+            radius: CARD_RADIUS.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The style of a user Message bubble.
+fn bubble_style(palette: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(col(palette, ColorToken::Text)),
+        background: Some(Background::Color(col(palette, ColorToken::SurfaceAlt))),
+        border: Border {
+            color: col(palette, ColorToken::Border),
+            width: 1.0,
+            radius: BUBBLE_RADIUS.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The corner radius of transcript cards.
+const CARD_RADIUS: f32 = 8.0;
+/// The corner radius of user bubbles and the composer card.
+const BUBBLE_RADIUS: f32 = 12.0;
 
 fn empty_state<'a>(
     state: &'a FrameState,
@@ -958,52 +1391,531 @@ fn empty_state<'a>(
     .into()
 }
 
-fn composer<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
-    let lines = state.assistant.composer.lines().count().clamp(1, 8);
+/// The model picker's search field id.
+pub(crate) const MODEL_SEARCH_ID: &str = "morph.assistant.model_search";
+
+/// The composer's model button: the active model and a chevron. It opens the
+/// model picker (Requirement 9.3).
+fn model_button<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let open = state.assistant.popover == Some(PanelPopover::Models);
+    let label = state
+        .assistant
+        .chat
+        .active_connection()
+        .map_or_else(|| "Choose a model".to_owned(), |row| row.model_id.clone());
+    let button = button(
+        row![
+            text(label)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text))
+                .wrapping(iced::widget::text::Wrapping::None),
+            icon_element(
+                assets,
+                if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                },
+                12.0,
+                col(palette, ColorToken::TextMuted),
+            ),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+    .style(theme::toolbar_button(palette, open))
+    .on_press(FrameMessage::Assistant(PanelMessage::ModelPickerToggled));
+
+    iced::widget::tooltip(
+        container(button).max_width(220.0).clip(true),
+        text("Choose the model").size(px(state, TextSize::Sm)),
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .into()
+}
+
+/// The model picker: a search field and every Connection's catalog, newest
+/// choice checked, with `Add connection…` and `Manage connections` below.
+fn model_picker<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let chat = &state.assistant.chat;
+    let search = &state.assistant.model_search;
+    let mut list: Vec<Element<'a, FrameMessage>> = Vec::new();
+
+    for connection in &chat.connections {
+        list.push(
+            row![
+                provider_badge(palette, connection.provider, 18.0),
+                text(if connection.label == connection.provider.display_name() {
+                    connection.label.clone()
+                } else {
+                    format!(
+                        "{} \u{b7} {}",
+                        connection.label,
+                        connection.provider.display_name()
+                    )
+                })
+                .size(px(state, TextSize::Xs))
+                .font(BOLD)
+                .color(col(palette, ColorToken::TextMuted)),
+            ]
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        let active = chat.active == Some(connection.id);
+        match chat.catalogs.get(&connection.id) {
+            None | Some(Catalog::Loading) => {
+                list.push(picker_note(
+                    state,
+                    palette,
+                    "Loading models\u{2026}",
+                    ColorToken::TextMuted,
+                ));
+            }
+            Some(Catalog::Failed(message)) => {
+                list.push(
+                    row![
+                        text(message)
+                            .size(px(state, TextSize::Sm))
+                            .color(col(palette, ColorToken::Danger))
+                            .width(Length::Fill),
+                        action_button(
+                            state,
+                            palette,
+                            "Retry",
+                            PanelMessage::ModelsRetry(connection.id),
+                            false,
+                        ),
+                    ]
+                    .spacing(space(SpaceToken::Xs))
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
+            Some(Catalog::Loaded(models)) => {
+                let matches = matching_models(models, search);
+                if matches.is_empty() {
+                    list.push(picker_note(
+                        state,
+                        palette,
+                        if models.is_empty() {
+                            "This provider listed no models"
+                        } else {
+                            "No models match"
+                        },
+                        ColorToken::TextMuted,
+                    ));
+                }
+                for model in matches {
+                    let chosen = active && model.id == connection.model_id;
+                    list.push(model_row(
+                        state,
+                        assets,
+                        palette,
+                        connection.id,
+                        model,
+                        chosen,
+                    ));
+                }
+            }
+        }
+    }
+
+    let search_field = text_input("Search models", search)
+        .id(iced::widget::Id::new(MODEL_SEARCH_ID))
+        .on_input(|text| FrameMessage::Assistant(PanelMessage::ModelSearchChanged(text)))
+        .size(px(state, TextSize::Sm))
+        .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
+        .style(theme::text_field(palette, false));
+
+    let footer = row![
+        button(
+            text("Add connection\u{2026}")
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text)),
+        )
+        .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+        .style(theme::primitive_button(palette, ButtonStyle::Ghost))
+        .on_press(FrameMessage::Assistant(PanelMessage::ConnectionChosen(
+            None
+        ))),
+        iced::widget::Space::new().width(Length::Fill),
+        button(
+            text("Manage connections")
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::TextMuted)),
+        )
+        .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+        .style(theme::primitive_button(palette, ButtonStyle::Ghost))
+        .on_press(FrameMessage::Assistant(PanelMessage::OpenSettings)),
+    ]
+    .align_y(Alignment::Center);
+
+    let card = container(
+        iced::widget::column![
+            search_field,
+            scrollable(
+                iced::widget::column(list)
+                    .spacing(2.0)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: space(SpaceToken::Sm),
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill),
+            )
+            .height(Length::Shrink),
+            container(rule::horizontal(1).style(theme::separator(palette))),
+            footer,
+        ]
+        .spacing(space(SpaceToken::Xs)),
+    )
+    .width(Length::Fill)
+    .max_height(PICKER_MAX_HEIGHT)
+    .padding(space(SpaceToken::Sm))
+    .style(move |_| container::Style {
+        text_color: Some(col(palette, ColorToken::Text)),
+        background: Some(Background::Color(col(palette, ColorToken::Surface))),
+        border: Border {
+            color: col(palette, ColorToken::Border),
+            width: 1.0,
+            radius: BUBBLE_RADIUS.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.35),
+            offset: Vector::new(0.0, -2.0),
+            blur_radius: 12.0,
+        },
+        snap: true,
+    });
+
+    container(card)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, space(SpaceToken::Md)]))
+        .into()
+}
+
+/// The model picker's greatest height; longer catalogs scroll.
+const PICKER_MAX_HEIGHT: f32 = 380.0;
+
+/// A muted or failure line inside the picker.
+fn picker_note<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    value: &'static str,
+    color: ColorToken,
+) -> Element<'a, FrameMessage> {
+    container(
+        text(value)
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, color)),
+    )
+    .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+    .into()
+}
+
+/// One selectable model: a check for the active one, its id, and its context
+/// window when known.
+fn model_row<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    connection: ConnectionId,
+    model: &'a view_model::assistant::ModelRow,
+    chosen: bool,
+) -> Element<'a, FrameMessage> {
+    let check: Element<'a, FrameMessage> = if chosen {
+        icon_element(
+            assets,
+            IconName::Check,
+            14.0,
+            col(palette, ColorToken::Accent),
+        )
+    } else {
+        iced::widget::Space::new().width(Length::Fixed(14.0)).into()
+    };
+    let mut items: Vec<Element<'a, FrameMessage>> = vec![
+        check,
+        text(&model.id)
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::Text))
+            .width(Length::Fill)
+            .into(),
+    ];
+    if let Some(window) = model.context_window {
+        items.push(
+            text(context_size(window))
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted))
+                .into(),
+        );
+    }
+    button(
+        row(items)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+    .style(theme::primitive_button(palette, ButtonStyle::Ghost))
+    .on_press(FrameMessage::Assistant(PanelMessage::ModelChosen {
+        connection,
+        model: model.id.clone(),
+    }))
+    .into()
+}
+
+/// A context window as `128K` or `1M` tokens.
+fn context_size(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1000 {
+        format!("{}K", tokens / 1000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// The Assist and Plugin segments of the Mode switch.
+fn mode_switch<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
+    let current = state.assistant.chat.mode();
+    let segment = |mode: Mode| -> Element<'a, FrameMessage> {
+        let active = current == mode;
+        button(text(mode.label()).size(px(state, TextSize::Sm)).color(col(
+            palette,
+            if active {
+                ColorToken::OnSelection
+            } else {
+                ColorToken::TextMuted
+            },
+        )))
+        .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+        .style(theme::toolbar_button(palette, active))
+        .on_press(FrameMessage::Assistant(PanelMessage::ModeChanged(mode)))
+        .into()
+    };
+    container(row![segment(Mode::Assist), segment(Mode::Plugin)].spacing(2.0))
+        .padding(2.0)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(col(palette, ColorToken::Surface))),
+            border: Border {
+                color: col(palette, ColorToken::Border),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The composer card: the context line, the editor, and a footer with the
+/// Mode switch, the model dropdown and Send or Stop.
+///
+/// The context line sits on the card because it is exactly what the next
+/// Turn sends (Requirement 9.6).
+fn composer<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let line = px(state, TextSize::Md) * 1.4;
     let editor = text_editor(state.assistant.composer_editor.content())
         .id(iced::widget::Id::new(COMPOSER_ID))
         .placeholder("Ask the assistant")
         .on_action(|action| {
-            use iced::widget::text_editor::{Action, Edit};
-            let action = match action {
-                Action::Edit(Edit::Insert(character)) => ComposerAction::Insert(character),
-                Action::Edit(Edit::Paste(text)) => ComposerAction::Paste(text.to_string()),
-                Action::Edit(Edit::Enter) => ComposerAction::Enter,
-                Action::Edit(Edit::Backspace | Edit::Delete) => ComposerAction::Backspace,
-                _ => ComposerAction::Insert('\0'),
-            };
-            FrameMessage::Assistant(PanelMessage::ComposerAction(action))
+            FrameMessage::Assistant(PanelMessage::ComposerAction(ComposerAction(action)))
         })
-        .padding(Padding::from([
-            space(SpaceToken::Xs),
-            space(SpaceToken::Sm),
-        ]))
+        .key_binding(|press| {
+            // Enter sends and Shift+Enter breaks the line (Requirements 9.9,
+            // 9.10). While a Turn runs the send is refused by the reducer, so
+            // the typed text stays (Requirement 9.11).
+            if matches!(press.status, text_editor::Status::Focused { .. })
+                && matches!(
+                    press.key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                )
+                && !press.modifiers.shift()
+            {
+                return Some(text_editor::Binding::Custom(FrameMessage::Assistant(
+                    PanelMessage::ComposerSubmitted,
+                )));
+            }
+            text_editor::Binding::from_key_press(press)
+        })
+        .padding(Padding::from([space(SpaceToken::Xs), 0.0]))
         .size(px(state, TextSize::Md))
-        .height(Length::Fixed(
-            (lines as f32) * px(state, TextSize::Md) * 1.4,
-        ));
+        .min_height(line)
+        .max_height(line * 8.0)
+        .style(move |_theme, _status| text_editor::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            placeholder: col(palette, ColorToken::TextMuted),
+            value: col(palette, ColorToken::Text),
+            selection: col(palette, ColorToken::Selection),
+        });
 
     let send: Element<'a, FrameMessage> = if state.assistant.chat.running {
-        action_button(state, palette, "Stop", PanelMessage::StopPressed, true)
-    } else if state.assistant.can_send() {
-        action_button(state, palette, "Send", PanelMessage::SendPressed, true)
+        button(
+            text("Stop")
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::OnAccent)),
+        )
+        .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+        .style(theme::primitive_button(palette, ButtonStyle::Primary))
+        .on_press(FrameMessage::Assistant(PanelMessage::StopPressed))
+        .into()
     } else {
-        disabled_button(state, palette, "Send")
+        let enabled = state.assistant.can_send();
+        let send = button(
+            container(icon_element(
+                assets,
+                IconName::Up,
+                ICON_SIZE,
+                col(
+                    palette,
+                    if enabled {
+                        ColorToken::OnAccent
+                    } else {
+                        ColorToken::TextMuted
+                    },
+                ),
+            ))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .width(Length::Fixed(ICON_BUTTON))
+        .height(Length::Fixed(ICON_BUTTON))
+        .padding(Padding::from(0))
+        .style(round_button(palette))
+        .on_press_maybe(enabled.then_some(FrameMessage::Assistant(PanelMessage::SendPressed)));
+        iced::widget::tooltip(
+            send,
+            text("Send (Enter)").size(px(state, TextSize::Sm)),
+            iced::widget::tooltip::Position::Top,
+        )
+        .gap(space(SpaceToken::Xs))
+        .padding(space(SpaceToken::Xs))
+        .style(theme::tooltip(palette))
+        .into()
     };
 
-    container(
-        row![editor, send]
+    let full_path = state
+        .pane
+        .location
+        .as_ref()
+        .map(|location| format!("/{}", location.path.segments.join("/")))
+        .unwrap_or_else(|| "/".to_owned());
+    let context = iced::widget::tooltip(
+        row![
+            icon_element(
+                assets,
+                IconName::Folder,
+                12.0,
+                col(palette, ColorToken::TextMuted)
+            ),
+            text(context_label(state))
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted)),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center),
+        text(full_path).size(px(state, TextSize::Sm)),
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette));
+
+    let footer = row![
+        row![
+            mode_switch(state, palette),
+            model_button(state, assets, palette)
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+        send,
+    ]
+    .spacing(space(SpaceToken::Xs))
+    .align_y(Alignment::Center);
+
+    let focused = state.assistant.focus == PanelFocus::Composer;
+    let card = container(
+        iced::widget::column![context, editor, footer]
             .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::End),
+            .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding(Padding {
-        top: 0.0,
-        right: space(SpaceToken::Md),
-        bottom: space(SpaceToken::Md),
-        left: space(SpaceToken::Md),
-    })
-    .into()
+    .padding(Padding::from([
+        space(SpaceToken::Sm),
+        space(SpaceToken::Md),
+    ]))
+    .style(move |_| container::Style {
+        text_color: Some(col(palette, ColorToken::Text)),
+        background: Some(Background::Color(col(palette, ColorToken::Background))),
+        border: Border {
+            color: col(
+                palette,
+                if focused {
+                    ColorToken::Accent
+                } else {
+                    ColorToken::Border
+                },
+            ),
+            width: 1.0,
+            radius: BUBBLE_RADIUS.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    });
+
+    container(card)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: space(SpaceToken::Xs),
+            right: space(SpaceToken::Md),
+            bottom: space(SpaceToken::Md),
+            left: space(SpaceToken::Md),
+        })
+        .into()
+}
+
+/// The round accent style of the Send button.
+fn round_button(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let fill = match status {
+            button::Status::Disabled => ColorToken::SurfaceAlt,
+            button::Status::Active | button::Status::Hovered | button::Status::Pressed => {
+                ColorToken::Accent
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(col(palette, fill))),
+            text_color: col(palette, ColorToken::OnAccent),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: (ICON_BUTTON / 2.0).into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
 }
 
 pub(crate) fn panel_style(palette: Palette) -> impl Fn(&Theme) -> container::Style {
@@ -1028,6 +1940,9 @@ pub(crate) fn panel_style(palette: Palette) -> impl Fn(&Theme) -> container::Sty
     }
 }
 
+/// How far the panel's edge shadow reaches left of the panel.
+const PANEL_SHADOW_REACH: f32 = 16.0;
+
 /// The body widget: the view region, notifications and the panel.
 ///
 /// A custom widget is needed because the docked/overlay decision depends on
@@ -1043,6 +1958,7 @@ struct PanelBody<'a, M> {
     window_width: u16,
     panel_left: f32,
     dragging: bool,
+    panel_focused: bool,
     map: Rc<dyn Fn(FrameMessage) -> M + 'a>,
 }
 
@@ -1060,6 +1976,60 @@ impl<M> PanelBody<'_, M> {
 
     fn child_count(&self) -> usize {
         1 + usize::from(self.notifications.is_some()) + usize::from(self.panel.is_some())
+    }
+
+    /// The cursor the view sees: none while the pointer is over the panel, so
+    /// rows under an overlay panel show no hover state.
+    fn view_cursor(&self, children: &[Layout<'_>], cursor: mouse::Cursor) -> mouse::Cursor {
+        let over_panel = self.panel.is_some()
+            && children
+                .last()
+                .is_some_and(|panel| cursor.is_over(panel.bounds()));
+        if over_panel {
+            mouse::Cursor::Unavailable
+        } else {
+            cursor
+        }
+    }
+
+    /// Moves the keyboard out of the panel after a press outside it.
+    ///
+    /// The press reaches the panel with no cursor, so a focused composer or
+    /// setup field loses its Iced focus and an open dropdown closes, even when
+    /// another widget captured the press.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards the arguments of Widget::update"
+    )]
+    fn leave_panel(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        children: &[Layout<'_>],
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let index = self.child_count() - 1;
+        let Some(panel) = self.panel.as_mut() else {
+            return;
+        };
+        if self.panel_focused {
+            shell.publish((self.map)(FrameMessage::Assistant(
+                PanelMessage::PointerPressed { inside: false },
+            )));
+        }
+        panel.as_widget_mut().update(
+            &mut tree.children[index],
+            event,
+            children[index],
+            mouse::Cursor::Unavailable,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
     }
 }
 
@@ -1163,18 +2133,39 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        let bounds = layout.bounds();
+        let children = layout.children().collect::<Vec<_>>();
+        let panel_bounds = self
+            .panel
+            .as_ref()
+            .and_then(|_| children.last().map(|child| child.bounds()));
+        let pressed = matches!(
+            event,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(_))
+                | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+        );
+        let over_panel = panel_bounds
+            .and_then(|panel| cursor.position_in(panel))
+            .is_some();
+
         if shell.is_event_captured() {
+            // A press the toolbar or path bar captured, such as a click into
+            // the filter field, still takes the keyboard away from the panel.
+            if pressed && !over_panel {
+                self.leave_panel(tree, event, &children, renderer, clipboard, shell, viewport);
+            }
             return;
         }
 
-        // The panel's six-pixel divider is dragged here, because only the body
-        // widget knows both the pointer position and the window width.
-        let divider_left = layout.bounds().x + self.panel_left;
-        if self.panel.is_some()
+        // The divider is dragged here, because only the body widget sees the
+        // pointer wherever it moves, including over the view area.
+        if let Some(panel_bounds) = panel_bounds
             && let iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
             && let Some(position) = cursor.position()
-            && position.x >= divider_left
-            && position.x <= divider_left + f32::from(metrics::DIVIDER_HIT)
+            && position.x >= panel_bounds.x
+            && position.x <= panel_bounds.x + f32::from(metrics::DIVIDER_HIT)
+            && position.y >= panel_bounds.y
+            && position.y <= panel_bounds.y + panel_bounds.height
         {
             self.dragging = true;
             shell.publish((self.map)(FrameMessage::Assistant(
@@ -1186,10 +2177,11 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
         if self.dragging {
             match event {
                 iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                    let width =
-                        self.window_width.saturating_sub(
-                            position.x.round().max(0.0).min(f32::from(u16::MAX)) as u16,
-                        );
+                    // The panel is right-aligned, so its width is the distance
+                    // from the pointer to the body's right edge.
+                    let width = (bounds.x + bounds.width - position.x)
+                        .round()
+                        .clamp(0.0, f32::from(u16::MAX)) as u16;
                     shell.publish((self.map)(FrameMessage::Assistant(
                         PanelMessage::DividerMoved { width },
                     )));
@@ -1207,16 +2199,30 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
             }
         }
 
-        let children = layout.children().collect::<Vec<_>>();
-        let panel_bounds = children.last().and_then(|layout| {
-            (self.panel.is_some() && self.rendered != PanelLayout::Closed).then(|| layout.bounds())
-        });
-        let over_panel = matches!(self.rendered, PanelLayout::Overlay { .. })
-            && panel_bounds
-                .and_then(|bounds| cursor.position_in(bounds))
-                .is_some();
+        // A press decides which side owns the keyboard until the next press.
+        if pressed && over_panel {
+            shell.publish((self.map)(FrameMessage::Assistant(
+                PanelMessage::PointerPressed { inside: true },
+            )));
+        }
 
-        if !over_panel {
+        // While the panel owns the keyboard, keys never reach the view: Enter
+        // in the composer must not open the view's focused entry.
+        let keyboard = matches!(event, iced::Event::Keyboard(_));
+        let pointer_on_panel = over_panel
+            && matches!(
+                event,
+                iced::Event::Mouse(
+                    mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. }
+                ) | iced::Event::Touch(_)
+            );
+        let to_view = if keyboard {
+            !self.panel_focused
+        } else {
+            !pointer_on_panel
+        };
+
+        if to_view {
             self.view.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
@@ -1229,13 +2235,9 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
             );
         }
 
-        if shell.is_event_captured() {
-            return;
-        }
-
         let mut index = 1;
         if let Some(notifications) = self.notifications.as_mut() {
-            if !over_panel {
+            if to_view && !shell.is_event_captured() {
                 notifications.as_widget_mut().update(
                     &mut tree.children[index],
                     event,
@@ -1248,6 +2250,10 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
                 );
             }
             index += 1;
+        }
+        if pressed && !over_panel {
+            self.leave_panel(tree, event, &children, renderer, clipboard, shell, viewport);
+            return;
         }
         if shell.is_event_captured() {
             return;
@@ -1276,40 +2282,61 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        use iced::advanced::Renderer as _;
+
+        // Iced draws every quad of a layer before its text, so without layers
+        // the view's text would show through the panel's background. Each
+        // child gets its own layer, clipped to its bounds, in paint order.
         let children = layout.children().collect::<Vec<_>>();
-        self.view.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            children[0],
-            cursor,
-            viewport,
-        );
+        let view_cursor = self.view_cursor(&children, cursor);
+        let view_bounds = children[0].bounds();
+        renderer.with_layer(view_bounds, |renderer| {
+            self.view.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                children[0],
+                view_cursor,
+                &view_bounds.intersection(viewport).unwrap_or(view_bounds),
+            );
+        });
 
         let mut index = 1;
         if let Some(notifications) = &self.notifications {
-            notifications.as_widget().draw(
-                &tree.children[index],
-                renderer,
-                theme,
-                style,
-                children[index],
-                cursor,
-                viewport,
-            );
+            let bounds = children[index].bounds();
+            renderer.with_layer(bounds, |renderer| {
+                notifications.as_widget().draw(
+                    &tree.children[index],
+                    renderer,
+                    theme,
+                    style,
+                    children[index],
+                    cursor,
+                    viewport,
+                );
+            });
             index += 1;
         }
         if let Some(panel) = &self.panel {
-            panel.as_widget().draw(
-                &tree.children[index],
-                renderer,
-                theme,
-                style,
-                children[index],
-                cursor,
-                viewport,
-            );
+            let bounds = children[index].bounds();
+            // The layer reaches left of the panel so its edge shadow shows.
+            let layer = Rectangle {
+                x: bounds.x - PANEL_SHADOW_REACH,
+                width: bounds.width + PANEL_SHADOW_REACH,
+                ..bounds
+            };
+            renderer.with_layer(layer, |renderer| {
+                panel.as_widget().draw(
+                    &tree.children[index],
+                    renderer,
+                    theme,
+                    style,
+                    children[index],
+                    cursor,
+                    viewport,
+                );
+            });
         }
     }
 
@@ -1353,11 +2380,14 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
+        if self.dragging {
+            return mouse::Interaction::ResizingHorizontally;
+        }
         let children = layout.children().collect::<Vec<_>>();
         let mut interaction = self.view.as_widget().mouse_interaction(
             &tree.children[0],
             children[0],
-            cursor,
+            self.view_cursor(&children, cursor),
             viewport,
             renderer,
         );
@@ -1385,15 +2415,29 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
         interaction
     }
 
-    fn overlay<'a>(
-        &'a mut self,
-        _tree: &'a mut Tree,
-        _layout: Layout<'a>,
-        _renderer: &iced::Renderer,
-        _viewport: &Rectangle,
-        _translation: Vector,
-    ) -> Option<overlay::Element<'a, M, Theme, iced::Renderer>> {
-        None
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, iced::Renderer>> {
+        // Menus and tooltips of the view and the panel, such as the model
+        // dropdown, draw through here.
+        let elements = std::iter::once(&mut self.view)
+            .chain(self.notifications.as_mut())
+            .chain(self.panel.as_mut());
+        let overlays: Vec<_> = elements
+            .zip(tree.children.iter_mut())
+            .zip(layout.children())
+            .filter_map(|((element, state), layout)| {
+                element
+                    .as_widget_mut()
+                    .overlay(state, layout, renderer, viewport, translation)
+            })
+            .collect();
+        (!overlays.is_empty()).then(|| overlay::Group::with_children(overlays).overlay())
     }
 }
 
@@ -1464,9 +2508,8 @@ fn approval_card<'a>(
                 .into(),
         );
     }
-    iced::widget::column(children)
-        .spacing(space(SpaceToken::Xs))
-        .into()
+    let accent = card.decision.is_none().then_some(ColorToken::Accent);
+    card_container(children, palette, accent)
 }
 
 /// The button label of one decision.
@@ -1513,9 +2556,7 @@ fn success_card<'a>(
         }
         children.push(row(buttons).spacing(space(SpaceToken::Xs)).wrap().into());
     }
-    iced::widget::column(children)
-        .spacing(space(SpaceToken::Xs))
-        .into()
+    card_container(children, palette, Some(ColorToken::Success))
 }
 
 /// The History screen: saved Conversations newest first and the confirmations.

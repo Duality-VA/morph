@@ -14,7 +14,7 @@ use ai_host::provider::{FakeModel, FakeScriptItem, ModelDiscovery, ModelOption};
 use morph::message::Msg;
 use proptest::prelude::*;
 use view_host::FrameMessage;
-use view_host::frame::assistant::{PanelMessage, PanelScreen, SetupStep};
+use view_host::frame::assistant::{PanelMessage, PanelScreen};
 use view_model::assistant::Provider;
 
 use crate::support::driver::HeadlessDriver;
@@ -81,18 +81,10 @@ proptest! {
         send(&mut driver, PanelMessage::Connect);
         send(&mut driver, PanelMessage::SetupChooseProvider(Provider::OpenAi));
         send(&mut driver, PanelMessage::SetupSecretInput(secret.clone()));
-        send(&mut driver, PanelMessage::SetupTestRequested);
-        driver.wait_until(|state| {
-            state
-                .frame
-                .assistant
-                .setup
-                .as_ref()
-                .is_some_and(|setup| setup.step == SetupStep::Model)
-        });
         // While Setup is open the shell holds the draft, the panel does not.
+        prop_assert!(driver.state().assistant.secret.is_some());
         prop_assert!(!debug_frame(driver.state()).contains(&secret));
-        send(&mut driver, PanelMessage::SetupSaveRequested);
+        send(&mut driver, PanelMessage::SetupTestRequested);
         driver.wait_until(|state| {
             state.frame.assistant.screen == PanelScreen::Chat
                 && state.frame.assistant.chat.active.is_some()

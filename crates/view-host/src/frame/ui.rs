@@ -1321,6 +1321,7 @@ fn field_id(slot: FieldSlot) -> widget::Id {
         FieldSlot::Filter => FILTER_ID,
         FieldSlot::DialogName => crate::frame::overlay_ui::DIALOG_NAME_ID,
         FieldSlot::PanelComposer => crate::frame::assistant::ui::COMPOSER_ID,
+        FieldSlot::ModelSearch => crate::frame::assistant::ui::MODEL_SEARCH_ID,
     })
 }
 

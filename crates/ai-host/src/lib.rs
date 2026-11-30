@@ -20,6 +20,7 @@
 pub mod agent;
 pub mod budget;
 pub mod chat_store;
+pub mod debug_log;
 pub mod error;
 pub mod gate;
 pub mod instructions;
@@ -37,6 +38,7 @@ pub use budget::{
     BudgetExceeded, BudgetLimit, MAX_CONTENT_BYTES, MAX_TOKENS, MAX_TOOL_CALLS, TurnBudget,
 };
 pub use chat_store::{ChatEntry, ChatStore, ChatSummary, StoreError, title_for};
+pub use debug_log::{DEBUG_LOG_LIMIT, DebugLog};
 pub use error::{AssistantError, Result};
 pub use gate::GatedEnvironment;
 pub use instructions::{InstructionSet, compile as compile_instructions};

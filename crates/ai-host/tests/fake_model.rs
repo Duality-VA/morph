@@ -29,6 +29,7 @@ fn turn() -> ProviderTurn {
         connection: connection(),
         instructions: "test".to_owned(),
         messages: Vec::new(),
+        session: None,
     }
 }
 

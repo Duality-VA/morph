@@ -191,6 +191,7 @@ pub async fn run(
         connection: input.connection,
         instructions: instructions.text,
         messages: provider_messages(&input.conversation),
+        session: Some(session_id(input.conversation.id)),
     };
     let mut stream = provider
         .run_turn(request, input.tools, gated, cancellation.clone())
@@ -390,4 +391,14 @@ pub fn step_summary(steps: Vec<Step>, started: Instant) -> StepSummary {
 /// Whether `item` is a content-bearing timeline item.
 pub fn is_content_bearing(item: &TimelineItem) -> bool {
     matches!(item, TimelineItem::Message(_))
+}
+
+/// The conversation's stable session id: `morph-` and its id in hex.
+fn session_id(id: view_model::assistant::ConversationId) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::from("morph-");
+    for byte in id.as_bytes() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }

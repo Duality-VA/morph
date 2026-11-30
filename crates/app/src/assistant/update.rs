@@ -158,6 +158,29 @@ fn apply(state: &mut AppState, effects: Vec<PanelEffect>) -> Vec<Command> {
             PanelEffect::SendDiagnostics(plugin) => {
                 commands.extend(send_diagnostics(state, &plugin));
             }
+            PanelEffect::LoadModels(id) => {
+                if let Some(connection) = state
+                    .frame
+                    .assistant
+                    .chat
+                    .connections
+                    .iter()
+                    .find(|row| row.id == id)
+                    .cloned()
+                {
+                    commands.push(Command::AssistantListModels { connection });
+                }
+            }
+            PanelEffect::ConnectionModelChanged(_) => {
+                // The panel already changed the model and the active
+                // Connection; the next Turn uses them (Requirement 8.6).
+                let previous = state.settings.assistant.clone();
+                state.settings.assistant = settings::AssistantSettings::from_panel_keeping_grants(
+                    &state.frame.assistant,
+                    &previous,
+                );
+                commands.extend(crate::update::settings::store_if_changed(state));
+            }
         }
     }
     if !widget_effects.is_empty() {
@@ -508,6 +531,7 @@ fn test_connection(state: &mut AppState, generation: u64) -> Vec<Command> {
     vec![Command::AssistantTestConnection {
         generation,
         connection: Box::new(ConnectionSecret { connection, secret }),
+        stored_key: setup.editing,
     }]
 }
 
@@ -899,6 +923,13 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                 },
             ),
         },
+        Reply::AssistantModels { connection, result } => panel(
+            state,
+            PanelMessage::ModelsLoaded {
+                connection,
+                result: result.map(|models| models.into_iter().map(Into::into).collect()),
+            },
+        ),
         Reply::AssistantConnectionSaved {
             generation: _,
             connection,

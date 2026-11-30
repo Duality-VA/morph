@@ -5,7 +5,7 @@
 //! (Requirement 3.12). The width rule below is a total function of the window,
 //! the sidebar and the stored width; it never mutates the stored value.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use view_model::assistant::{
     Capability, Connection, ConnectionId, Conversation, ConversationId, DecisionId, ErrorCard,
@@ -72,6 +72,8 @@ pub enum PanelFocus {
     Transcript,
     /// The message composer.
     Composer,
+    /// The model picker's search field.
+    ModelSearch,
     /// One approval or decision card.
     Card(DecisionId),
 }
@@ -86,7 +88,7 @@ impl PanelFocus {
     ///
     /// The "Text wins" commands yield to every panel editor (Requirement 5.5).
     pub const fn edits_text(self) -> bool {
-        matches!(self, Self::Composer)
+        matches!(self, Self::Composer | Self::ModelSearch)
     }
 }
 
@@ -95,6 +97,28 @@ impl PanelFocus {
 pub enum PanelPopover {
     /// The panel settings card.
     Settings,
+    /// The model picker above the composer.
+    Models,
+}
+
+/// One Connection's model catalog in the model picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Catalog {
+    /// The Shell is listing the provider's models.
+    Loading,
+    /// The models the provider listed, in its order.
+    Loaded(Vec<ModelRow>),
+    /// Listing failed; the safe inline message.
+    Failed(String),
+}
+
+/// The models of `catalog` whose id contains `search`, case-insensitively.
+pub fn matching_models<'a>(catalog: &'a [ModelRow], search: &str) -> Vec<&'a ModelRow> {
+    let needle = search.trim().to_lowercase();
+    catalog
+        .iter()
+        .filter(|model| needle.is_empty() || model.id.to_lowercase().contains(&needle))
+        .collect()
 }
 
 /// The transcript's scroll anchor.
@@ -226,6 +250,11 @@ impl EditorContent {
         self.0 = iced::widget::text_editor::Content::with_text(text);
     }
 
+    /// Applies one editor action at the cursor, keeping cursor and selection.
+    pub fn perform(&mut self, action: ComposerAction) {
+        self.0.perform(action.0);
+    }
+
     /// The whole text.
     pub fn text(&self) -> String {
         self.0.text()
@@ -246,18 +275,16 @@ impl PartialEq for EditorContent {
 
 impl Eq for EditorContent {}
 
-/// The editing actions the composer applies.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ComposerAction {
-    /// Insert one character at the end.
-    Insert(char),
-    /// Insert pasted text at the end.
-    Paste(String),
-    /// Remove the last character.
-    Backspace,
-    /// Insert a newline.
-    Enter,
-}
+/// One action of the composer's text editor: an edit, a motion, a click or a
+/// selection, applied at the cursor.
+///
+/// Iced's action carries `f32` click positions and is only `PartialEq`. `Eq` is
+/// implemented by hand because [`crate::frame::assistant::PanelMessage`] is
+/// `Eq`; no reducer decision compares two actions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComposerAction(pub iced::widget::text_editor::Action);
+
+impl Eq for ComposerAction {}
 
 /// Setup state, including its masked key projection (Requirement 7).
 ///
@@ -340,6 +367,9 @@ impl SetupState {
             } else {
                 String::new()
             },
+            // The current model stays selected after the edit's connection test.
+            selected_model: Some(connection.model_id.clone()),
+            model_id: connection.model_id.clone(),
             editing: Some(connection.id),
             ..Self::default()
         }
@@ -378,6 +408,9 @@ impl SetupState {
                 }
             }
             SetupStep::Testing | SetupStep::Model => self.step = SetupStep::Credentials,
+            // A listing provider never shows the model step, so it goes back
+            // to its credentials.
+            SetupStep::Saving if self.listing_supported => self.step = SetupStep::Credentials,
             SetupStep::Saving => self.step = SetupStep::Model,
         }
         self.generation = self.generation.wrapping_add(1);
@@ -388,7 +421,9 @@ impl SetupState {
         let fields = self.fields();
         let reason = if self.label.trim().is_empty() {
             Some("Enter a name for this connection")
-        } else if fields.key_required && self.key.is_empty() {
+        } else if fields.key_required && self.key.is_empty() && self.editing.is_none() {
+            // An edit with an empty key field keeps the stored key
+            // (Requirement 8.7), so only a new Connection needs one typed.
             Some("Enter an API key")
         } else if fields.show_base_url && self.base_url.trim().is_empty() {
             Some("Enter a base URL")
@@ -439,11 +474,23 @@ impl SetupState {
         self.listing_supported = listing_supported;
         self.suggested_default = suggested_default;
         self.model_search.clear();
-        self.model_id.clear();
-        self.selected_model = self
-            .suggested_default
-            .clone()
+        // An edited Connection keeps its current model when it is still offered.
+        let previous = self.editing.and(self.selected_model.take()).or_else(|| {
+            let typed = self.model_id.trim();
+            (self.editing.is_some() && !typed.is_empty()).then(|| typed.to_owned())
+        });
+        self.model_id = if listing_supported {
+            String::new()
+        } else {
+            previous.clone().unwrap_or_default()
+        };
+        self.selected_model = previous
             .filter(|id| self.models.iter().any(|model| &model.id == id))
+            .or_else(|| {
+                self.suggested_default
+                    .clone()
+                    .filter(|id| self.models.iter().any(|model| &model.id == id))
+            })
             .or_else(|| self.models.first().map(|model| model.id.clone()));
         true
     }
@@ -568,6 +615,8 @@ pub struct ChatState {
     /// Inline code spans the Shell resolved to an existing path under the
     /// Turn's Scope_Folder; only these render as file links (Requirement 13.7).
     pub resolved_file_links: BTreeSet<String>,
+    /// Each Connection's model catalog, filled when the model picker opens.
+    pub catalogs: BTreeMap<ConnectionId, Catalog>,
 }
 
 impl Default for ChatState {
@@ -598,6 +647,7 @@ impl Default for ChatState {
             resolved_file_links: BTreeSet::new(),
             plugin_folder: None,
             repair_offer: None,
+            catalogs: BTreeMap::new(),
         }
     }
 }
@@ -623,6 +673,8 @@ impl ChatState {
     pub fn set_connections(&mut self, connections: Vec<Connection>, active: Option<ConnectionId>) {
         self.connections = connections;
         self.active = active.filter(|id| self.connections.iter().any(|row| row.id == *id));
+        let ids: BTreeSet<ConnectionId> = self.connections.iter().map(|row| row.id).collect();
+        self.catalogs.retain(|id, _| ids.contains(id));
     }
 
     /// Starts an empty Conversation in `mode` (Requirement 9.13).
@@ -985,6 +1037,8 @@ pub struct PanelState {
     pub composer: String,
     /// The composer editor's content.
     pub composer_editor: EditorContent,
+    /// The model picker's search text.
+    pub model_search: String,
     /// The transcript's scroll anchor.
     pub transcript_scroll: ScrollState,
     /// The setup screen's state, while setup runs.
@@ -1009,6 +1063,7 @@ impl Default for PanelState {
             popover: None,
             composer: String::new(),
             composer_editor: EditorContent::new(),
+            model_search: String::new(),
             transcript_scroll: ScrollState::default(),
             setup: None,
             chat: ChatState::default(),
@@ -1106,6 +1161,60 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    fn saved() -> Connection {
+        Connection {
+            id: ConnectionId::from_bytes([7; 16]),
+            label: "Work".to_owned(),
+            provider: Provider::OpenAi,
+            base_url: String::new(),
+            model_id: "beta".to_owned(),
+        }
+    }
+
+    fn row(id: &str) -> ModelRow {
+        ModelRow {
+            id: id.to_owned(),
+            context_window: None,
+            reasoning: None,
+            price: None,
+        }
+    }
+
+    #[test]
+    fn an_edit_tests_with_an_empty_key_but_a_new_connection_does_not() {
+        let edit = SetupState::edit(&saved());
+        assert!(edit.key.is_empty());
+        assert!(edit.validation().test_enabled(), "the stored key is kept");
+
+        let mut new = SetupState::provider_step();
+        new.choose(Provider::OpenAi);
+        assert_eq!(new.validation().reason, Some("Enter an API key"));
+    }
+
+    #[test]
+    fn an_edit_keeps_its_current_model_after_the_test() {
+        let mut edit = SetupState::edit(&saved());
+        let generation = edit.start_test();
+        assert!(edit.test_succeeded(
+            generation,
+            vec![row("alpha"), row("beta")],
+            true,
+            Some("alpha".to_owned()),
+        ));
+        assert_eq!(edit.selected_model.as_deref(), Some("beta"));
+
+        let mut new = SetupState::provider_step();
+        new.choose(Provider::OpenAi);
+        let generation = new.start_test();
+        new.test_succeeded(
+            generation,
+            vec![row("alpha"), row("beta")],
+            true,
+            Some("alpha".to_owned()),
+        );
+        assert_eq!(new.selected_model.as_deref(), Some("alpha"));
+    }
 
     #[test]
     fn the_documented_defaults_apply() {

@@ -299,6 +299,8 @@ pub enum FieldSlot {
     DialogName,
     /// The assistant panel's composer.
     PanelComposer,
+    /// The assistant panel's model search field.
+    ModelSearch,
 }
 
 /// A command the keymap resolves to.

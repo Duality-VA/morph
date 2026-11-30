@@ -233,6 +233,9 @@ pub struct ProviderTurn {
     pub instructions: String,
     /// The conversation up to the point the turn starts.
     pub messages: Vec<ProviderMessage>,
+    /// A stable id for the conversation, for providers that route or cache
+    /// by session. It identifies the conversation only; it is not a secret.
+    pub session: Option<String>,
 }
 
 /// One tool offered to the model, with Morph's canonical schema bytes.

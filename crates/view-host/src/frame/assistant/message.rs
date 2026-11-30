@@ -28,6 +28,14 @@ pub enum PanelMessage {
     DragEnded,
     /// A panel control asked for focus.
     Focus(PanelFocus),
+    /// A mouse button went down; `inside` tells whether it landed on the panel.
+    ///
+    /// The panel owns the keyboard exactly while the last press landed on it,
+    /// so a key typed after clicking the panel never reaches the view.
+    PointerPressed {
+        /// Whether the press landed on the panel.
+        inside: bool,
+    },
     /// The composer's text changed.
     ComposerChanged(String),
     /// The composer editor produced an edit.
@@ -229,6 +237,26 @@ pub enum PanelMessage {
     PluginFolderChanged(String),
     /// `Send diagnostics to the assistant` was pressed.
     SendDiagnostics(String),
+    /// The composer's model button was pressed.
+    ModelPickerToggled,
+    /// The model picker's search text changed.
+    ModelSearchChanged(String),
+    /// A model of one Connection was chosen in the picker.
+    ModelChosen {
+        /// The Connection the model belongs to.
+        connection: ConnectionId,
+        /// The exact model id.
+        model: String,
+    },
+    /// `Retry` was pressed on a Connection whose listing failed.
+    ModelsRetry(ConnectionId),
+    /// The Shell listed one Connection's models.
+    ModelsLoaded {
+        /// The Connection.
+        connection: ConnectionId,
+        /// The models, or a safe inline message.
+        result: Result<Vec<ModelRow>, String>,
+    },
     /// The conversation was reset by the Shell.
     ConversationOpened(view_model::assistant::Conversation),
 }

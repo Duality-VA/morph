@@ -165,6 +165,15 @@ pub enum Command {
         generation: u64,
         /// The connection and its key.
         connection: Box<ai_host::ConnectionSecret>,
+        /// The edited Connection whose saved key the test uses when the key
+        /// field was left empty (Requirement 8.7).
+        stored_key: Option<view_model::assistant::ConnectionId>,
+    },
+    /// List one saved Connection's models with its saved key, for the
+    /// composer's model picker.
+    AssistantListModels {
+        /// The saved Connection.
+        connection: view_model::assistant::Connection,
     },
     /// Save a key and then the Settings_File, rolling the key back when the
     /// settings write fails (Requirement 7.13).
@@ -754,7 +763,8 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
         }
         Command::AssistantTestConnection {
             generation,
-            connection,
+            mut connection,
+            stored_key,
         } => {
             let Some(provider) = ctx.assistant_provider.clone() else {
                 let _ = sink.send(Msg::Reply(Reply::AssistantTested {
@@ -764,7 +774,34 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 return;
             };
             let base_url = connection.connection.base_url.clone();
+            let store = stored_key
+                .filter(|_| connection.secret.is_empty())
+                .map(|id| {
+                    let store = ctx
+                        .key_store
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(ai_host::OsKeyStore::new()));
+                    (store, id)
+                });
             ctx.handle.spawn(async move {
+                // The Key_Store is read here, off the UI thread, and only for
+                // the test that needs it (Requirement 6.4).
+                if let Some((store, id)) = store {
+                    match store.get(&id).await {
+                        Ok(Some(secret)) => connection.secret = secret,
+                        Ok(None) => {}
+                        Err(error) => {
+                            let _ = sink.send(Msg::Reply(Reply::AssistantTested {
+                                generation,
+                                result: Err(format!(
+                                    "The saved key could not be read: {}",
+                                    error_text_key(&error)
+                                )),
+                            }));
+                            return;
+                        }
+                    }
+                }
                 let result = tokio::time::timeout(
                     std::time::Duration::from_secs(15),
                     provider.test_connection(&connection),
@@ -778,6 +815,55 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     Err(_) => Err("The request timed out".to_owned()),
                 };
                 let _ = sink.send(Msg::Reply(Reply::AssistantTested { generation, result }));
+            });
+        }
+        Command::AssistantListModels { connection } => {
+            let id = connection.id;
+            let Some(provider) = ctx.assistant_provider.clone() else {
+                let _ = sink.send(Msg::Reply(Reply::AssistantModels {
+                    connection: id,
+                    result: Err("No provider adapter is available in this build".to_owned()),
+                }));
+                return;
+            };
+            let store = ctx
+                .key_store
+                .clone()
+                .unwrap_or_else(|| Arc::new(ai_host::OsKeyStore::new()));
+            let base_url = connection.base_url.clone();
+            ctx.handle.spawn(async move {
+                let secret = match store.get(&id).await {
+                    Ok(Some(secret)) => secret,
+                    Ok(None) => ai_host::SecretString::new(""),
+                    Err(error) => {
+                        let _ = sink.send(Msg::Reply(Reply::AssistantModels {
+                            connection: id,
+                            result: Err(format!(
+                                "The saved key could not be read: {}",
+                                error_text_key(&error)
+                            )),
+                        }));
+                        return;
+                    }
+                };
+                let connection = ai_host::ConnectionSecret { connection, secret };
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    provider.test_connection(&connection),
+                )
+                .await;
+                let result = match result {
+                    Ok(Ok(discovery)) if discovery.listing_supported => Ok(discovery.models),
+                    Ok(Ok(_)) => Err("This server does not list its models".to_owned()),
+                    Ok(Err(error)) => {
+                        Err(crate::assistant::commands::error_text(&error, &base_url))
+                    }
+                    Err(_) => Err("The request timed out".to_owned()),
+                };
+                let _ = sink.send(Msg::Reply(Reply::AssistantModels {
+                    connection: id,
+                    result,
+                }));
             });
         }
         Command::AssistantSaveConnection {

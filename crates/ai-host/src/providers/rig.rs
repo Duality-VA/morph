@@ -34,6 +34,7 @@ use rig_reqwest::ReqwestClient;
 use tokio::sync::mpsc;
 use view_model::assistant::{Connection, Provider, StepId, StepOutcome};
 
+use crate::debug_log::DebugLog;
 use crate::provider::{
     ConnectionSecret, ModelDiscovery, ModelOption, ProviderClient, ProviderError, ProviderEvent,
     ProviderMessage, ProviderResult, ProviderStream, ProviderTurn, ToolEnvironment, ToolRequest,
@@ -49,6 +50,17 @@ const MAX_AGENT_TURNS: usize = 64;
 /// The default base URL LM Studio listens on, including its API prefix.
 const LM_STUDIO_BASE_URL: &str = "http://localhost:1234/v1";
 
+/// OpenCode Go's OpenAI-compatible base URL. Go and pay-as-you-go are served
+/// from different paths; a Go key on the pay-as-you-go path is billed against
+/// the workspace balance instead (opencode.ai/docs/console/harnesses).
+pub(crate) const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
+
+/// The header OpenCode Go reads a stable per-conversation session id from.
+const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// The user agent Morph identifies itself with, as OpenCode Go asks clients to.
+const USER_AGENT: &str = concat!("morph/", env!("CARGO_PKG_VERSION"));
+
 /// The provider defaults suggested on the model step, by exact catalog id.
 const SUGGESTED_DEFAULTS: &[(Provider, &str)] = &[
     (Provider::OpenAi, "gpt-5.2"),
@@ -60,6 +72,7 @@ const SUGGESTED_DEFAULTS: &[(Provider, &str)] = &[
     (Provider::Mistral, "mistral-large-latest"),
     (Provider::Xai, "grok-3"),
     (Provider::Ollama, "qwen3"),
+    (Provider::OpenCodeGo, "deepseek-v4.1-flash"),
 ];
 
 /// The Rig-backed implementation of [`ProviderClient`].
@@ -71,6 +84,7 @@ const SUGGESTED_DEFAULTS: &[(Provider, &str)] = &[
 pub struct ProviderAdapter {
     http: reqwest::Client,
     dispatch: Arc<dyn DispatchPolicy>,
+    log: Option<DebugLog>,
 }
 
 impl ProviderAdapter {
@@ -80,32 +94,179 @@ impl ProviderAdapter {
     /// host or effective port differs from the request's origin. Every
     /// provider client shares this one connection pool.
     pub fn new() -> ProviderResult<Self> {
-        let http = reqwest::Client::builder()
-            .use_rustls_tls()
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                let Some(origin) = attempt.previous().first() else {
-                    return attempt.error(std::io::Error::other(
-                        "a redirect without an origin is refused",
-                    ));
-                };
-                if same_origin(origin, attempt.url()) {
-                    attempt.follow()
-                } else {
-                    attempt.error(std::io::Error::other(
-                        "a redirect to another origin is refused",
-                    ))
-                }
-            }))
-            .build()
-            .map_err(|_| ProviderError::Other {
-                message: "the HTTP client could not be created".to_owned(),
-            })?;
         Ok(Self {
-            http,
+            http: http_client(reqwest::header::HeaderMap::new())?,
             dispatch: Arc::new(AllowDecoded),
+            log: None,
         })
     }
 
+    /// Records every request and failure in `log` (see [`DebugLog`]).
+    #[must_use]
+    pub fn with_debug_log(mut self, log: DebugLog) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    /// Writes one debug line when a log is installed.
+    fn log(&self, connection: &ConnectionSecret, event: &str, fields: &[(&str, String)]) {
+        if let Some(log) = &self.log {
+            log.record(&redactor_for(connection), event, fields);
+        }
+    }
+
+    /// The transport for one request.
+    ///
+    /// OpenCode Go asks for a client user agent and a stable session id per
+    /// conversation, so its requests get a client with those default headers;
+    /// every other provider shares the adapter's one connection pool.
+    fn transport_for(
+        &self,
+        provider: Provider,
+        session: Option<&str>,
+    ) -> ProviderResult<ReqwestClient> {
+        if provider != Provider::OpenCodeGo {
+            return Ok(self.transport());
+        }
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::USER_AGENT,
+            reqwest::header::HeaderValue::from_static(USER_AGENT),
+        );
+        if let Some(session) = session
+            && let Ok(value) = reqwest::header::HeaderValue::from_str(session)
+        {
+            headers.insert(OPENCODE_SESSION_HEADER, value);
+        }
+        Ok(ReqwestClient::from(http_client(headers)?))
+    }
+}
+
+/// Builds one HTTP client with `headers` sent on every request.
+///
+/// The client always uses Rustls and refuses any redirect whose scheme, host or
+/// effective port differs from the request's origin.
+fn http_client(headers: reqwest::header::HeaderMap) -> ProviderResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let Some(origin) = attempt.previous().first() else {
+                return attempt.error(std::io::Error::other(
+                    "a redirect without an origin is refused",
+                ));
+            };
+            if same_origin(origin, attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error(std::io::Error::other(
+                    "a redirect to another origin is refused",
+                ))
+            }
+        }))
+        .build()
+        .map_err(|_| ProviderError::Other {
+            message: "the HTTP client could not be created".to_owned(),
+        })
+}
+
+/// The redactor for one request's log lines: its own key, then the patterns.
+fn redactor_for(connection: &ConnectionSecret) -> crate::redact::Redactor {
+    crate::redact::Redactor::new([connection.secret.expose_secret().to_owned()])
+}
+
+/// The base URL a request goes to, for the log.
+fn effective_base_url(connection: &ConnectionSecret) -> String {
+    match configured_base_url(connection) {
+        Ok(Some(base)) => base,
+        Ok(None) => match connection.connection.provider {
+            Provider::OpenCodeGo => OPENCODE_GO_BASE_URL.to_owned(),
+            Provider::LmStudio => LM_STUDIO_BASE_URL.to_owned(),
+            _ => "(provider default)".to_owned(),
+        },
+        Err(_) => "(invalid)".to_owned(),
+    }
+}
+
+/// The request fields every log line about one connection starts with.
+fn request_fields(connection: &ConnectionSecret) -> Vec<(&'static str, String)> {
+    let key = connection.secret.expose_secret();
+    vec![
+        ("provider", connection.connection.provider.id().to_owned()),
+        ("label", connection.connection.label.clone()),
+        ("base_url", effective_base_url(connection)),
+        ("model", connection.connection.model_id.clone()),
+        (
+            "key",
+            if key.is_empty() {
+                "absent".to_owned()
+            } else {
+                format!("present ({} chars)", key.chars().count())
+            },
+        ),
+    ]
+}
+
+/// The fields of one Rig failure report: status, code, request id, selected
+/// headers and the start of the body.
+fn report_fields(report: &ErrorReport) -> Vec<(&'static str, String)> {
+    let mut fields = vec![
+        ("kind", format!("{:?}", report.kind)),
+        (
+            "status",
+            report
+                .http_status
+                .map_or_else(|| "none".to_owned(), |status| status.to_string()),
+        ),
+        ("message", report.message.clone()),
+    ];
+    if let Some(code) = &report.code {
+        fields.push(("code", code.clone()));
+    }
+    if let Some(request_id) = &report.request_id {
+        fields.push(("request_id", request_id.clone()));
+    }
+    if !report.source_chain.is_empty() {
+        fields.push(("cause", report.source_chain.join(": ")));
+    }
+    if let Some(response) = &report.provider_response {
+        if let Some(route) = &response.route {
+            fields.push(("route", route.clone()));
+        }
+        if let Some(headers) = &response.headers {
+            let wanted: Vec<String> = headers
+                .iter()
+                .filter(|(name, _)| {
+                    let name = name.as_str();
+                    name == "retry-after"
+                        || name == "content-type"
+                        || name.starts_with("x-ratelimit")
+                        || name.contains("request-id")
+                })
+                .map(|(name, value)| format!("{name}: {}", value.to_str().unwrap_or("?")))
+                .collect();
+            if !wanted.is_empty() {
+                fields.push(("headers", wanted.join("; ")));
+            }
+        }
+        if !response.body.is_empty() {
+            fields.push(("body", crate::debug_log::body_excerpt(&response.body)));
+        }
+    }
+    fields
+}
+
+/// The report behind one streaming failure, when it has one.
+fn prompt_error_report(error: &rig_agent::completion::PromptError) -> Option<ErrorReport> {
+    use rig_agent::completion::PromptError;
+    match error {
+        PromptError::Provider(error) => Some(error.report()),
+        PromptError::Report(report) => Some(report.clone()),
+        _ => None,
+    }
+}
+
+impl ProviderAdapter {
     /// Replaces the pre-dispatch policy. Used by task 14.14 to install the
     /// Permission_Gate; the default refuses every tool call.
     #[allow(dead_code)]
@@ -124,12 +285,20 @@ impl ProviderAdapter {
     fn completion_model(
         &self,
         connection: &ConnectionSecret,
+        session: Option<&str>,
     ) -> ProviderResult<DynModel<Completion>> {
         let provider = connection.connection.provider;
         let key = connection.secret.expose_secret();
         let base = configured_base_url(connection)?;
+        let transport = self.transport_for(provider, session)?;
 
         let model = match provider {
+            Provider::OpenCodeGo => {
+                let base = base.unwrap_or_else(|| OPENCODE_GO_BASE_URL.to_owned());
+                self.openai_on(transport, &OPENAI, key, Some(&base))
+                    .chat(&connection.connection.model_id)
+                    .erase()
+            }
             Provider::OpenAi => self
                 .openai(&OPENAI, key, base.as_deref())
                 .chat(&connection.connection.model_id)
@@ -213,11 +382,22 @@ impl ProviderAdapter {
         key: &str,
         base: Option<&str>,
     ) -> rig_core::providers::openai::OpenAI {
+        self.openai_on(self.transport(), dialect, key, base)
+    }
+
+    /// A configured OpenAI-dialect client on `transport`.
+    fn openai_on(
+        &self,
+        transport: ReqwestClient,
+        dialect: &rig_core::providers::openai::wire::Dialect,
+        key: &str,
+        base: Option<&str>,
+    ) -> rig_core::providers::openai::OpenAI {
         let mut config = OpenAIConfig::with_key(dialect, key);
         if let Some(base) = base {
             config = config.with_base_url(base);
         }
-        config.connect(self.transport())
+        config.connect(transport)
     }
 
     /// Lists models, or reports that the endpoint does not list them.
@@ -227,6 +407,17 @@ impl ProviderAdapter {
         let base = configured_base_url(connection)?;
 
         let listed = match provider {
+            Provider::OpenCodeGo => {
+                let base = base.unwrap_or_else(|| OPENCODE_GO_BASE_URL.to_owned());
+                self.openai_on(
+                    self.transport_for(provider, None)?,
+                    &OPENAI,
+                    key,
+                    Some(&base),
+                )
+                .list_models()
+                .await
+            }
             Provider::OpenAi => {
                 self.openai(&OPENAI, key, base.as_deref())
                     .list_models()
@@ -285,8 +476,19 @@ impl ProviderAdapter {
             }
         };
 
+        if let Err(error) = &listed {
+            let mut fields = request_fields(connection);
+            fields.extend(report_fields(&error.report()));
+            self.log(connection, "models.failed", &fields);
+        }
         match listed {
-            Ok(list) => Ok(discovery_from_list(provider, list.data)),
+            Ok(list) => {
+                let discovery = discovery_from_list(provider, list.data);
+                let mut fields = request_fields(connection);
+                fields.push(("models", discovery.models.len().to_string()));
+                self.log(connection, "models.listed", &fields);
+                Ok(discovery)
+            }
             Err(error)
                 if matches!(provider, Provider::LmStudio | Provider::CustomOpenAi)
                     && matches!(
@@ -324,10 +526,29 @@ impl ProviderClient for ProviderAdapter {
         cancellation: TurnCancellation,
     ) -> Box<dyn ProviderStream> {
         let provider = request.connection.connection.provider;
-        let model = match self.completion_model(&request.connection) {
+        let mut fields = request_fields(&request.connection);
+        fields.push(("messages", request.messages.len().to_string()));
+        fields.push(("tools", tools.len().to_string()));
+        if let Some(session) = &request.session {
+            fields.push(("session", session.clone()));
+        }
+        self.log(&request.connection, "turn.started", &fields);
+        let model = match self.completion_model(&request.connection, request.session.as_deref()) {
             Ok(model) => model,
-            Err(error) => return Box::new(FailedStream::new(error)),
+            Err(error) => {
+                let mut fields = request_fields(&request.connection);
+                fields.push(("error", error.to_string()));
+                self.log(&request.connection, "turn.failed", &fields);
+                return Box::new(FailedStream::new(error));
+            }
         };
+        let log = self.log.clone().map(|log| {
+            (
+                log,
+                redactor_for(&request.connection),
+                request_fields(&request.connection),
+            )
+        });
 
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let counter = Arc::new(AtomicU64::new(0));
@@ -362,6 +583,7 @@ impl ProviderClient for ProviderAdapter {
             provider,
             events_rx,
             cancellation,
+            log,
         })
     }
 }
@@ -372,6 +594,23 @@ struct TurnStream {
     provider: Provider,
     events_rx: mpsc::UnboundedReceiver<ProviderEvent>,
     cancellation: TurnCancellation,
+    log: Option<TurnLog>,
+}
+
+/// The debug log, the request's redactor and its leading fields.
+type TurnLog = (
+    DebugLog,
+    crate::redact::Redactor,
+    Vec<(&'static str, String)>,
+);
+
+/// Writes one line about the running turn when a log is installed.
+fn log_turn(log: Option<&TurnLog>, event: &str, extra: Vec<(&'static str, String)>) {
+    if let Some((log, redactor, base)) = log {
+        let mut fields = base.clone();
+        fields.extend(extra);
+        log.record(redactor, event, &fields);
+    }
 }
 
 impl ProviderStream for TurnStream {
@@ -381,6 +620,7 @@ impl ProviderStream for TurnStream {
             provider,
             mut events_rx,
             cancellation,
+            log,
         } = *self;
 
         let tool_events = futures::stream::poll_fn(move |cx| events_rx.poll_recv(cx));
@@ -392,6 +632,8 @@ impl ProviderStream for TurnStream {
             done: false,
             saw_final: false,
             saw_usage: false,
+            log,
+            usage: (0, 0),
         };
         let translated = futures::stream::unfold(state, |mut state| async move {
             loop {
@@ -414,6 +656,21 @@ impl ProviderStream for TurnStream {
                     Some(Ok(item)) => translate(&mut state, item),
                     Some(Err(error)) => {
                         state.done = true;
+                        let mut extra = prompt_error_report(&error)
+                            .map(|report| report_fields(&report))
+                            .unwrap_or_else(|| vec![("error", error.to_string())]);
+                        if matches!(error, rig_agent::completion::PromptError::Cancelled { .. }) {
+                            extra = Vec::new();
+                        }
+                        log_turn(
+                            state.log.as_ref(),
+                            if extra.is_empty() {
+                                "turn.cancelled"
+                            } else {
+                                "turn.failed"
+                            },
+                            extra,
+                        );
                         if !matches!(error, rig_agent::completion::PromptError::Cancelled { .. }) {
                             state
                                 .pending
@@ -425,7 +682,18 @@ impl ProviderStream for TurnStream {
                     }
                     None => {
                         state.done = true;
+                        if state.cancellation.is_cancelled() {
+                            log_turn(state.log.as_ref(), "turn.cancelled", Vec::new());
+                        }
                         if !state.saw_final {
+                            log_turn(
+                                state.log.as_ref(),
+                                "turn.failed",
+                                vec![(
+                                    "error",
+                                    "the stream ended before a final response".to_owned(),
+                                )],
+                            );
                             state
                                 .pending
                                 .push_back(ProviderEvent::Failed(ProviderError::IncompleteStream));
@@ -454,6 +722,8 @@ struct TranslateState {
     done: bool,
     saw_final: bool,
     saw_usage: bool,
+    log: Option<TurnLog>,
+    usage: (u64, u64),
 }
 
 /// Turns one Rig item into Morph events, dropping raw payloads.
@@ -479,6 +749,14 @@ fn translate(state: &mut TranslateState, item: rig_agent::agent::MultiTurnStream
         }
         MultiTurnStreamItem::CompletionCall(call) => {
             state.saw_usage = true;
+            state.usage.0 = state
+                .usage
+                .0
+                .saturating_add(call.usage.input_tokens.unwrap_or(0));
+            state.usage.1 = state
+                .usage
+                .1
+                .saturating_add(call.usage.output_tokens.unwrap_or(0));
             state.pending.push_back(ProviderEvent::Usage {
                 input: call.usage.input_tokens,
                 output: call.usage.output_tokens,
@@ -491,6 +769,22 @@ fn translate(state: &mut TranslateState, item: rig_agent::agent::MultiTurnStream
                     output: response.usage.output_tokens,
                 });
             }
+            let (input, output) = if state.saw_usage {
+                state.usage
+            } else {
+                (
+                    response.usage.input_tokens.unwrap_or(0),
+                    response.usage.output_tokens.unwrap_or(0),
+                )
+            };
+            log_turn(
+                state.log.as_ref(),
+                "turn.finished",
+                vec![
+                    ("input_tokens", input.to_string()),
+                    ("output_tokens", output.to_string()),
+                ],
+            );
             state.saw_final = true;
             state.pending.push_back(ProviderEvent::Finished);
         }
@@ -865,6 +1159,15 @@ fn discovery_from_list(
     let mut seen = HashSet::new();
     let mut options = Vec::new();
     for model in models {
+        // Gateways such as OpenCode Go list embedding and decision models
+        // next to chat models; the assistant can only chat.
+        if model
+            .r#type
+            .as_deref()
+            .is_some_and(|kind| !is_chat_type(kind))
+        {
+            continue;
+        }
         if !seen.insert(model.id.clone()) {
             continue;
         }
@@ -877,6 +1180,14 @@ fn discovery_from_list(
         listing_supported: true,
         suggested_default: suggested,
     }
+}
+
+/// Whether a listed model type can hold a chat. Unknown types are kept.
+fn is_chat_type(kind: &str) -> bool {
+    !matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "embedding" | "embeddings" | "decision" | "image" | "audio" | "moderation" | "rerank"
+    )
 }
 
 /// The catalog row for a provider's exact model id, when one exists.
@@ -925,7 +1236,7 @@ fn catalog_vendor(provider: Provider) -> Option<&'static str> {
         Provider::Mistral => Some("mistral"),
         Provider::Xai => Some("xai"),
         Provider::Ollama => Some("ollama"),
-        Provider::LmStudio | Provider::CustomOpenAi => None,
+        Provider::OpenCodeGo | Provider::LmStudio | Provider::CustomOpenAi => None,
     }
 }
 

@@ -232,6 +232,13 @@ pub enum Reply {
         /// The discovery or a safe inline message.
         result: std::result::Result<ai_host::ModelDiscovery, String>,
     },
+    /// A saved Connection's models were listed for the model picker.
+    AssistantModels {
+        /// The Connection.
+        connection: view_model::assistant::ConnectionId,
+        /// The models or a safe inline message.
+        result: std::result::Result<Vec<ai_host::ModelOption>, String>,
+    },
     /// A connection save ended.
     AssistantConnectionSaved {
         /// The Setup generation.

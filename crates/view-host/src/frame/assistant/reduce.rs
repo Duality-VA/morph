@@ -2,7 +2,7 @@
 
 use crate::frame::assistant::message::PanelMessage;
 use crate::frame::assistant::state::{
-    ChatState, ComposerAction, PanelFocus, PanelLayout, PanelScreen, SetupState, SetupStep,
+    Catalog, ChatState, PanelFocus, PanelLayout, PanelPopover, PanelScreen, SetupState, SetupStep,
     clamp_width,
 };
 use crate::frame::keymap::{self, FrameCommand, InTextField, KeyChord};
@@ -82,6 +82,10 @@ pub enum PanelEffect {
     SuccessAction(view_model::assistant::SuccessActionKind),
     /// Send the failing plugin's diagnostics to the assistant.
     SendDiagnostics(String),
+    /// List one Connection's models with its saved key.
+    LoadModels(view_model::assistant::ConnectionId),
+    /// One Connection's model changed and it became active: store it.
+    ConnectionModelChanged(view_model::assistant::ConnectionId),
 }
 
 /// The result of offering a key event to the panel.
@@ -124,6 +128,26 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             vec![PanelEffect::PersistSettings]
         }
         PanelMessage::Focus(focus) => focus_panel(state, focus),
+        PanelMessage::PointerPressed { inside } => {
+            if !state.assistant.open {
+                return Vec::new();
+            }
+            // Iced moves its own widget focus on the same press, so no blur
+            // effect is needed: one here would also unfocus a field the press
+            // just focused, such as the filter.
+            if inside {
+                // A press on the composer claims it right after this message,
+                // through the editor's click action.
+                state.assistant.focus = PanelFocus::Header;
+                state.focus = FocusRegion::ViewArea;
+            } else {
+                state.assistant.focus = PanelFocus::Outside;
+                if state.assistant.popover == Some(PanelPopover::Models) {
+                    state.assistant.popover = None;
+                }
+            }
+            Vec::new()
+        }
         PanelMessage::ComposerChanged(text) => {
             if state.assistant.open {
                 state.assistant.composer = text;
@@ -139,18 +163,8 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             if !state.assistant.open {
                 return Vec::new();
             }
-            match action {
-                ComposerAction::Insert(character) => state.assistant.composer.push(character),
-                ComposerAction::Paste(text) => state.assistant.composer.push_str(&text),
-                ComposerAction::Backspace => {
-                    state.assistant.composer.pop();
-                }
-                ComposerAction::Enter => state.assistant.composer.push('\n'),
-            }
-            state
-                .assistant
-                .composer_editor
-                .set_text(&state.assistant.composer);
+            state.assistant.composer_editor.perform(action);
+            state.assistant.composer = state.assistant.composer_editor.text();
             state.assistant.focus = PanelFocus::Composer;
             Vec::new()
         }
@@ -158,6 +172,10 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         PanelMessage::ComposerNewline => {
             if state.assistant.open && !state.assistant.chat.running {
                 state.assistant.composer.push('\n');
+                state
+                    .assistant
+                    .composer_editor
+                    .set_text(&state.assistant.composer);
                 state.assistant.focus = PanelFocus::Composer;
             }
             Vec::new()
@@ -202,10 +220,21 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             listing_supported,
             suggested_default,
         } => {
-            if let Some(setup) = state.assistant.setup.as_mut()
-                && setup.test_succeeded(generation, models, listing_supported, suggested_default)
-            {
-                state.assistant.focus = PanelFocus::Header;
+            let Some(setup) = state.assistant.setup.as_mut() else {
+                return Vec::new();
+            };
+            if !setup.test_succeeded(generation, models, listing_supported, suggested_default) {
+                return Vec::new();
+            }
+            state.assistant.focus = PanelFocus::Header;
+            // A provider that lists models is saved at once with the chosen
+            // default; the model is changed later from the composer's picker.
+            // Only a provider that cannot list stays on the model step, where
+            // the id is typed.
+            if setup.listing_supported && setup.start_save() {
+                return vec![PanelEffect::SaveConnection {
+                    generation: setup.generation,
+                }];
             }
             Vec::new()
         }
@@ -245,7 +274,13 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         }
         PanelMessage::SetupSaveFailed(message) => {
             if let Some(setup) = state.assistant.setup.as_mut() {
-                setup.step = SetupStep::Model;
+                // The failure shows where the user acted: Connect for a
+                // listing provider, Save on the typed-model step otherwise.
+                setup.step = if setup.listing_supported {
+                    SetupStep::Credentials
+                } else {
+                    SetupStep::Model
+                };
                 setup.error = Some(message);
             }
             Vec::new()
@@ -459,6 +494,44 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             state.assistant.chat.plugin_folder = Some(folder);
             Vec::new()
         }
+        PanelMessage::ModelPickerToggled => toggle_model_picker(state),
+        PanelMessage::ModelSearchChanged(search) => {
+            if state.assistant.popover == Some(PanelPopover::Models) {
+                state.assistant.model_search = search;
+                state.assistant.focus = PanelFocus::ModelSearch;
+            }
+            Vec::new()
+        }
+        PanelMessage::ModelChosen { connection, model } => choose_model(state, connection, model),
+        PanelMessage::ModelsRetry(id) => {
+            if !state
+                .assistant
+                .chat
+                .connections
+                .iter()
+                .any(|row| row.id == id)
+            {
+                return Vec::new();
+            }
+            state.assistant.chat.catalogs.insert(id, Catalog::Loading);
+            vec![PanelEffect::LoadModels(id)]
+        }
+        PanelMessage::ModelsLoaded { connection, result } => {
+            if state
+                .assistant
+                .chat
+                .connections
+                .iter()
+                .any(|row| row.id == connection)
+            {
+                let catalog = match result {
+                    Ok(models) => Catalog::Loaded(models),
+                    Err(message) => Catalog::Failed(message),
+                };
+                state.assistant.chat.catalogs.insert(connection, catalog);
+            }
+            Vec::new()
+        }
         PanelMessage::ConversationOpened(conversation) => {
             state.assistant.chat.conversation = conversation;
             state.assistant.screen = PanelScreen::Chat;
@@ -665,7 +738,13 @@ fn focus_panel(state: &mut FrameState, focus: PanelFocus) -> Vec<PanelEffect> {
 }
 
 fn escape(state: &mut FrameState) -> Vec<PanelEffect> {
-    if state.assistant.popover.take().is_some() {
+    if let Some(popover) = state.assistant.popover.take() {
+        if popover == PanelPopover::Models {
+            state.assistant.focus = PanelFocus::Composer;
+            return vec![PanelEffect::Widget(Effect::FocusField(
+                FieldSlot::PanelComposer,
+            ))];
+        }
         return Vec::new();
     }
     if state.assistant.screen == PanelScreen::Setup {
@@ -691,7 +770,14 @@ fn setup_back(state: &mut FrameState) -> Vec<PanelEffect> {
     let Some(setup) = state.assistant.setup.as_mut() else {
         return Vec::new();
     };
-    if setup.step == SetupStep::Provider && setup.editing.is_none() {
+    // The first step goes back out of Setup: the provider list for a new
+    // Connection, the credentials of an edited one.
+    let first = if setup.editing.is_some() {
+        setup.step == SetupStep::Credentials
+    } else {
+        setup.step == SetupStep::Provider
+    };
+    if first {
         return setup_cancel(state);
     }
     setup.back();
@@ -699,8 +785,15 @@ fn setup_back(state: &mut FrameState) -> Vec<PanelEffect> {
 }
 
 fn setup_cancel(state: &mut FrameState) -> Vec<PanelEffect> {
-    state.assistant.setup = None;
-    state.assistant.screen = if state.assistant.chat.has_connection() {
+    let editing = state
+        .assistant
+        .setup
+        .take()
+        .is_some_and(|setup| setup.editing.is_some());
+    state.assistant.screen = if editing {
+        // An edit starts from Panel_Settings and returns there.
+        PanelScreen::Settings
+    } else if state.assistant.chat.has_connection() {
         PanelScreen::Chat
     } else {
         PanelScreen::Empty
@@ -748,10 +841,77 @@ fn setup_save(state: &mut FrameState) -> Vec<PanelEffect> {
     }]
 }
 
+/// Opens the model picker and starts listing every Connection not listed yet,
+/// or closes it.
+fn toggle_model_picker(state: &mut FrameState) -> Vec<PanelEffect> {
+    if !state.assistant.open || state.assistant.screen != PanelScreen::Chat {
+        return Vec::new();
+    }
+    if state.assistant.popover == Some(PanelPopover::Models) {
+        state.assistant.popover = None;
+        state.assistant.focus = PanelFocus::Composer;
+        return vec![PanelEffect::Widget(Effect::FocusField(
+            FieldSlot::PanelComposer,
+        ))];
+    }
+    state.assistant.popover = Some(PanelPopover::Models);
+    state.assistant.model_search.clear();
+    state.assistant.focus = PanelFocus::ModelSearch;
+    let mut effects = vec![PanelEffect::Widget(Effect::FocusField(
+        FieldSlot::ModelSearch,
+    ))];
+    let chat = &mut state.assistant.chat;
+    for connection in &chat.connections {
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            chat.catalogs.entry(connection.id)
+        {
+            entry.insert(Catalog::Loading);
+            effects.push(PanelEffect::LoadModels(connection.id));
+        }
+    }
+    effects
+}
+
+/// Makes `model` the model of `connection` and that Connection active.
+fn choose_model(
+    state: &mut FrameState,
+    connection: view_model::assistant::ConnectionId,
+    model: String,
+) -> Vec<PanelEffect> {
+    let chat = &mut state.assistant.chat;
+    let Some(row) = chat.connections.iter_mut().find(|row| row.id == connection) else {
+        return Vec::new();
+    };
+    if model.trim().is_empty() {
+        return Vec::new();
+    }
+    row.model_id = model;
+    chat.active = Some(connection);
+    state.assistant.popover = None;
+    state.assistant.model_search.clear();
+    state.assistant.focus = PanelFocus::Composer;
+    vec![
+        PanelEffect::ConnectionModelChanged(connection),
+        PanelEffect::Widget(Effect::FocusField(FieldSlot::PanelComposer)),
+    ]
+}
+
 fn setup_saved(
     state: &mut FrameState,
     connection: view_model::assistant::Connection,
 ) -> Vec<PanelEffect> {
+    // The test that preceded the save listed the models; the picker reuses
+    // them instead of asking the provider again.
+    if let Some(setup) = &state.assistant.setup
+        && setup.listing_supported
+        && !setup.models.is_empty()
+    {
+        state
+            .assistant
+            .chat
+            .catalogs
+            .insert(connection.id, Catalog::Loaded(setup.models.clone()));
+    }
     let ChatState {
         connections,
         active,
@@ -879,6 +1039,7 @@ mod tests {
             Just(PanelFocus::Context),
             Just(PanelFocus::Transcript),
             Just(PanelFocus::Composer),
+            Just(PanelFocus::ModelSearch),
             decision().prop_map(PanelFocus::Card),
         ]
     }
@@ -889,7 +1050,10 @@ mod tests {
             focus(),
             any::<bool>(),
             any::<u16>(),
-            proptest::option::of(Just(crate::frame::assistant::state::PanelPopover::Settings)),
+            proptest::option::of(prop_oneof![
+                Just(crate::frame::assistant::state::PanelPopover::Settings),
+                Just(crate::frame::assistant::state::PanelPopover::Models),
+            ]),
             "[a-z ]{0,40}",
             any::<usize>(),
             proptest::option::of(setup_step()),
@@ -917,6 +1081,7 @@ mod tests {
                         popover,
                         composer,
                         composer_editor: crate::frame::assistant::state::EditorContent::new(),
+                        model_search: String::new(),
                         transcript_scroll: ScrollState { anchor },
                         setup: step.map(|step| SetupState {
                             step,

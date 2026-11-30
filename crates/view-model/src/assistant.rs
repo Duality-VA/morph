@@ -114,13 +114,15 @@ pub enum Provider {
     Ollama,
     /// A local LM Studio server.
     LmStudio,
+    /// The OpenCode Go subscription's OpenAI-compatible endpoint.
+    OpenCodeGo,
     /// Any other OpenAI-compatible server.
     CustomOpenAi,
 }
 
 impl Provider {
     /// Every provider, in setup order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::OpenAi,
         Self::Anthropic,
         Self::Gemini,
@@ -129,6 +131,7 @@ impl Provider {
         Self::DeepSeek,
         Self::Mistral,
         Self::Xai,
+        Self::OpenCodeGo,
         Self::Ollama,
         Self::LmStudio,
         Self::CustomOpenAi,
@@ -147,6 +150,7 @@ impl Provider {
             Self::Xai => "xai",
             Self::Ollama => "ollama",
             Self::LmStudio => "lm_studio",
+            Self::OpenCodeGo => "opencode_go",
             Self::CustomOpenAi => "custom_open_ai",
         }
     }
@@ -164,6 +168,7 @@ impl Provider {
             Self::Xai => "xAI",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
+            Self::OpenCodeGo => "OpenCode Go",
             Self::CustomOpenAi => "Custom OpenAI-compatible",
         }
     }

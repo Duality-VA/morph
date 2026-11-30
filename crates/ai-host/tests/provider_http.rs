@@ -235,6 +235,7 @@ fn turn(connection: ConnectionSecret) -> ProviderTurn {
             role: MessageRole::User,
             text: "hello".to_owned(),
         }],
+        session: None,
     }
 }
 
@@ -955,4 +956,119 @@ async fn a_server_error_does_not_retry() {
     let _ = adapter.test_connection(&connection).await;
     assert_eq!(server.requests().len(), 1, "no automatic retry");
     tokio::time::sleep(Duration::from_millis(5)).await;
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode Go and the debug log
+// ---------------------------------------------------------------------------
+
+const HELLO_STREAM: &str = concat!(
+    "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+#[tokio::test]
+async fn opencode_go_sends_its_identity_and_session_headers() {
+    let server = TestServer::start(|_| TestResponse::sse(HELLO_STREAM)).await;
+    let adapter = ProviderAdapter::new().expect("the adapter builds");
+    let connection = secret(
+        Provider::OpenCodeGo,
+        &format!("{}/inference/go/openai/v1", server.base()),
+        "deepseek-v4.1-flash",
+        "oc_sk_test",
+    );
+    let mut request = turn(connection);
+    request.session = Some("morph-0011".to_owned());
+
+    let events: Vec<ProviderEvent> = adapter
+        .run_turn(
+            request,
+            Vec::new(),
+            Arc::new(NoTools),
+            TurnCancellation::new(),
+        )
+        .into_events()
+        .collect()
+        .await;
+
+    assert_eq!(text_of(&events), "Hi");
+    let sent = &server.requests()[0];
+    assert_eq!(sent.path, "/inference/go/openai/v1/chat/completions");
+    assert_eq!(sent.header("x-opencode-session"), Some("morph-0011"));
+    assert!(
+        sent.header("user-agent")
+            .is_some_and(|agent| agent.starts_with("morph/")),
+        "{:?}",
+        sent.header("user-agent")
+    );
+    assert_eq!(sent.header("authorization"), Some("Bearer oc_sk_test"));
+}
+
+#[tokio::test]
+async fn a_listing_keeps_chat_models_and_drops_embedding_and_decision_models() {
+    let server = TestServer::start(|_| {
+        TestResponse::json(json!({
+            "object": "list",
+            "data": [
+                {"id": "kimi-k3", "object": "model", "type": "chat"},
+                {"id": "qwen3-embedding-8b", "object": "model", "type": "embedding"},
+                {"id": "jev-1.14", "object": "model", "type": "decision"},
+                {"id": "untyped-model", "object": "model"},
+            ],
+        }))
+    })
+    .await;
+    let adapter = ProviderAdapter::new().expect("the adapter builds");
+    let connection = secret(
+        Provider::OpenCodeGo,
+        &format!("{}/v1", server.base()),
+        "kimi-k3",
+        "oc_sk_test",
+    );
+
+    let discovery = adapter
+        .test_connection(&connection)
+        .await
+        .expect("the listing succeeds");
+    let ids: Vec<&str> = discovery.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["kimi-k3", "untyped-model"]);
+}
+
+#[tokio::test]
+async fn the_debug_log_records_a_failed_turn_with_its_body_but_never_the_key() {
+    let key = "oc_sk_1a2b3c4d5e6f7g8h9i0j";
+    let server = TestServer::start(|_| {
+        TestResponse::text(
+            402,
+            "{\"type\":\"error\",\"error\":{\"type\":\"CreditsError\",\"message\":\"Insufficient balance\"}}",
+        )
+        .with_header("x-request-id", "req_123")
+    })
+    .await;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let log = ai_host::DebugLog::new(dir.path());
+    let adapter = ProviderAdapter::new()
+        .expect("the adapter builds")
+        .with_debug_log(log.clone());
+    let connection = secret(
+        Provider::CustomOpenAi,
+        &format!("{}/v1", server.base()),
+        "deepseek-v4.1-flash",
+        key,
+    );
+
+    let events = events(&adapter, connection).await;
+    assert!(failure_of(&events).is_some(), "the turn fails");
+
+    let text = std::fs::read_to_string(log.current_path()).expect("the log exists");
+    assert!(text.contains(" turn.started "), "{text}");
+    let failed = text
+        .lines()
+        .find(|line| line.contains(" turn.failed "))
+        .expect("a failure line");
+    assert!(failed.contains("status=402"), "{failed}");
+    assert!(failed.contains("Insufficient balance"), "{failed}");
+    assert!(failed.contains("model=deepseek-v4.1-flash"), "{failed}");
+    assert!(!text.contains(key), "the key never reaches the log: {text}");
 }

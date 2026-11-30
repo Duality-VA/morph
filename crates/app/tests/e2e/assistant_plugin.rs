@@ -19,7 +19,7 @@ use engine_core::{ProviderId, VfsPath};
 use morph::message::Msg;
 use morph::state::PluginPhase;
 use view_host::FrameMessage;
-use view_host::frame::assistant::{PanelMessage, PanelScreen, SetupStep};
+use view_host::frame::assistant::{PanelMessage, PanelScreen};
 use view_model::assistant::{
     ApprovalCard, ApprovalDecision, Capability, Mode, Provider, SuccessActionKind, SuccessCard,
     TimelineItem,
@@ -142,15 +142,6 @@ fn connect(driver: &mut HeadlessDriver) {
         PanelMessage::SetupSecretInput("sk-plugin-secret".to_owned()),
     );
     send(driver, PanelMessage::SetupTestRequested);
-    driver.wait_until(|state| {
-        state
-            .frame
-            .assistant
-            .setup
-            .as_ref()
-            .is_some_and(|setup| setup.step == SetupStep::Model)
-    });
-    send(driver, PanelMessage::SetupSaveRequested);
     driver.wait_until(|state| {
         state.frame.assistant.screen == PanelScreen::Chat
             && state.frame.assistant.chat.active.is_some()

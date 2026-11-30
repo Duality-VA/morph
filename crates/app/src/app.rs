@@ -77,7 +77,11 @@ impl Shell {
             .build()
             .context("starting the async runtime")?;
         let provider: Arc<dyn ai_host::ProviderClient> = match ai_host::ProviderAdapter::new() {
-            Ok(adapter) => Arc::new(adapter),
+            // Every provider request and failure goes to
+            // `<data_dir>/assistant.log` for debugging; keys are redacted.
+            Ok(adapter) => {
+                Arc::new(adapter.with_debug_log(ai_host::DebugLog::new(&config_dir.data_dir)))
+            }
             Err(_) => crate::assistant::commands::unavailable_provider(),
         };
         let runner = RunnerCtx::new(engine::local_vfs(), runtime.handle().clone())

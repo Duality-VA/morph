@@ -165,6 +165,7 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         Reply::SettingsStored { result } => settings::stored(state, result),
         reply @ (Reply::AssistantStarted { .. }
         | Reply::AssistantTested { .. }
+        | Reply::AssistantModels { .. }
         | Reply::AssistantConnectionSaved { .. }
         | Reply::AssistantTurnQueued { .. }
         | Reply::AssistantStopped
