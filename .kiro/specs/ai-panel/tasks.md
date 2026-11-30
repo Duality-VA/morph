@@ -682,8 +682,10 @@ Assistant section and its "Project status" is not edited.
     - Confirm `dependency_direction.rs` passes, `ai-host` has no `unwrap()` or `expect()` on provider responses, file contents, tool arguments or user input, `rig_` appears only in `providers/rig.rs`, `git diff --stat main -- plugins/ crates/view-host/src/frame/reduce.rs` is empty, and every test sorts entries before asserting
     - Confirm that the required property tests of Requirement 33.1 exist and ran (tasks 6.3, 6.7, 8.2, 8.3, 9.2, 10.13, 14.6, 14.11, 14.16)
     - _Requirements: 2.9, 32.1, 32.3, 33.1, 33.4, 33.5, 33.6_
-  - [ ] 24.2 Final checkpoint - Ensure all tests pass
-    - **Observed 2026-11-30:** Linux `cargo test --workspace` after commit `9e65c0f`: 1701 passed, 0 failed (130 targets). Windows `node tests/windows/windows-test.mjs test` on the same commit: 1666 passed, 6 ignored, 1 failed — `engine-fs-local watch::coalesce::tests::every_event_is_flushed_within_its_bound`, a rare generator case in code this branch does not touch (`git diff --stat origin/main -- crates/engine-fs-local/src/watch/` is empty; the property passes locally on re-run). Nothing else fails on either host. The checkbox stays open until that pre-existing watch failure is fixed or triaged separately.
+  - [x] 24.2 Final checkpoint - Ensure all tests pass
+    - **Observed 2026-11-30 on commit `6a12d8a`.** Linux `cargo fmt --all --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace`: **1703 passed, 0 failed**.
+    - Windows `node tests/windows/windows-test.mjs test`: **1687 passed, 6 ignored, 0 failed, exit 0** (job `20261130-214749-test`, 279 s). `recycle_bin` reports `skip` because `--trash` was not requested; the 6 ignored tests are the documented manual and release-only ones.
+    - Two host-only faults were found by this gate and fixed, not waived: the watch coalescer let a carried rename wait a whole `max_latency` instead of its pair grace (a rare Property 5 case, now pinned by a committed seed that reproduces the original numbers), and Windows' installer-detection heuristic refused to launch the two `assistant_setup*.exe` test binaries with `os error 740`, so those files are now `assistant_connect*.rs`.
     - Commit and push, then run `node tests/windows/windows-test.mjs test` for the full workspace (VM fallback: `./tests/vm/windows/vm.sh test`); use `--trash` only if Windows Trash code changed, and tell the developer first
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 1.1, 33.5_
