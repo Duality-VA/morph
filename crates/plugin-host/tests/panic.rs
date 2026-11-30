@@ -188,6 +188,7 @@ fn start_cannot_hang_when_a_worker_dies_before_the_loop() {
         test_data_entry_cap: None,
         test_scrape_run_limit: None,
         test_render_spacing: None,
+        test_wall_clock_scale: None,
     };
 
     let (sender, receiver) = std::sync::mpsc::channel();

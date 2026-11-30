@@ -19,7 +19,7 @@ use mlua::{MultiValue, Table};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bridge::{Bridge, CtxRequest};
-use crate::budget::{BudgetGuard, BudgetKind, CallMeter, Phase, limits_for};
+use crate::budget::{BudgetGuard, BudgetKind, CallMeter, Phase, PhaseLimits, limits_for};
 use crate::choice::{Normalised, ScoreInput, normalise};
 use crate::contract::{self, ViewSlot};
 use crate::convert;
@@ -63,6 +63,16 @@ struct WorkerState {
     call_meter: Rc<CallMeter>,
     instance: Option<WorkerInstance>,
     test_hooks: bool,
+    /// Multiplies every Phase's wall-clock limit; 1 outside the tests that set it.
+    wall_clock_scale: u32,
+}
+
+/// The limits for `phase`, with the test-only wall-clock widening applied.
+fn phase_limits(scale: u32, phase: Phase) -> Option<PhaseLimits> {
+    limits_for(phase).map(|limits| PhaseLimits {
+        wall_clock: limits.wall_clock.map(|limit| limit.saturating_mul(scale)),
+        ..limits
+    })
 }
 
 /// One live View_Instance on the worker.
@@ -175,6 +185,7 @@ fn run(
         call_meter: CallMeter::new(),
         instance: None,
         test_hooks: test.hooks,
+        wall_clock_scale: test.wall_clock_scale.unwrap_or(1),
     };
     let mut queue: VecDeque<Queued> = VecDeque::new();
     let mut arrival = 0_u64;
@@ -454,7 +465,7 @@ fn convert_inner(
     let Value::Function(function_value) = value else {
         return Err(protocol(plugin, format!("{function} is not a function")));
     };
-    let Some(limits) = limits_for(Phase::Render) else {
+    let Some(limits) = phase_limits(state.wall_clock_scale, Phase::Render) else {
         return Err(protocol(plugin, "Render has no budget row"));
     };
     let previous = state.phase.replace(Some(Phase::Render));
@@ -524,7 +535,9 @@ fn test_inner(
             let Value::Function(function) = value else {
                 return Err(protocol(plugin, format!("{function} is not a function")));
             };
-            let Some(limits) = limits_for(phase).or_else(|| limits_for(Phase::Load)) else {
+            let Some(limits) = phase_limits(state.wall_clock_scale, phase)
+                .or_else(|| phase_limits(state.wall_clock_scale, Phase::Load))
+            else {
                 return Err(protocol(plugin, format!("{phase} has no budget row")));
             };
             let previous = state.phase.replace(Some(phase));
@@ -751,7 +764,7 @@ fn init(
     )
     .map_err(|error| protocol(plugin, format!("cannot build ctx: {error}")))?;
 
-    let Some(limits) = limits_for(Phase::Init) else {
+    let Some(limits) = phase_limits(state.wall_clock_scale, Phase::Init) else {
         return Err(protocol(plugin, "Init has no budget row"));
     };
     let previous = state.phase.replace(Some(Phase::Init));
@@ -836,7 +849,7 @@ fn render(
     let state_value = view_state(state, lua);
     let data_value = data_value(state, lua);
 
-    let Some(limits) = limits_for(Phase::Render) else {
+    let Some(limits) = phase_limits(state.wall_clock_scale, Phase::Render) else {
         return Err(protocol(plugin, "Render has no budget row"));
     };
     let now = now_ms();
@@ -978,7 +991,7 @@ fn update(
     let action = crate::convert::action::action_to_lua(lua, &request.action)
         .map_err(|error| protocol(plugin, error.to_string()))?;
 
-    let Some(limits) = limits_for(Phase::Update) else {
+    let Some(limits) = phase_limits(state.wall_clock_scale, Phase::Update) else {
         return Err(protocol(plugin, "Update has no budget row"));
     };
     set_now(state, lua, now_ms());
@@ -1173,6 +1186,7 @@ fn scrape(
                 &phase,
                 &tripped,
                 &meter,
+                state.wall_clock_scale,
                 plugin,
                 shared,
                 &wants_function,
@@ -1237,6 +1251,7 @@ fn scrape(
             &phase,
             &tripped,
             &meter,
+            state.wall_clock_scale,
             plugin,
             shared,
             run_function,
@@ -1307,12 +1322,13 @@ fn call_wants(
     phase: &Rc<Cell<Option<Phase>>>,
     tripped: &Rc<Cell<Option<BudgetKind>>>,
     meter: &Rc<CallMeter>,
+    scale: u32,
     plugin: &PluginId,
     shared: &Arc<Shared>,
     function: &Function,
     entry: &mlua::Table,
 ) -> WantsAnswer {
-    let Some(limits) = limits_for(Phase::ScrapeWants) else {
+    let Some(limits) = phase_limits(scale, Phase::ScrapeWants) else {
         return WantsAnswer::NotWanted;
     };
     let previous = phase.replace(Some(Phase::ScrapeWants));
@@ -1364,6 +1380,7 @@ fn call_run(
     phase: &Rc<Cell<Option<Phase>>>,
     tripped_state: &Rc<Cell<Option<BudgetKind>>>,
     meter: &Rc<CallMeter>,
+    scale: u32,
     plugin: &PluginId,
     shared: &Arc<Shared>,
     function: &Function,
@@ -1372,7 +1389,7 @@ fn call_run(
     address: &crate::view::ViewAddress,
     mut warned: Option<&mut HashSet<(String, String, String)>>,
 ) -> RunAnswer {
-    let Some(limits) = limits_for(Phase::ScrapeRun) else {
+    let Some(limits) = phase_limits(scale, Phase::ScrapeRun) else {
         return RunAnswer::Failed;
     };
     let previous = phase.replace(Some(Phase::ScrapeRun));
@@ -1608,7 +1625,7 @@ fn matches(
                 continue;
             }
         };
-        let Some(limits) = limits_for(Phase::Matches) else {
+        let Some(limits) = phase_limits(state.wall_clock_scale, Phase::Matches) else {
             return Err(protocol(plugin, "Matches has no budget row"));
         };
 
@@ -1787,7 +1804,7 @@ fn load_fresh(
         }
     };
 
-    let Some(limits) = limits_for(Phase::Load) else {
+    let Some(limits) = phase_limits(state.wall_clock_scale, Phase::Load) else {
         let error = protocol(plugin, "Load has no budget row");
         set_status(
             shared,
@@ -1987,5 +2004,21 @@ impl Drop for ExitGuard {
             record(&self.shared, &self.plugin, Severity::Error, reason);
         }
         self.shared.status_changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_test_scale_widens_the_wall_clock_and_leaves_the_rest_alone() {
+        let plain = phase_limits(1, Phase::Render).expect("Render has a row");
+        let widened = phase_limits(10, Phase::Render).expect("Render has a row");
+
+        assert_eq!(plain.wall_clock, Some(Duration::from_millis(50)));
+        assert_eq!(widened.wall_clock, Some(Duration::from_millis(500)));
+        assert_eq!(widened.instructions, plain.instructions);
     }
 }

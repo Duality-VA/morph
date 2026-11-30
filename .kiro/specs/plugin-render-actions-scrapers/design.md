@@ -133,7 +133,8 @@ pub struct RuntimeConfig {
     pub fs: Option<FsAccess>,
     /// The zone `fmt.date` formats in. `None` means UTC (Addition C-16).
     pub zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
-    /* test-hooks fields unchanged, plus test_render_spacing: Option<Duration> */
+    /* test-hooks fields unchanged, plus test_render_spacing: Option<Duration>,
+       test_wall_clock_scale: Option<u32> */
 }
 
 // instance

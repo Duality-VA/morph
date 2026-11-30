@@ -12,6 +12,11 @@ fn start() -> (Runtime, plugin_host::PluginId) {
     let (runtime, _responses) = Runtime::start(RuntimeConfig {
         plugin_roots: vec![fixture()],
         test_hooks: true,
+        // Building 5,000 nodes fills ~33 ms of the 50 ms `render` budget in a
+        // debug build, so a loaded machine trips the wall clock before the
+        // definition budget can reject. Ten times the contract bound, the way
+        // the watch tests relax theirs (engine-watch R17.8).
+        test_wall_clock_scale: Some(10),
         ..RuntimeConfig::default()
     });
     let plugin = runtime.plugins()[0].id.clone();
@@ -19,17 +24,24 @@ fn start() -> (Runtime, plugin_host::PluginId) {
 }
 
 fn convert(runtime: &Runtime, plugin: &plugin_host::PluginId, function: &str) -> ViewNode {
-    match runtime.test_convert(plugin, function).expect("call") {
+    match success(runtime, plugin, function) {
         TestConversion::Node(node) => node,
         TestConversion::Rejected { message } => panic!("{function} was rejected: {message}"),
     }
 }
 
 fn rejected(runtime: &Runtime, plugin: &plugin_host::PluginId, function: &str) -> String {
-    match runtime.test_convert(plugin, function).expect("call") {
+    match success(runtime, plugin, function) {
         TestConversion::Node(node) => panic!("{function} converted: {node:?}"),
         TestConversion::Rejected { message } => message,
     }
+}
+
+/// The conversion, panicking with the fixture's name when the call itself fails.
+fn success(runtime: &Runtime, plugin: &plugin_host::PluginId, function: &str) -> TestConversion {
+    runtime
+        .test_convert(plugin, function)
+        .unwrap_or_else(|error| panic!("{function}: {error:?}"))
 }
 
 #[test]
