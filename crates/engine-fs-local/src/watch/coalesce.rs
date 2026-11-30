@@ -238,7 +238,19 @@ impl Coalescer {
             // The carried operations wait one more debounce for their partner,
             // counted from this flush rather than from their old timestamps:
             // an old timestamp would make the new window due at once.
-            self.start = Some(now);
+            //
+            // The window's hard cap is anchored so that it lands on
+            // `now + pair_grace`, not `now + max_latency`. A carried name can
+            // no longer pair once the grace has passed, so a longer window only
+            // delays delivering an event that is already too old to pair; with
+            // the cap anchored at `now`, a steady stream of unrelated events
+            // could keep the carried name waiting a whole `max_latency` past
+            // the flush that carried it.
+            let cap_reach = self
+                .timing
+                .max_latency
+                .saturating_sub(self.timing.pair_grace);
+            self.start = Some(now.checked_sub(cap_reach).unwrap_or(now));
             self.last = Some(now);
         }
 
@@ -786,6 +798,32 @@ mod tests {
         coalescer.push(at(start, 1050), [moved_to("target", 7)]);
         let second = coalescer.flush(at(start, 1200));
         assert_eq!(second.changes, [renamed("tmp", "target")]);
+    }
+
+    #[test]
+    fn a_carried_move_cannot_be_postponed_past_its_grace() {
+        let start = base();
+        let mut coalescer = Coalescer::new(timing());
+        coalescer.push(start, [created("a")]);
+        coalescer.push(at(start, 950), [moved_from("tmp", 7)]);
+        // Cap flush: `tmp` is young and unpaired, so it is carried.
+        let flush = coalescer.flush(at(start, 1000));
+        assert_eq!(flush.carried.len(), 1, "the unpaired move is carried");
+
+        // A steady stream of unrelated events keeps `last` fresh, so the quiet
+        // deadline never binds and only the hard cap decides. A carried name
+        // can no longer pair after `pair_grace`, so the window must be due by
+        // then; tying the cap to `now + max_latency` postpones an event that is
+        // already too old to pair.
+        for step in 1..=9 {
+            coalescer.push(at(start, 1000 + step * 100), [created("b")]);
+        }
+        let deadline = coalescer.deadline().expect("the carried name is pending");
+        assert!(
+            deadline <= at(start, 1100),
+            "a carried name waited past its grace: due at {deadline:?}, expected no later than {:?}",
+            at(start, 1100)
+        );
     }
 
     #[test]
