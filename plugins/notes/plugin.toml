@@ -1,0 +1,6 @@
+id = "notes"
+name = "Notes"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "Markdown notes as cards, grouped by tag"

@@ -2188,6 +2188,7 @@ dependencies = [
  "engine-platform-linux",
  "engine-platform-windows",
  "iced",
+ "iced_test",
  "opener",
  "plugin-host",
  "proptest",

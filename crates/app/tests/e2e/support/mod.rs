@@ -8,6 +8,7 @@ use view_host::FrameMessage;
 
 use driver::HeadlessDriver;
 
+pub mod demo;
 pub mod driver;
 pub mod fixtures;
 pub mod opener;

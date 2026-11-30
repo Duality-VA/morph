@@ -1,2 +1,17 @@
 # Keep the golden ViewNode JSON byte-identical on every platform.
 crates/plugin-host/tests/golden/*.json text eol=lf
+crates/plugin-host/tests/golden/shipped/*.json text eol=lf
+
+# Demo fixtures: text normalised to LF, binaries exempted (binary rules come
+# after the text rule so they win for the extensions they name).
+tests/fixtures/demo/** text eol=lf
+tests/fixtures/demo/**/*.png binary
+tests/fixtures/demo/**/*.pdf binary
+tests/fixtures/demo/**/*.zip binary
+tests/fixtures/demo/**/*.gif binary
+tests/fixtures/demo/**/*.jpg binary
+tests/fixtures/demo/**/*.jpeg binary
+tests/fixtures/demo/**/*.webp binary
+tests/fixtures/demo/**/*.tar binary
+tests/fixtures/demo/**/*.gz binary
+tests/fixtures/demo/**/*.zst binary

@@ -1,4 +1,4 @@
-# Implementation Plan: Plugin Runtime (MOR-19)
+﻿# Implementation Plan: Plugin Runtime (MOR-19)
 
 ## Overview
 
@@ -627,7 +627,7 @@ Performance_Check is ignored by default and is built, not run, by that command.
 - Tasks 33 and 34 record observed results. A step that was not run is written as `not observed`; nothing is pre-filled, and the requirements, design, and this file carry no measured value.
 - Task 24 implements design N25 (`iced_test` as an app-only dev-dependency), which is accepted. It is the only `Cargo.toml` change in tasks 16–34.
 - Deviations from `design.md`, kept deliberately: the notes example tests live in `notes_examples.rs` and the notes properties in `notes_plugin.rs`, with shared helpers in `notes_support/` (tasks 20.2–22.3); the Lua lexer lives in `tests/lua_scan/mod.rs` and also handles `goto`, labels, and attributes, which the design does not list (task 19.1).
-- Requirements 28.5 to 28.11 (multi-select and the Frame file operations in the four shipped views) are observed in the Acceptance_Run (task 33.3); the design plans no automated test for them.
+- Requirements 28.5 to 28.11 (multi-select and the Frame file operations in the four shipped views) are to be observed in the Acceptance_Run (task 33.3; not observed yet); the design plans no automated test for them.
 - Sources of truth for the existing helpers these tasks reuse: `crates/plugin-host/tests/golden.rs`, `crates/plugin-host/tests/support/mod.rs` (`Harness`), `crates/plugin-host/tests/view_choice.rs`, `crates/plugin-host/tests/scrape.rs`, `crates/app/tests/e2e/support/driver.rs` (`HeadlessDriver`), `crates/app/tests/e2e/views.rs`, and `crates/view-host/tests/template_performance.rs`.
 
 ## Task Dependency Graph
