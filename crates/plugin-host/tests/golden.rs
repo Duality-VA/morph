@@ -286,27 +286,28 @@ fn notes_render(
     responses: &mut Responses,
     page: &PageDescription,
 ) -> (ViewInstanceId, Seq, ViewNode) {
-    let expected_runs = page.records.len();
     let page = page.page(&FakePlatform::root());
     runtime.open_location(page.path.clone());
     runtime.add_page(page).expect("page");
-    let notes = runtime
-        .plugins()
-        .into_iter()
-        .find(|plugin| plugin.id.as_str() == "notes")
-        .expect("the notes plugin is loaded")
-        .id;
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut scraped = false;
     loop {
         let response = next_response(responses, deadline);
         for event in runtime.observe(&response) {
-            if let LocationEvent::Rendered(view) = event {
-                let runs = runtime
-                    .test_worker_stats(&notes)
-                    .map_or(0, |stats| stats.run);
-                if runs as usize >= expected_runs {
+            match event {
+                // The scrape counter increments before the scraped fields are
+                // applied, so a render can be observed while `run` already
+                // reads complete. Wait for the progress report that says every
+                // entry is done, the way `notes_support::Page::settle` does.
+                LocationEvent::ScrapeProgress { progress, .. }
+                    if progress.total > 0 && progress.done == progress.total =>
+                {
+                    scraped = true;
+                }
+                LocationEvent::Rendered(view) if scraped => {
                     return (view.instance, view.render_id, view.node);
                 }
+                _ => {}
             }
         }
     }

@@ -2,7 +2,7 @@
 
 > The file explorer where every view is a plugin — including the default one.
 
-- **Status:** Early development — the application shell runs; the two shipped plugins (`default-explorer` and `notes`) work in the automated tests; the manual window run and Linux are not observed yet.
+- **Status:** Early development — the application shell runs; the two shipped plugins (`default-explorer` and `notes`) work in the automated tests on Windows and Linux; the manual window run is not observed yet.
 
 ---
 
@@ -168,11 +168,10 @@ templates are in place, and two Lua plugins ship with the project:
 Icons views — and [`notes`](plugins/notes/README.md) — a Cards view for Markdown
 notes, with a front-matter scraper and by-tag grouping.
 
-Automated tests on Windows observe the plugin loading, the three default-explorer
-views, the notes selection and cards, the scans, the goldens, and the boundary and
-selection flows. No window Acceptance_Run has been recorded for this change, and the
-Linux runs have not been observed, so a capability is marked working only where a
-test or a run observed it.
+Automated tests on Windows and Linux observe the plugin loading, the three
+default-explorer views, the notes selection and cards, the scans, the goldens, and the
+boundary and selection flows. No window Acceptance_Run has been recorded for this
+change, so a capability is marked working only where a test or a run observed it.
 
 | Capability | Status |
 |---|---|
@@ -181,8 +180,11 @@ test or a run observed it.
 | Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows) |
 | Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows) for the fixture views; the manual run in the four shipped views is not recorded |
 
-Platforms observed for this change: Windows, through the automated suite only. Linux
-has not been observed, and no manual window Acceptance_Run has been recorded yet.
+Platforms observed for this change: Windows (1533 automated tests, 0 failures) and
+Linux (1541, 0 failures), both through the full workspace suite. No manual window
+Acceptance_Run has been recorded yet, so the POC acceptance steps that need a person
+at the window — Requirements 28.1, 28.3, 28.5–28.11 and 28.16 — are **not claimed**
+here, and the story is not marked accepted until they are recorded.
 
 Not part of this change: the timeline plugin, the demo video, the GitHub mirror and
 the submission write-up.
@@ -279,7 +281,9 @@ shipped plugins. The repository's `plugins/` directory is searched in debug buil
 only (`crates/app/src/config.rs`), and a package holds only the binary. Such a build
 finds `default-explorer` and `notes` only when a `plugins/` directory sits beside the
 executable or they are installed in the per-user `plugins/` directory beside
-`settings.toml`. Adding a copy step is not part of this change.
+`settings.toml`. Adding a copy step is not part of this change: Requirement 29.7 puts
+it out of scope, and the acceptance decision is recorded in the
+[completion report](docs/references/mor-26-completion-report.md).
 
 ### Settings
 

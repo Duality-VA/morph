@@ -88,6 +88,7 @@ where
     run(move || {
         #[cfg(feature = "test-hooks")]
         if let Some(delay) = delay {
+            test_hooks::note_started();
             std::thread::sleep(delay);
         }
         work()
@@ -154,10 +155,12 @@ pub(crate) fn is_file(path: &Path) -> Result<bool, ReadError> {
 pub mod test_hooks {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     static HANG: Mutex<Option<(PathBuf, Duration)>> = Mutex::new(None);
     static LIMIT: Mutex<Option<Duration>> = Mutex::new(None);
+    static HANGS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
     /// Makes every bounded read of `path` block for `delay` before it starts.
     pub fn hang_on(path: &Path, delay: Duration) {
@@ -173,7 +176,7 @@ pub mod test_hooks {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(limit);
     }
 
-    /// Clears both overrides.
+    /// Clears both overrides and the count.
     pub fn reset() {
         *HANG
             .lock()
@@ -181,6 +184,21 @@ pub mod test_hooks {
         *LIMIT
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        HANGS_STARTED.store(0, Ordering::SeqCst);
+    }
+
+    /// How many faked hung reads have started since the last [`reset`].
+    ///
+    /// A teardown test waits for this to pass zero, so it knows its worker is
+    /// inside the read before the budget starts. Sleeping a fixed interval
+    /// instead raced the worker and made the Windows run intermittent.
+    pub fn hangs_started() -> usize {
+        HANGS_STARTED.load(Ordering::SeqCst)
+    }
+
+    /// Counts one faked hung read, from the read thread itself.
+    pub(crate) fn note_started() {
+        HANGS_STARTED.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn delay_for(path: &Path) -> Option<Duration> {
