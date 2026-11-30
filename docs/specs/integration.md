@@ -632,6 +632,16 @@ inside that row would need a second, assistant-specific mutation path from the
 Shell into the adapter's event stream. The record and its visible list were kept
 instead of adding that path.
 
+**4. The Setup transition tests are named `assistant_connect.rs` and
+`assistant_connect_fields.rs` (tasks 11.2 and 11.3 name `assistant_setup*.rs`).**
+
+Cargo names a test binary after its file stem, and Windows' installer-detection
+heuristic requires elevation for any executable whose name contains `setup`,
+`install`, `update` or `patch`. `assistant_setup-<hash>.exe` therefore failed at
+process creation with `os error 740` ("never executed") on the Windows machine,
+in every run, while the other fifteen `view-host` test binaries ran normally. The
+files were renamed so the suite is runnable on both hosts.
+
 Two further notes that are not deviations but were found by the gates: a
 `gsk_` key containing `sk-` was redacted in two passes (Property 42 idempotency),
 and Windows reports `CreateNew` over an existing directory as ACCESS_DENIED,

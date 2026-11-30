@@ -385,11 +385,11 @@ Assistant section and its "Project status" is not edited.
     - Model step: local case-insensitive substring filter, catalog columns left blank when unknown, the suggested default selected, a model-id field when listing is unsupported, Save disabled without a model id; the session-only key note before Save
     - `PanelState` holds only a masked projection; the secret draft stays in the Shell (task 12.4)
     - _Requirements: 6.2, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 7.13, 7.14, 8.3_
-  - [x] 11.2 Write the Setup transition tests (new `crates/view-host/tests/assistant_setup.rs`)
+  - [x] 11.2 Write the Setup transition tests (new `crates/view-host/tests/assistant_connect.rs`)
     - Drive `PanelMessage` without a window: Empty → provider → credentials → testing → model → Chat; Back and Cancel from each step; failure stays on credentials; field matrix per Provider; Save failure stays on the model step
     - Required test: 33.3 mandates it for Requirements 6 and 7
     - _Requirements: 6.1, 6.2, 7.1, 7.3, 7.5, 7.6, 7.8, 7.13, 33.3_
-  - [x] 11.3 Write property test for Setup fields (new `crates/view-host/tests/assistant_setup_fields.rs`)
+  - [x] 11.3 Write property test for Setup fields (new `crates/view-host/tests/assistant_connect_fields.rs`)
     - **Property 5: Setup fields and validation follow the provider model**
     - Required (maintainer decision, 2026-11-30); complements the field-matrix examples of task 11.2
     - **Validates: Requirements 7.3, 7.5, 7.6**
@@ -699,6 +699,7 @@ Assistant section and its "Project status" is not edited.
 - `rig-reqwest` is not in the design's dependency list. Task 9.5 adds it only if wrapping the caller-built client requires it, and records why.
 - **Three points shipped differently from this plan.** `docs/specs/integration.md` §15.6 states each deviation and the reason it was needed: the Permission_Gate runs in the wrapped `ToolEnvironment` rather than the adapter's `GateHook` (so the Fake_Model obeys the same policy), an approved Plan runs through `Vfs::start` on the runtime rather than the interactive Operation_Queue (the queue is owned by `update/operations.rs`, which task 15.2 may not change), and the privacy line is recorded and listed in Settings but not written inside the Step row (the Step text belongs to the adapter). Design decisions D-AI-20, D-AI-21 and D-AI-22 record the same three with their rationale.
 - Tasks 11.x touch only `view-host` and run beside tasks 9.x and 10.x in `ai-host`. Tasks that share `frame/assistant/{state,message,reduce,ui}.rs`, `crates/ai-host/src/lib.rs`, `app/src/assistant/update.rs` or `app/src/settings.rs` run in separate waves.
+- The two Setup transition test files are named `assistant_connect.rs` and `assistant_connect_fields.rs`, not `assistant_setup*.rs` as tasks 11.2 and 11.3 say. Windows' installer-detection heuristic requires elevation for an executable whose name contains `setup`, `install`, `update` or `patch`, so the target binary `assistant_setup-<hash>.exe` could not be launched on the Windows machine at all (`os error 740`, "never executed"); it was the only two of the seventeen `view-host` test binaries affected. Renaming the files keeps the tests runnable on both hosts.
 
 ## Task Dependency Graph
 
