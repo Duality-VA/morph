@@ -22,12 +22,12 @@ use view_model::tokens::{
     text_px,
 };
 
-use crate::assets::Assets;
+use crate::assets::{Assets, CaptionIcon};
 use crate::frame::breadcrumbs::{
     Crumb, CrumbKind, CrumbMetrics, breadcrumbs, collapse, estimate_crumb_width,
 };
 use crate::frame::keymap::{KeyChord, KeyName, Mods};
-use crate::frame::message::{Effect, FieldSlot, FrameMessage};
+use crate::frame::message::{Effect, FieldSlot, FrameMessage, WindowAction};
 use crate::frame::metrics;
 use crate::frame::places::{current_place, sections};
 use crate::frame::state::{
@@ -47,7 +47,23 @@ pub(crate) const BOLD: Font = Font {
     ..Font::DEFAULT
 };
 
+/// Corner radius of the window, in logical pixels. Matches Windows 11.
+const WINDOW_CORNER: f32 = 8.0;
+
+/// The corner radius to draw now: square when maximised, because a maximised
+/// window fills the screen and rounded corners would leave gaps.
+fn window_corner(state: &FrameState) -> f32 {
+    if state.window_maximized {
+        0.0
+    } else {
+        WINDOW_CORNER
+    }
+}
+
 /// Builds the whole window.
+///
+/// The window is transparent and rounded: the title bar and the status bar
+/// carry the corner radius, since a container clips to a rectangle.
 pub fn view<'a, M: Clone + 'a>(
     state: &'a FrameState,
     assets: &'a Assets,
@@ -134,7 +150,9 @@ pub fn view_with_secret<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .into();
 
-    let base: Element<'a, M> = column![toolbar, path_bar, body, status_bar]
+    let title_bar = title_bar_view(state, assets, palette).map(map.clone());
+
+    let base: Element<'a, M> = column![title_bar, toolbar, path_bar, body, status_bar]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -218,6 +236,138 @@ pub(crate) fn icon_element<'a>(
         .height(size)
         .style(move |_, _| SvgStyle { color: Some(color) })
         .into()
+}
+
+/// The custom title bar that replaces the operating system's.
+///
+/// It shares the toolbar's surface so the two read as one header. The title
+/// is centred on the window; the stretch around it drags the window and a
+/// double-click toggles maximise, as a native bar does.
+fn title_bar_view<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    // The caption buttons take this much on the right. Padding the title by
+    // the same amount on the left centres it on the whole window, not on the
+    // space the buttons leave.
+    let buttons_width = 3.0 * f32::from(metrics::CAPTION_BUTTON_WIDTH);
+    let drag_area = mouse_area(
+        container(
+            text("Morph")
+                .font(BOLD)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text)),
+        )
+        .padding(Padding::default().left(buttons_width))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .on_press(FrameMessage::Window(WindowAction::Drag))
+    .on_double_click(FrameMessage::Window(WindowAction::ToggleMaximize));
+
+    let (maximize_icon, maximize_tip) = if state.window_maximized {
+        (CaptionIcon::Restore, "Restore")
+    } else {
+        (CaptionIcon::Maximize, "Maximize")
+    };
+    let corner = window_corner(state);
+
+    container(
+        row![
+            drag_area,
+            caption_button(
+                assets,
+                palette,
+                state,
+                CaptionIcon::Minimize,
+                "Minimize",
+                WindowAction::Minimize,
+                false,
+            ),
+            caption_button(
+                assets,
+                palette,
+                state,
+                maximize_icon,
+                maximize_tip,
+                WindowAction::ToggleMaximize,
+                false,
+            ),
+            caption_button(
+                assets,
+                palette,
+                state,
+                CaptionIcon::Close,
+                "Close",
+                WindowAction::Close,
+                true,
+            ),
+        ]
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(f32::from(metrics::TITLE_BAR_HEIGHT)))
+    .style(move |_| ContainerStyle {
+        background: Some(Background::Color(col(palette, ColorToken::Surface))),
+        // Follow the rounded window; see `status_bar` in the theme.
+        border: Border {
+            radius: iced::border::Radius::default()
+                .top_left(corner)
+                .top_right(corner),
+            ..Border::default()
+        },
+        ..ContainerStyle::default()
+    })
+    .into()
+}
+
+/// One caption button.
+///
+/// The icon asset is a whole 46x36 cell with the glyph centred in it, and the
+/// widget fills the button, so the glyph is centred and its hover state covers
+/// the whole cell. Hover recolours the glyph; the button draws no fill.
+fn caption_button<'a>(
+    assets: &'a Assets,
+    palette: Palette,
+    state: &'a FrameState,
+    icon: CaptionIcon,
+    tip: &'static str,
+    action: WindowAction,
+    close: bool,
+) -> Element<'a, FrameMessage> {
+    let rest = col(palette, ColorToken::Text);
+    let hover = col(
+        palette,
+        if close {
+            ColorToken::Danger
+        } else {
+            ColorToken::Accent
+        },
+    );
+    let glyph = svg(assets.caption_handle(icon))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_, status| SvgStyle {
+            color: Some(if status == svg::Status::Hovered {
+                hover
+            } else {
+                rest
+            }),
+        });
+    tooltip(
+        button(glyph)
+            .width(Length::Fixed(f32::from(metrics::CAPTION_BUTTON_WIDTH)))
+            .height(Length::Fill)
+            .padding(Padding::from(0))
+            .style(theme::caption_button(palette))
+            .on_press(FrameMessage::Window(action)),
+        text(tip).size(px(state, TextSize::Sm)),
+        tooltip::Position::Bottom,
+    )
+    .gap(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .into()
 }
 
 fn toolbar_view<'a>(
@@ -882,7 +1032,7 @@ fn status_view<'a>(
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .style(theme::status_bar(palette))
+    .style(theme::status_bar(palette, window_corner(state)))
     .into()
 }
 

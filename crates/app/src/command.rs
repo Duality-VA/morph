@@ -265,8 +265,9 @@ pub enum Command {
         turn: view_model::assistant::TurnId,
         /// The conversation before the Turn.
         conversation: view_model::assistant::Conversation,
-        /// The fixed context and scope.
-        context: ai_host::TurnContext,
+        /// The fixed context and scope. Boxed: it is far larger than every
+        /// other variant, and `Command` values queue in bulk.
+        context: Box<ai_host::TurnContext>,
         /// The saved connection; the runner reads its key.
         connection: view_model::assistant::Connection,
         /// The User_Instructions file, when one is configured.
@@ -1232,7 +1233,7 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let input = ai_host::TurnInput {
                     turn,
                     conversation,
-                    context,
+                    context: *context,
                     connection,
                     user_instructions,
                     plugin_skills: None,

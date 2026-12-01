@@ -98,6 +98,12 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
                 index,
             }))]
         }
+        // The application performs window actions; the frame keeps no state for them.
+        FrameMessage::Window(_) => Vec::new(),
+        FrameMessage::WindowMaximized(maximized) => {
+            state.window_maximized = maximized;
+            Vec::new()
+        }
         FrameMessage::RegionPressed(region) => {
             state.focus = region;
             Vec::new()
@@ -589,6 +595,7 @@ fn rejection_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::message::WindowAction;
     use crate::frame::state::{
         ClipboardState, DisplaySettings, ListingSummary, Location, LocationPath, PathStyle,
         SelectionSummary, SidebarWidth, ViewChoiceId, WatchState,
@@ -615,6 +622,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn window_actions_leave_the_frame_unchanged() {
+        for action in [
+            WindowAction::Drag,
+            WindowAction::Minimize,
+            WindowAction::ToggleMaximize,
+            WindowAction::Close,
+        ] {
+            let mut state = state();
+            let before = state.clone();
+            assert!(reduce(&mut state, FrameMessage::Window(action)).is_empty());
+            assert_eq!(state, before);
+        }
+    }
+
+    #[test]
+    fn the_maximised_report_is_stored() {
+        let mut state = state();
+        assert!(reduce(&mut state, FrameMessage::WindowMaximized(true)).is_empty());
+        assert!(state.window_maximized);
+        assert!(reduce(&mut state, FrameMessage::WindowMaximized(false)).is_empty());
+        assert!(!state.window_maximized);
+    }
     fn state() -> FrameState {
         let mut state = FrameState::new(DisplaySettings::default());
         state.pane.location = Some(location(&["home"]));

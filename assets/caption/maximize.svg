@@ -1,0 +1,16 @@
+<!-- Caption icon: the pack's 24-unit glyph drawn at 18 px, centred in a 46x36 cell so the whole cell is the hover target. -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="46"
+  height="36"
+  viewBox="0 0 46 36"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <g transform="translate(14 9) scale(0.75)">
+    <rect x="5" y="5" width="14" height="14" rx="2" />
+  </g>
+</svg>

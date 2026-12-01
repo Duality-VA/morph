@@ -20,6 +20,10 @@ use crate::frame::toolbar::ToolbarControl;
 /// Everything that can change the frame.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FrameMessage {
+    /// A title-bar control was used.
+    Window(WindowAction),
+    /// The application reports whether the window is maximised.
+    WindowMaximized(bool),
     /// A toolbar control was pressed.
     Toolbar(ToolbarControl),
     /// A breadcrumb was pressed.
@@ -319,6 +323,20 @@ pub enum Effect {
     },
 }
 
+/// A window-management request from the custom title bar.
+///
+/// The frame cannot touch the window itself; the application performs these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAction {
+    /// Begin moving the window with the pointer.
+    Drag,
+    /// Minimise the window.
+    Minimize,
+    /// Maximise the window, or restore it when already maximised.
+    ToggleMaximize,
+    /// Close the window through the normal teardown path.
+    Close,
+}
 /// A text-field slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldSlot {

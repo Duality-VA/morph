@@ -2,6 +2,10 @@
 
 /// Toolbar height in logical pixels.
 pub const TOOLBAR_HEIGHT: u16 = 44;
+/// Custom title-bar height in logical pixels.
+pub const TITLE_BAR_HEIGHT: u16 = 36;
+/// Width of one caption button (minimise, maximise, close).
+pub const CAPTION_BUTTON_WIDTH: u16 = 46;
 /// Path-bar height in logical pixels.
 pub const PATH_BAR_HEIGHT: u16 = 36;
 /// Status-bar height in logical pixels.

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use iced::{Element, Font, Subscription, Task};
+use view_host::frame::message::WindowAction;
 use view_host::template::{EntryStore, RenderCtx, TemplateMessage, TemplateState};
 use view_host::view_area::ViewAreaMessage;
 use view_host::view_area::model::ListingPhase;
@@ -151,6 +152,7 @@ impl App {
         match message {
             Message::CloseRequested => self.close_requested(),
             Message::Pump => Task::batch(self.drain().into_iter().map(|msg| self.deliver(msg))),
+            Message::Frame(FrameMessage::Window(action)) => self.window_action(action),
             Message::Frame(message) => self.deliver(Msg::Frame(message)),
             Message::Template(message) => self.deliver(Msg::Template(message)),
             Message::ViewArea(message) => self.deliver(Msg::ViewArea(message)),
@@ -160,7 +162,28 @@ impl App {
             Message::Window(iced::window::Event::Focused) => {
                 self.deliver(Msg::Lifecycle(Lifecycle::Focused))
             }
+            // A resize is the only moment the maximised state can change, so ask
+            // then rather than polling.
+            Message::Window(iced::window::Event::Resized(_)) => iced::window::oldest()
+                .and_then(iced::window::is_maximized)
+                .map(|maximized| Message::Frame(FrameMessage::WindowMaximized(maximized))),
             Message::Window(_) => Task::none(),
+        }
+    }
+
+    /// Performs a title-bar request. The window has no native caption, so the
+    /// shell moves, minimises, maximises and closes it.
+    fn window_action(&mut self, action: WindowAction) -> Task<Message> {
+        match action {
+            WindowAction::Drag => iced::window::oldest().and_then(iced::window::drag),
+            WindowAction::Minimize => {
+                iced::window::oldest().and_then(|id| iced::window::minimize(id, true))
+            }
+            WindowAction::ToggleMaximize => {
+                iced::window::oldest().and_then(iced::window::toggle_maximize)
+            }
+            // The normal close path, so teardown still runs.
+            WindowAction::Close => self.close_requested(),
         }
     }
 
@@ -262,6 +285,14 @@ impl App {
         match mode {
             ThemeMode::Light => self.shell.assets.light,
             ThemeMode::Dark => self.shell.assets.dark,
+        }
+    }
+
+    /// The application style: a clear background so the frame's rounded corners show through.
+    fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
+        iced::theme::Style {
+            background_color: iced::Color::TRANSPARENT,
+            text_color: theme.palette().text,
         }
     }
 
@@ -384,6 +415,7 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
     )
     .title("Morph")
     .theme(App::theme)
+    .style(App::style)
     .subscription(App::subscription)
     .font(INTER_REGULAR)
     .font(INTER_BOLD)
@@ -391,6 +423,10 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
     .window(iced::window::Settings {
         size: view_host::frame::metrics::DEFAULT_WINDOW.into(),
         min_size: Some(view_host::frame::metrics::MIN_WINDOW.into()),
+        // Morph draws its own title bar; see iew_host::frame::ui.
+        decorations: false,
+        // The rounded frame needs the corners outside it to show the desktop.
+        transparent: true,
         ..Default::default()
     })
     .exit_on_close_request(false)

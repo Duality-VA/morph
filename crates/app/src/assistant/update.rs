@@ -724,7 +724,7 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
         handle,
         turn,
         conversation,
-        context,
+        context: Box::new(context),
         connection,
         instructions,
         grants,

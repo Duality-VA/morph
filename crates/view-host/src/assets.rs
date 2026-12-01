@@ -126,6 +126,46 @@ pub fn icon_bytes(icon: IconName) -> &'static [u8] {
     }
 }
 
+/// The window-caption icons the host draws in its own title bar.
+///
+/// They share the icon pack's stroke style but are not [`IconName`] values:
+/// that set is the public plugin vocabulary, and a plugin has no use for
+/// window controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaptionIcon {
+    /// Minimise the window.
+    Minimize,
+    /// Maximise the window.
+    Maximize,
+    /// Restore a maximised window.
+    Restore,
+    /// Close the window.
+    Close,
+}
+
+impl CaptionIcon {
+    const ALL: [Self; 4] = [Self::Minimize, Self::Maximize, Self::Restore, Self::Close];
+
+    fn bytes(self) -> &'static [u8] {
+        macro_rules! caption_bytes {
+            ($name:literal) => {
+                &include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/caption/",
+                    $name,
+                    ".svg"
+                ))[..]
+            };
+        }
+        match self {
+            Self::Minimize => caption_bytes!("minimize"),
+            Self::Maximize => caption_bytes!("maximize"),
+            Self::Restore => caption_bytes!("restore"),
+            Self::Close => caption_bytes!("close"),
+        }
+    }
+}
+
 /// The assets embedded in the binary.
 #[derive(Debug, Clone)]
 pub struct Assets {
@@ -135,6 +175,7 @@ pub struct Assets {
     pub dark: Palette,
     handles: HashMap<IconName, svg::Handle>,
     providers: HashMap<Provider, svg::Handle>,
+    caption: HashMap<CaptionIcon, svg::Handle>,
 }
 
 impl Assets {
@@ -152,7 +193,12 @@ impl Assets {
             })
             .collect();
 
+        let caption = CaptionIcon::ALL
+            .into_iter()
+            .map(|icon| (icon, svg::Handle::from_memory(icon.bytes())))
+            .collect();
         Ok(Self {
+            caption,
             light: Palette::from_toml(LIGHT_THEME)?,
             dark: Palette::from_toml(DARK_THEME)?,
             handles,
@@ -163,6 +209,14 @@ impl Assets {
     /// The embedded SVG bytes for `icon`.
     pub fn icon(&self, icon: IconName) -> &'static [u8] {
         icon_bytes(icon)
+    }
+
+    /// The cached SVG handle for a title-bar caption icon.
+    pub fn caption_handle(&self, icon: CaptionIcon) -> svg::Handle {
+        match self.caption.get(&icon) {
+            Some(handle) => handle.clone(),
+            None => svg::Handle::from_memory(icon.bytes()),
+        }
     }
 
     /// The cached SVG handle for `icon`.

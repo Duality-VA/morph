@@ -1,6 +1,6 @@
 //! Palette-to-Iced theme and component style functions.
 
-use iced::border::Border;
+use iced::border::{self, Border};
 use iced::theme::Palette as IcedPalette;
 use iced::widget::rule::{self, FillMode};
 use iced::widget::{button, container, progress_bar, text_input};
@@ -88,6 +88,18 @@ pub fn toolbar_button(
     }
 }
 
+/// The style of a title-bar caption button: no fill in any state.
+///
+/// Hover is shown by the icon changing colour, so the button adds nothing.
+pub fn caption_button(_palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, _status| button::Style {
+        background: None,
+        text_color: Color::TRANSPARENT,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
 /// The style of a sidebar row.
 pub fn sidebar_row(
     palette: Palette,
@@ -204,11 +216,18 @@ pub fn tooltip(palette: Palette) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The style of the status bar.
-pub fn status_bar(palette: Palette) -> impl Fn(&Theme) -> container::Style {
+pub fn status_bar(palette: Palette, corner: f32) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         text_color: Some(color(palette.get(ColorToken::TextMuted))),
         background: Some(background(color(palette.get(ColorToken::Surface)))),
-        border: Border::default(),
+        // The window is rounded, so the bar's bottom corners must follow it;
+        // a container clips to a rectangle, not to the rounded frame.
+        border: Border {
+            radius: border::Radius::default()
+                .bottom_left(corner)
+                .bottom_right(corner),
+            ..Border::default()
+        },
         shadow: Shadow::default(),
         snap: true,
     }

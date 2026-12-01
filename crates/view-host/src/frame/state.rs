@@ -65,6 +65,8 @@ pub struct FrameState {
     pub diagnostics: DiagnosticsPanel,
     /// The assistant panel, retained while it is closed.
     pub assistant: PanelState,
+    /// Whether the window is maximised, so the title bar shows the right glyph.
+    pub window_maximized: bool,
 }
 
 impl FrameState {
@@ -89,6 +91,7 @@ impl FrameState {
             status_note: None,
             diagnostics: DiagnosticsPanel::default(),
             assistant: PanelState::default(),
+            window_maximized: false,
         }
     }
 
