@@ -1,0 +1,6 @@
+id = "starter-tree"
+name = "Tree"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "A tree of every entry in the folder."

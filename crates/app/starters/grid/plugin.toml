@@ -1,0 +1,6 @@
+id = "starter-grid"
+name = "Grid"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "A grid of every entry in the folder."

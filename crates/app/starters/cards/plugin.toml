@@ -1,0 +1,6 @@
+id = "starter-cards"
+name = "Cards"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "A card for every entry in the folder."
