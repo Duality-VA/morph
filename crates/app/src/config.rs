@@ -54,6 +54,18 @@ pub struct ConfigDir {
 }
 
 impl ConfigDir {
+    /// `<Data_Directory>/plugin-drafts`.
+    #[must_use]
+    pub fn plugin_drafts(&self) -> PathBuf {
+        self.data_dir.join("plugin-drafts")
+    }
+
+    /// `<Data_Directory>/plugin-projects`.
+    #[must_use]
+    pub fn plugin_projects(&self) -> PathBuf {
+        self.data_dir.join("plugin-projects")
+    }
+
     /// Resolves the directories, using `startup.config_dir` and
     /// `startup.data_dir` when they are set.
     ///

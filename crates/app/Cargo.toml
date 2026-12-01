@@ -18,6 +18,8 @@ name = "e2e"
 path = "tests/e2e/main.rs"
 
 [dependencies]
+toml_edit = "0.25.19"
+serde_json.workspace = true
 engine-core.workspace = true
 engine-fs-local.workspace = true
 plugin-host.workspace = true

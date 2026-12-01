@@ -22,6 +22,7 @@ pub mod display;
 pub mod geometry;
 pub mod icons;
 pub mod kind;
+pub mod preview;
 pub mod sort;
 pub mod state;
 pub mod store;

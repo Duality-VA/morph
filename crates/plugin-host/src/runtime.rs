@@ -905,14 +905,26 @@ impl Runtime {
 
     /// An owned snapshot of one plugin's diagnostics, oldest first.
     pub fn diagnostics(&self, plugin: &PluginId) -> Result<Vec<Diagnostic>, RuntimeError> {
-        let store = self
-            .shared
-            .diagnostics
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        store
-            .snapshot(plugin)
-            .ok_or_else(|| protocol(plugin, "unknown plugin"))
+        let mut diagnostics = {
+            let store = self
+                .shared
+                .diagnostics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store
+                .snapshot(plugin)
+                .ok_or_else(|| protocol(plugin, "unknown plugin"))?
+        };
+        if let Some(meta) = self
+            .plugins
+            .iter()
+            .find(|meta| meta.manifest.id() == plugin)
+        {
+            for diagnostic in &mut diagnostics {
+                scrub_diagnostic(diagnostic, &meta.dir);
+            }
+        }
+        Ok(diagnostics)
     }
 
     /// Records one diagnostic that belongs to no plugin.
@@ -1472,6 +1484,95 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     } else {
         "unknown panic payload".to_owned()
     }
+}
+
+/// Replaces the plugin directory and every other absolute path in a diagnostic.
+pub(crate) fn scrub_diagnostic(diagnostic: &mut Diagnostic, dir: &std::path::Path) {
+    let prefix = dir.display().to_string();
+    diagnostic.message = scrub_paths(&diagnostic.message, &prefix);
+    if let Some(traceback) = &diagnostic.traceback {
+        diagnostic.traceback = Some(scrub_paths(traceback, &prefix));
+    }
+    if diagnostic.file.is_none() {
+        let (file, line, message) = crate::diagnostics::locate(&diagnostic.message);
+        if file.is_some() {
+            diagnostic.file = file;
+            diagnostic.line = line;
+            diagnostic.message = message;
+        }
+    }
+}
+
+/// Removes `prefix` and replaces other absolute paths with `<path>`.
+fn scrub_paths(text: &str, prefix: &str) -> String {
+    let mut text = text
+        .replace(&format!("{prefix}/"), "")
+        .replace(&format!("{prefix}\\"), "")
+        .replace(prefix, "");
+    text = scrub_windows_drives(&text);
+    for pattern in ['/', '\\'] {
+        text = scrub_separator(&text, pattern);
+    }
+    text
+}
+
+/// Replaces `C:\…` and `C:/…` tokens with `<path>`.
+fn scrub_windows_drives(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let drive = index + 2 < chars.len()
+            && chars[index].is_ascii_alphabetic()
+            && chars[index + 1] == ':'
+            && (chars[index + 2] == '\\' || chars[index + 2] == '/')
+            && (index == 0
+                || chars[index - 1].is_whitespace()
+                || "([\"'".contains(chars[index - 1]));
+        if drive {
+            out.push_str("<path>");
+            index += 2;
+            while index < chars.len()
+                && !chars[index].is_whitespace()
+                && !")]\"',;".contains(chars[index])
+            {
+                index += 1;
+            }
+        } else {
+            out.push(chars[index]);
+            index += 1;
+        }
+    }
+    out
+}
+
+fn scrub_separator(text: &str, separator: char) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    let mut copy_from = 0;
+    while let Some((index, character)) = chars.next() {
+        let starts = character == separator
+            && (index == 0
+                || text[..index].chars().next_back().is_some_and(|previous| {
+                    previous.is_whitespace() || "([\"'".contains(previous)
+                }));
+        if !starts {
+            continue;
+        }
+        out.push_str(&text[copy_from..index]);
+        out.push_str("<path>");
+        let mut end = index + character.len_utf8();
+        while let Some((next_index, next)) = chars.peek().copied() {
+            if next.is_whitespace() || ")]\"',;".contains(next) {
+                break;
+            }
+            end = next_index + next.len_utf8();
+            chars.next();
+        }
+        copy_from = end;
+    }
+    out.push_str(&text[copy_from..]);
+    out
 }
 
 #[cfg(feature = "test-hooks")]

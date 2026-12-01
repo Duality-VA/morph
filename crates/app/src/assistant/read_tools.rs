@@ -1366,7 +1366,7 @@ mod tests {
     #[tokio::test]
     async fn stat_of_a_folder_says_it_has_no_size_of_its_own() {
         let vfs = engine(home().dir("home/sub"));
-        let result = call(&vfs, "stat", &format!(r#"{{"path":"sub"}}"#), false).await;
+        let result = call(&vfs, "stat", r#"{"path":"sub"}"#, false).await;
         assert!(!result.is_error, "{}", result.content);
         assert!(sorted_lines(&result.content).contains(
             &"size: a folder has no size of its own; use summarize for what it holds".to_owned()

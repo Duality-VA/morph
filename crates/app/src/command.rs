@@ -1491,7 +1491,7 @@ mod tests {
             last_edit: false,
         };
         let result = ai_host::ToolResult {
-            id: request.id.clone(),
+            id: request.id,
             content: "docs/".to_owned(),
             is_error: false,
             content_bytes: 0,
@@ -1651,7 +1651,7 @@ mod tests {
             .file("home/first.txt", b"hello")
             .file("home/large.txt", &too_large)
             .file("home/nul.txt", b"a\0b")
-            .file("home/bad.txt", &[0xff, 0xfe])
+            .file("home/bad.txt", [0xff, 0xfe])
             .file("home/denied.txt", b"secret")
             .deny("home/denied.txt")
             .file("home/again.txt", b"world")

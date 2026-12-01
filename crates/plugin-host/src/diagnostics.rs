@@ -49,6 +49,10 @@ pub struct Diagnostic {
     pub truncated: bool,
     /// The Lua traceback, capped at [`MAX_TEXT_BYTES`].
     pub traceback: Option<String>,
+    /// The plugin-relative file, when the error named one.
+    pub file: Option<String>,
+    /// The 1-based line, when the error named one.
+    pub line: Option<u32>,
 }
 
 impl Diagnostic {
@@ -59,7 +63,8 @@ impl Diagnostic {
         severity: Severity,
         message: impl Into<String>,
     ) -> Self {
-        let (message, truncated) = cap(message.into());
+        let (file, line, message) = locate(&message.into());
+        let (message, truncated) = cap(message);
         Self {
             time: SystemTime::now(),
             plugin: Some(plugin.clone()),
@@ -69,6 +74,8 @@ impl Diagnostic {
             message,
             truncated,
             traceback: None,
+            file,
+            line,
         }
     }
 
@@ -84,6 +91,8 @@ impl Diagnostic {
             message,
             truncated,
             traceback: None,
+            file: None,
+            line: None,
         }
     }
 
@@ -93,15 +102,76 @@ impl Diagnostic {
         self
     }
 
-    /// Attaches a Lua traceback, capped like the message.
+    /// Attaches a Lua traceback, capped like the message, keeping only frames
+    /// whose source is a plugin chunk.
     pub(crate) fn with_traceback(mut self, traceback: Option<String>) -> Self {
         if let Some(traceback) = traceback {
+            let traceback = clean_traceback(&traceback);
             let (traceback, truncated) = cap(traceback);
             self.traceback = Some(traceback);
             self.truncated |= truncated;
         }
         self
     }
+}
+
+/// Parses a leading `<plugin-relative file>:<line>: ` from `message`.
+///
+/// Returns the file, the line and the rest of the message. A message without
+/// that prefix, such as a budget error, yields no file and no line.
+pub fn locate(message: &str) -> (Option<String>, Option<u32>, String) {
+    let Some((path, rest)) = message.split_once(':') else {
+        return (None, None, message.to_owned());
+    };
+    let path = path.strip_prefix('@').unwrap_or(path);
+    if !is_package_path(path) {
+        return (None, None, message.to_owned());
+    }
+    let Some((line, message)) = rest.split_once(':') else {
+        return (None, None, message.to_owned());
+    };
+    let line = line.trim();
+    let Ok(line) = line.parse::<u32>() else {
+        return (None, None, message.to_owned());
+    };
+    (
+        Some(path.to_owned()),
+        Some(line),
+        message.trim_start().to_owned(),
+    )
+}
+
+/// Whether `path` has a plugin package shape.
+fn is_package_path(path: &str) -> bool {
+    if matches!(path, "plugin.toml" | "init.lua" | "README.md") {
+        return true;
+    }
+    let Some(name) = path.strip_prefix("views/") else {
+        return false;
+    };
+    let Some(stem) = name.strip_suffix(".lua") else {
+        return false;
+    };
+    let count = stem.chars().count();
+    (1..=64).contains(&count)
+        && stem.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+}
+
+/// Keeps only the plugin-chunk frames of a Lua traceback.
+fn clean_traceback(traceback: &str) -> String {
+    let mut kept = Vec::new();
+    for (index, line) in traceback.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let plugin_frame = trimmed
+            .split_once(':')
+            .is_some_and(|(path, _)| is_package_path(path.strip_prefix('@').unwrap_or(path)));
+        if index == 0 || trimmed.starts_with("stack traceback") || plugin_frame {
+            kept.push(line.to_owned());
+        }
+    }
+    kept.join("\n")
 }
 
 fn cap(mut text: String) -> (String, bool) {
@@ -185,6 +255,7 @@ impl DiagnosticStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn diagnostic(index: usize) -> Diagnostic {
         Diagnostic::runtime(Severity::Info, format!("event {index}"))
@@ -239,5 +310,94 @@ mod tests {
         assert_eq!(store.snapshot(&plugin).expect("plugin ring").len(), 1);
         assert_eq!(store.runtime_snapshot().len(), 1);
         assert_eq!(store.runtime_snapshot()[0].message, "event 2");
+    }
+
+    #[test]
+    fn a_chunk_name_gives_the_file_and_line() {
+        assert_eq!(
+            locate("views/table.lua:42: attempt to index a nil value"),
+            (
+                Some("views/table.lua".to_owned()),
+                Some(42),
+                "attempt to index a nil value".to_owned()
+            )
+        );
+        assert_eq!(
+            locate("init.lua:3: unexpected symbol"),
+            (
+                Some("init.lua".to_owned()),
+                Some(3),
+                "unexpected symbol".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_message_without_a_chunk_prefix_has_no_location() {
+        for message in [
+            "budget exceeded",
+            "views/table.lua: not a line",
+            "C:\\plugins\\demo\\init.lua:3: boom",
+            "notview.lua:3: boom",
+        ] {
+            let (file, line, _) = locate(message);
+            assert_eq!(file, None, "{message:?}");
+            assert_eq!(line, None, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn tracebacks_keep_only_plugin_frames() {
+        let diagnostic = Diagnostic::runtime(Severity::Error, "boom").with_traceback(Some(
+            "stack traceback:\n\tviews/table.lua:5: in function 'render'\n\t[C]: in function 'error'\n\t[string \"return {}\"]:1: in main chunk\n\tinit.lua:9: in function 'run'".to_owned(),
+        ));
+        let traceback = diagnostic.traceback.expect("a traceback");
+        assert!(traceback.contains("views/table.lua:5"));
+        assert!(traceback.contains("init.lua:9"));
+        assert!(!traceback.contains("[C]"));
+        assert!(!traceback.contains("[string"));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(100))]
+
+        // Feature: plugin-mode, Property 11: Structured diagnostics locate plugin errors and never leak native paths
+        #[test]
+        fn a_plugin_prefix_is_located_and_other_text_is_not(
+            name in "[a-z0-9-]{1,12}",
+            line in 1u32..10_000,
+            message in ".{0,60}",
+        ) {
+            use proptest::prelude::*;
+            let text = format!("views/{name}.lua:{line}: {message}");
+            let (file, found, rest) = locate(&text);
+            let expected = format!("views/{name}.lua");
+            prop_assert_eq!(file.as_deref(), Some(expected.as_str()));
+            prop_assert_eq!(found, Some(line));
+            prop_assert_eq!(rest, message.trim_start());
+        }
+
+        // Feature: plugin-mode, Property 11: Structured diagnostics locate plugin errors and never leak native paths
+        #[test]
+        fn a_diagnostic_never_keeps_the_plugin_directory(
+            leaf in "[a-z0-9-]{1,12}",
+            line in 1u32..10_000,
+            message in ".{0,60}",
+        ) {
+            use proptest::prelude::*;
+            let dir = std::env::temp_dir().join("morph-ai-scrub").join("demo");
+            let native = format!("{}/views/{leaf}.lua:{line}: {message}", dir.display());
+            let mut diagnostic = Diagnostic::for_plugin(
+                &PluginId::from_validated("demo".to_owned()),
+                Some(Phase::Render),
+                Severity::Error,
+                native,
+            );
+            diagnostic.message = format!("{} at {}", diagnostic.message, dir.display());
+            crate::runtime::scrub_diagnostic(&mut diagnostic, &dir);
+            let expected = format!("views/{leaf}.lua");
+            prop_assert!(!diagnostic.message.contains(&dir.display().to_string()));
+            prop_assert_eq!(diagnostic.file.as_deref(), Some(expected.as_str()));
+        }
     }
 }

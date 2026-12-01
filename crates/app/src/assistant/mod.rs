@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod commands;
 pub mod memory;
 pub mod plans;
+pub mod project;
 pub mod read_tools;
 pub mod settings;
 pub mod tools;
