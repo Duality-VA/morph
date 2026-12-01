@@ -1,6 +1,7 @@
 //! The assistant panel's pure reducer and key interceptor.
 
-use crate::frame::assistant::message::{PanelMessage, ProjectMessage};
+use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::project_reduce;
 use crate::frame::assistant::state::{
     Catalog, ChatState, PanelFocus, PanelLayout, PanelPopover, PanelScreen, SetupState, SetupStep,
     clamp_width,
@@ -8,7 +9,6 @@ use crate::frame::assistant::state::{
 use crate::frame::keymap::{self, FrameCommand, InTextField, KeyChord, KeyName};
 use crate::frame::message::{Effect, FieldSlot};
 use crate::frame::state::{FocusRegion, FrameState};
-use view_model::assistant::TimelineItem;
 
 /// What a panel message asks the shell to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +87,30 @@ pub enum PanelEffect {
     ConnectionModelChanged(view_model::assistant::ConnectionId),
     /// Take one entry out of the selection in the view.
     DeselectContextItem(String),
+    /// Open one plugin as a project.
+    OpenProject(String),
+    /// Fork one plugin into a new project.
+    ForkProject {
+        /// The plugin to copy.
+        source: String,
+        /// The id of the copy.
+        new_id: String,
+    },
+    /// Create a project from a Starter.
+    CreateProject {
+        /// The display name; the Shell derives the id.
+        name: String,
+        /// The Starter.
+        starter: view_model::project::Starter,
+    },
+    /// Save the open project through the Save card.
+    SaveProject,
+    /// Revert the open project to its Saved_Plugin.
+    RevertProject,
+    /// Discard the open, never-saved project.
+    DiscardProject,
+    /// Close the open project, keeping its Draft.
+    CloseProject,
 }
 
 /// The result of offering a key event to the panel.
@@ -301,11 +325,13 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         },
         PanelMessage::NewChat => new_chat(state),
         PanelMessage::OpenSettings => {
+            remember_return_screen(state);
             state.assistant.screen = PanelScreen::Settings;
             state.assistant.focus = PanelFocus::Header;
             Vec::new()
         }
         PanelMessage::OpenHistory => {
+            remember_return_screen(state);
             state.assistant.screen = PanelScreen::History;
             state.assistant.focus = PanelFocus::Header;
             vec![PanelEffect::LoadHistory]
@@ -734,22 +760,16 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         PanelMessage::ConversationOpened(conversation) => {
             state.assistant.chat.conversation = conversation;
             state.assistant.chat.expanded_events.clear();
-            state.assistant.screen = PanelScreen::Chat;
+            state.assistant.screen = if state.assistant.project.is_some()
+                && state.assistant.chat.mode() == view_model::assistant::Mode::Plugin
+            {
+                PanelScreen::Project
+            } else {
+                PanelScreen::Chat
+            };
             Vec::new()
         }
-        PanelMessage::Project(ProjectMessage::EventPressed(position)) => {
-            let has_diff = matches!(
-                state.assistant.chat.conversation.timeline.get(position),
-                Some(TimelineItem::Project(event)) if event.diff.is_some()
-            );
-            if has_diff {
-                let expanded = &mut state.assistant.chat.expanded_events;
-                if !expanded.remove(&position) {
-                    expanded.insert(position);
-                }
-            }
-            Vec::new()
-        }
+        PanelMessage::Project(message) => project_reduce::reduce(state, message),
     }
 }
 
@@ -998,6 +1018,14 @@ fn focus_panel(state: &mut FrameState, focus: PanelFocus) -> Vec<PanelEffect> {
     }
 }
 
+/// Notes the screen History or Settings will return to.
+fn remember_return_screen(state: &mut FrameState) {
+    let screen = state.assistant.screen;
+    if screen.is_chat() || screen == PanelScreen::PluginLanding {
+        state.assistant.return_screen = screen;
+    }
+}
+
 fn escape(state: &mut FrameState) -> Vec<PanelEffect> {
     if let Some(popover) = state.assistant.popover.take() {
         if matches!(
@@ -1018,7 +1046,13 @@ fn escape(state: &mut FrameState) -> Vec<PanelEffect> {
         state.assistant.screen,
         PanelScreen::History | PanelScreen::Settings
     ) {
-        state.assistant.screen = PanelScreen::Chat;
+        state.assistant.screen = if state.assistant.return_screen == PanelScreen::Project
+            && state.assistant.project.is_none()
+        {
+            project_reduce::rest_screen(state)
+        } else {
+            state.assistant.return_screen
+        };
     }
     Vec::new()
 }
@@ -1108,7 +1142,7 @@ fn setup_save(state: &mut FrameState) -> Vec<PanelEffect> {
 /// Opens the model picker and starts listing every Connection not listed yet,
 /// or closes it.
 fn toggle_model_picker(state: &mut FrameState) -> Vec<PanelEffect> {
-    if !state.assistant.open || state.assistant.screen != PanelScreen::Chat {
+    if !state.assistant.open || !state.assistant.screen.is_chat() {
         return Vec::new();
     }
     if state.assistant.popover == Some(PanelPopover::Models) {
@@ -1208,7 +1242,7 @@ fn setup_saved(
     ]
 }
 
-fn send(state: &mut FrameState) -> Vec<PanelEffect> {
+pub(crate) fn send(state: &mut FrameState) -> Vec<PanelEffect> {
     if !state.assistant.can_send() {
         return Vec::new();
     }
@@ -1240,11 +1274,28 @@ fn mode_changed(state: &mut FrameState, mode: view_model::assistant::Mode) -> Ve
         return Vec::new();
     }
     let mut effects = Vec::new();
-    if chat.conversation.messages.is_empty() {
+    let blank = chat.conversation.messages.is_empty()
+        && chat.conversation.timeline.is_empty()
+        && chat.conversation.project.is_none();
+    if blank {
         chat.conversation.mode = mode;
     } else {
-        effects.push(PanelEffect::SaveConversation);
+        if !chat.conversation.messages.is_empty() {
+            effects.push(PanelEffect::SaveConversation);
+        }
         chat.new_conversation(mode, 0);
+    }
+    // Leaving Plugin mode closes the open project (Requirement 19.2); the
+    // Shell unloads the Draft and keeps it on disk. Entering it shows the
+    // landing (Requirement 13.1).
+    if mode == view_model::assistant::Mode::Assist {
+        state.assistant.project = None;
+        state.assistant.project_confirm = None;
+        state.assistant.diagnostics_open = false;
+        state.assistant.project_diagnostics.clear();
+    }
+    if state.assistant.screen.is_chat() || state.assistant.screen == PanelScreen::PluginLanding {
+        state.assistant.screen = project_reduce::rest_screen(state);
     }
     effects
 }
@@ -1252,6 +1303,14 @@ fn mode_changed(state: &mut FrameState, mode: view_model::assistant::Mode) -> Ve
 fn new_chat(state: &mut FrameState) -> Vec<PanelEffect> {
     let mode = state.assistant.chat.mode();
     let mut effects = Vec::new();
+    if state.assistant.project.is_some() {
+        // A project keeps its one Conversation (Requirement 18.1): New chat
+        // returns to it, and `Close project` is the way out.
+        if state.assistant.chat.has_connection() {
+            state.assistant.screen = PanelScreen::Project;
+        }
+        return effects;
+    }
     if !state.assistant.chat.conversation.messages.is_empty() {
         effects.push(PanelEffect::SaveConversation);
     }
@@ -1259,7 +1318,7 @@ fn new_chat(state: &mut FrameState) -> Vec<PanelEffect> {
     // From History or Settings the new chat must also be shown; without this
     // the button cleared the chat but left the other screen on display.
     if state.assistant.chat.has_connection() {
-        state.assistant.screen = PanelScreen::Chat;
+        state.assistant.screen = project_reduce::rest_screen(state);
     }
     state.assistant.popover = None;
     state.assistant.history.rename_draft = None;
@@ -1287,7 +1346,7 @@ fn entry_focus(state: &FrameState) -> PanelFocus {
     if let Some(card) = state.assistant.open_card() {
         return PanelFocus::Card(card.id);
     }
-    if state.assistant.screen == PanelScreen::Chat {
+    if state.assistant.screen.is_chat() {
         PanelFocus::Composer
     } else {
         PanelFocus::Header
@@ -1319,6 +1378,8 @@ mod tests {
             Just(PanelScreen::Chat),
             Just(PanelScreen::History),
             Just(PanelScreen::Settings),
+            Just(PanelScreen::PluginLanding),
+            Just(PanelScreen::Project),
         ]
     }
 
@@ -1405,6 +1466,7 @@ mod tests {
                             ..PanelSettingsState::default()
                         },
                         dragging: false,
+                        ..PanelState::default()
                     }
                 },
             )
@@ -1565,7 +1627,7 @@ mod tests {
             prop_assert_eq!(&state.assistant.history, &panel.history);
             prop_assert_eq!(&state.assistant.settings, &panel.settings);
             prop_assert_eq!(&state.assistant.stored_width, &panel.stored_width);
-            let expected = if panel.screen == PanelScreen::Chat {
+            let expected = if panel.screen.is_chat() {
                 PanelFocus::Composer
             } else {
                 PanelFocus::Header

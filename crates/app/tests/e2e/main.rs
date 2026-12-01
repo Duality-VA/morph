@@ -24,6 +24,7 @@ mod filter_rules;
 mod navigation_rules;
 mod opener;
 mod operation_rules;
+mod plugin_workspace;
 mod prop_cut_remainder;
 mod prop_filters;
 mod prop_names;

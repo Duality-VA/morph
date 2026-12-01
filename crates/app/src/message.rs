@@ -298,6 +298,8 @@ pub enum Reply {
         /// The prepared Draft.
         prepared: Box<plugin_host::PreparedPlugin>,
     },
+    /// A Panel project action produced its answer.
+    AssistantPanelOutcome(ai_host::ProjectOutcome),
     /// The Project_Store was read at start.
     AssistantProjectsLoaded(crate::assistant::project::store::LoadedRecords),
     /// A Revert finished and the Draft is ready to reload.

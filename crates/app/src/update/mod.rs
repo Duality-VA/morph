@@ -31,23 +31,37 @@ use crate::message::{Lifecycle, Msg, Reply};
 use crate::state::{AppState, PluginPhase};
 
 /// Applies one message and returns the Commands it asks for.
+///
+/// After every message the Panel hears about changes to the plugin list and
+/// the open project (Requirements 13.3, 15.2).
 pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
+    let commands = update_inner(state, message);
+    crate::assistant::project::sync_panel(state);
+    commands
+}
+
+fn update_inner(state: &mut AppState, message: Msg) -> Vec<Command> {
     match message {
-        Msg::Frame(message) => match crate::assistant::update::intercept(state, message) {
-            Ok(commands) => commands,
-            Err(message) => {
-                let effects = view_host::reduce(&mut state.frame, *message);
-                let mut commands = apply_effects(state, effects);
-                commands.extend(settings::after_frame_change(state));
-                commands.extend(crate::assistant::update::refresh_context(state));
-                if state.frame.assistant.chat.mode() == view_model::assistant::Mode::Assist
-                    && state.assistant.project.session.open.is_some()
-                {
-                    commands.extend(crate::assistant::project::close_project(state));
+        Msg::Frame(message) => {
+            let mut commands = match crate::assistant::update::intercept(state, message) {
+                Ok(commands) => commands,
+                Err(message) => {
+                    let effects = view_host::reduce(&mut state.frame, *message);
+                    let mut commands = apply_effects(state, effects);
+                    commands.extend(settings::after_frame_change(state));
+                    commands.extend(crate::assistant::update::refresh_context(state));
+                    commands
                 }
-                commands
+            };
+            // Leaving Plugin mode closes the open project, whichever route the
+            // Mode switch took (Requirement 19.2).
+            if state.frame.assistant.chat.mode() == view_model::assistant::Mode::Assist
+                && state.assistant.project.session.open.is_some()
+            {
+                commands.extend(crate::assistant::project::close_project(state));
             }
-        },
+            commands
+        }
         Msg::ViewArea(message) => {
             let captures_input = state.frame.captures_input();
             match state.view_area.update(message, captures_input) {
@@ -195,6 +209,7 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantProjectIoDone { .. }
         | Reply::AssistantDraftReady { .. }
         | Reply::AssistantProjectsLoaded(_)
+        | Reply::AssistantPanelOutcome(_)
         | Reply::AssistantReverted { .. }
         | Reply::AssistantProjectRecordSaved
         | Reply::AssistantHistory(_)

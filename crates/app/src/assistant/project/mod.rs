@@ -46,6 +46,29 @@ pub struct ProjectState {
     pub previews: BTreeMap<plugin_host::preview::PreviewTicket, PendingPreview>,
     /// When the last Draft_Reload started.
     pub reload_started: Option<std::time::Instant>,
+    /// The content hash of the Draft's files after the newest write.
+    pub draft_hash: Option<String>,
+    /// The open project's display name, from its manifest.
+    pub name: Option<String>,
+    /// The newest reload's Structured_Diagnostics, one line each.
+    pub diagnostics: Vec<String>,
+    /// How many of them are errors; the project header shows the count.
+    pub errors: usize,
+    /// The Save card a header Save asked, with the token its approval commits.
+    pub panel_commit: Option<(view_model::assistant::DecisionId, ai_host::WriteToken)>,
+    /// What the Panel was last told, so it hears only about changes.
+    pub last_sync: Option<PanelSync>,
+}
+
+/// The project data the Panel last received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelSync {
+    /// The plugin list.
+    pub rows: Vec<view_model::project::PluginRow>,
+    /// The open project's header.
+    pub header: Option<view_model::project::ProjectHeader>,
+    /// The diagnostic lines.
+    pub diagnostics: Vec<String>,
 }
 
 /// One preview job whose reply waits on `PreviewDone`.
@@ -101,6 +124,12 @@ impl ProjectState {
             files: Vec::new(),
             previews: BTreeMap::new(),
             reload_started: None,
+            draft_hash: None,
+            name: None,
+            diagnostics: Vec::new(),
+            errors: 0,
+            panel_commit: None,
+            last_sync: None,
         }
     }
 }
@@ -121,6 +150,12 @@ impl Default for ProjectState {
             files: Vec::new(),
             previews: BTreeMap::new(),
             reload_started: None,
+            draft_hash: None,
+            name: None,
+            diagnostics: Vec::new(),
+            errors: 0,
+            panel_commit: None,
+            last_sync: None,
         }
     }
 }
@@ -317,6 +352,9 @@ pub fn close_project(state: &mut crate::state::AppState) -> Vec<crate::command::
     let Some(open) = state.assistant.project.session.open.take() else {
         return Vec::new();
     };
+    state.assistant.project.name = None;
+    state.assistant.project.diagnostics.clear();
+    state.assistant.project.errors = 0;
     if let Some(plugin) = plugin_id_of(state, open.plugin.as_str())
         && let Some(runtime) = state.plugin.as_mut()
     {
@@ -383,6 +421,73 @@ pub fn history_open_project(
     open_from_panel(state, project)
 }
 
+/// The Project_Status of the open project: `Draft` before the first Save,
+/// `Saved` while the Draft's hash equals the saved one, and `Unsaved changes`
+/// otherwise (Requirement 15.3).
+#[must_use]
+pub fn status_of(state: &crate::state::AppState) -> view_model::project::ProjectStatus {
+    use view_model::project::ProjectStatus;
+    let Some(open) = state.assistant.project.session.open.as_ref() else {
+        return ProjectStatus::Draft;
+    };
+    let saved = state
+        .assistant
+        .project
+        .records
+        .get(open.plugin.as_str())
+        .and_then(|record| record.saved_hash.as_deref());
+    match (saved, state.assistant.project.draft_hash.as_deref()) {
+        (None, _) => ProjectStatus::Draft,
+        (Some(saved), Some(draft)) if saved == draft => ProjectStatus::Saved,
+        (Some(_), _) => ProjectStatus::UnsavedChanges,
+    }
+}
+
+/// Tells the Panel what changed in the plugin list, the open project's header
+/// and its diagnostics since the last call (Requirements 13.3 and 15.2).
+///
+/// The Shell owns this data; the Panel only displays it. Nothing is sent when
+/// Plugin mode is not in use or nothing changed.
+pub fn sync_panel(state: &mut crate::state::AppState) {
+    use view_host::frame::assistant::{PanelMessage, ProjectMessage};
+    let plugin_mode = state.frame.assistant.chat.mode() == view_model::assistant::Mode::Plugin;
+    let open = state.assistant.project.session.open.is_some();
+    if !plugin_mode && !open && state.assistant.project.last_sync.is_none() {
+        return;
+    }
+    let snapshot = PanelSync {
+        rows: if plugin_mode || open {
+            landing_rows(state)
+        } else {
+            Vec::new()
+        },
+        header: project_header(state),
+        diagnostics: state.assistant.project.diagnostics.clone(),
+    };
+    let previous = state.assistant.project.last_sync.clone();
+    if previous.as_ref() == Some(&snapshot) {
+        return;
+    }
+    let mut messages = Vec::new();
+    if previous.as_ref().map(|sync| &sync.rows) != Some(&snapshot.rows) {
+        messages.push(ProjectMessage::PluginRowsChanged(snapshot.rows.clone()));
+    }
+    if previous.as_ref().map(|sync| &sync.diagnostics) != Some(&snapshot.diagnostics) {
+        messages.push(ProjectMessage::DiagnosticsChanged(
+            snapshot.diagnostics.clone(),
+        ));
+    }
+    if state.frame.assistant.project != snapshot.header {
+        messages.push(ProjectMessage::ProjectChanged(snapshot.header.clone()));
+    }
+    state.assistant.project.last_sync = Some(snapshot);
+    for message in messages {
+        // These messages return no effect the Shell must run.
+        let _ =
+            view_host::frame::assistant::reduce(&mut state.frame, PanelMessage::Project(message));
+    }
+}
+
 /// The Plugin_Landing rows, sorted by id (Requirement 13.3).
 pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::PluginRow> {
     let Some(runtime) = state.plugin.as_ref() else {
@@ -431,14 +536,18 @@ pub fn project_header(
     let open = state.assistant.project.session.open.as_ref()?;
     let record = state.assistant.project.records.get(open.plugin.as_str());
     let name = state
-        .plugin
-        .as_ref()
-        .and_then(|runtime| {
-            runtime
-                .plugins()
-                .into_iter()
-                .find(|info| info.id.as_str() == open.plugin.as_str())
-                .map(|info| info.manifest.name().to_owned())
+        .assistant
+        .project
+        .name
+        .clone()
+        .or_else(|| {
+            state.plugin.as_ref().and_then(|runtime| {
+                runtime
+                    .plugins()
+                    .into_iter()
+                    .find(|info| info.id.as_str() == open.plugin.as_str())
+                    .map(|info| info.manifest.name().to_owned())
+            })
         })
         .unwrap_or_else(|| open.plugin.as_str().to_owned());
     Some(view_model::project::ProjectHeader {
@@ -449,7 +558,7 @@ pub fn project_header(
             .project
             .status
             .unwrap_or(view_model::project::ProjectStatus::Draft),
-        errors: 0,
+        errors: state.assistant.project.errors,
         ever_saved: record.is_some_and(|record| record.saved_hash.is_some()),
     })
 }

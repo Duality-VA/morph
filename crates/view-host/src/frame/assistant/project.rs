@@ -1,4 +1,5 @@
-//! Plugin-project rows in the Chat timeline (Requirement 16).
+//! Plugin-project rows in the Chat timeline (Requirement 16) and the project
+//! header above it (Requirement 15).
 //!
 //! A Project_Event is one short line outside the Step_Summary. An event that
 //! carries a diff opens it as a read-only monospace block when pressed.
@@ -6,16 +7,20 @@
 use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length, Padding};
 use view_model::palette::Palette;
+use view_model::project::ProjectHeader;
 use view_model::project::{ProjectEvent, ProjectEventKind};
 use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
 
 use crate::assets::Assets;
-use crate::frame::assistant::kit::{self, Kind};
+use crate::frame::assistant::kit::{self, Kind, text_button};
 use crate::frame::assistant::message::{PanelMessage, ProjectMessage};
+use crate::frame::assistant::project_reduce::ProjectControls;
+use crate::frame::assistant::screens;
 use crate::frame::assistant::state::ChatState;
+use crate::frame::assistant::state::ProjectConfirm;
 use crate::frame::message::FrameMessage;
 use crate::frame::state::FrameState;
-use crate::frame::ui::{col, px, space};
+use crate::frame::ui::{BOLD, col, px, space};
 use view_model::icon::IconName;
 
 /// The longest a diff block grows before it scrolls.
@@ -118,6 +123,166 @@ fn diff_block<'a>(
         bottom: 0.0,
         left: space(SpaceToken::Md),
     })
+    .into()
+}
+
+/// The project header: `<name> · <status>`, the error count, and the buttons
+/// (Requirement 15.2).
+pub(crate) fn header<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    project: &'a ProjectHeader,
+) -> Element<'a, FrameMessage> {
+    let panel = &state.assistant;
+    let controls = ProjectControls::of(project, panel.chat.running);
+    let send =
+        |message: ProjectMessage, enabled: bool| enabled.then_some(PanelMessage::Project(message));
+    let status_tone = match project.status {
+        view_model::project::ProjectStatus::Saved => ColorToken::Success,
+        view_model::project::ProjectStatus::Draft => ColorToken::TextMuted,
+        view_model::project::ProjectStatus::UnsavedChanges => ColorToken::Warning,
+    };
+    let errors = if project.errors == 0 {
+        "0 errors".to_owned()
+    } else {
+        format!("{} errors", project.errors)
+    };
+    let chevron = if panel.diagnostics_open {
+        "\u{25be}"
+    } else {
+        "\u{25b8}"
+    };
+
+    let title = row![
+        text(&project.name)
+            .size(px(state, TextSize::Md))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text)),
+        text(format!("\u{b7} {}", project.status.label()))
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, status_tone)),
+        iced::widget::Space::new().width(Length::Fill),
+        text_button(
+            state,
+            palette,
+            format!("{errors} {chevron}"),
+            Some(PanelMessage::Project(ProjectMessage::ShowDiagnostics)),
+            if project.errors == 0 {
+                Kind::Ghost
+            } else {
+                Kind::Danger
+            },
+        ),
+    ]
+    .spacing(space(SpaceToken::Xs))
+    .align_y(Alignment::Center);
+
+    let mut buttons: Vec<Element<'a, FrameMessage>> = vec![
+        text_button(
+            state,
+            palette,
+            "Save",
+            send(ProjectMessage::Save, controls.save),
+            Kind::Primary,
+        ),
+        text_button(
+            state,
+            palette,
+            "Revert",
+            send(ProjectMessage::Revert, controls.revert),
+            Kind::Secondary,
+        ),
+        text_button(
+            state,
+            palette,
+            "Close project",
+            send(ProjectMessage::Close, controls.close),
+            Kind::Secondary,
+        ),
+    ];
+    if !project.ever_saved {
+        buttons.push(text_button(
+            state,
+            palette,
+            "Discard draft",
+            send(ProjectMessage::Discard, controls.discard),
+            Kind::Danger,
+        ));
+    }
+
+    let mut lines: Vec<Element<'a, FrameMessage>> = vec![
+        title.into(),
+        row(buttons).spacing(space(SpaceToken::Xs)).into(),
+    ];
+    match panel.project_confirm {
+        Some(ProjectConfirm::Revert) => lines.push(screens::confirm(
+            state,
+            palette,
+            "Replace the draft with the saved version?".to_owned(),
+            "Revert",
+            PanelMessage::Project(ProjectMessage::ConfirmRevert),
+            PanelMessage::Project(ProjectMessage::CancelDialog),
+        )),
+        Some(ProjectConfirm::Discard) => lines.push(screens::confirm(
+            state,
+            palette,
+            "Delete this draft? It was never saved.".to_owned(),
+            "Discard",
+            PanelMessage::Project(ProjectMessage::ConfirmDiscard),
+            PanelMessage::Project(ProjectMessage::CancelDialog),
+        )),
+        None => {}
+    }
+    if let Some(error) = &panel.landing.error {
+        lines.push(
+            text(error)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Danger))
+                .into(),
+        );
+    }
+    if panel.diagnostics_open {
+        lines.push(diagnostics_list(state, palette, &panel.project_diagnostics));
+    }
+
+    container(column(lines).spacing(space(SpaceToken::Xs)))
+        .width(Length::Fill)
+        .padding(Padding::from([
+            space(SpaceToken::Sm),
+            space(SpaceToken::Sm),
+        ]))
+        .style(kit::card_style(
+            palette,
+            ColorToken::SurfaceAlt,
+            Some(ColorToken::Border),
+        ))
+        .into()
+}
+
+/// The Draft's Structured_Diagnostics, one monospace line each (Requirement 15.7).
+fn diagnostics_list<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    lines: &'a [String],
+) -> Element<'a, FrameMessage> {
+    if lines.is_empty() {
+        return text("No errors.")
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::TextMuted))
+            .into();
+    }
+    let rows = lines.iter().map(|line| {
+        text(line.as_str())
+            .font(Font::MONOSPACE)
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::Danger))
+            .into()
+    });
+    container(scrollable(
+        column(rows.collect::<Vec<Element<'a, FrameMessage>>>()).width(Length::Fill),
+    ))
+    .max_height(DIFF_MAX_HEIGHT)
+    .width(Length::Fill)
     .into()
 }
 

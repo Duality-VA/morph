@@ -411,6 +411,9 @@ pub struct ViewChoice {
     pub icon: IconName,
     /// Whether this is the active view.
     pub active: bool,
+    /// Whether the view belongs to a plugin project's Draft_Plugin, so the
+    /// switcher shows `Draft` after the title (Requirement 17.3).
+    pub draft: bool,
 }
 
 /// An opaque plugin id as text.

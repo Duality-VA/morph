@@ -8,9 +8,11 @@
 
 pub(crate) mod cards;
 pub(crate) mod kit;
+pub(crate) mod landing;
 pub mod markdown;
 pub mod message;
 pub(crate) mod project;
+pub(crate) mod project_reduce;
 pub mod reduce;
 pub(crate) mod screens;
 pub mod state;
@@ -19,12 +21,13 @@ pub(crate) mod ui;
 
 pub use markdown::{LinkTarget, file_link, is_openable_link, link_target};
 pub use message::{PanelMessage, ProjectMessage};
+pub use project_reduce::ProjectControls;
 pub use reduce::{KeyOutcome, PanelEffect, key, reduce, text_editing_focused};
 pub use state::{
     Catalog, ChatState, ComposerAction, ContextItem, EditorContent, GrantRow, HistoryRow,
-    KeyProjection, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PanelFocus, PanelLayout,
-    PanelPopover, PanelScreen, PanelState, PrivacyRow, ProviderFields, STEP_OUTPUT_LIMIT,
-    ScrollState, SetupState, SetupStep, SetupValidation, TruncatedOutput, TurnEnd, VIEW_MIN_WIDTH,
-    default_base_url, matching_models, panel_layout, step_output_text, truncate_step_output,
-    valid_base_url,
+    KeyProjection, LandingDialog, LandingState, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH,
+    PANEL_MIN_WIDTH, PanelFocus, PanelLayout, PanelPopover, PanelScreen, PanelState, PrivacyRow,
+    ProjectConfirm, ProviderFields, STEP_OUTPUT_LIMIT, ScrollState, SetupState, SetupStep,
+    SetupValidation, TruncatedOutput, TurnEnd, VIEW_MIN_WIDTH, default_base_url, matching_models,
+    panel_layout, step_output_text, truncate_step_output, valid_base_url,
 };

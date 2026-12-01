@@ -465,7 +465,10 @@ fn outcome_text(outcome: &PlanOutcome) -> String {
     }
 }
 
-fn write_card(summary: &crate::project::WriteSummary) -> ApprovalCard {
+/// The Approval_Card of a Save or delete request, shared by the gate and by a
+/// Save started from the project header.
+#[must_use]
+pub fn write_card(summary: &crate::project::WriteSummary) -> ApprovalCard {
     let title = if summary.delete {
         format!("Delete plugin {}", summary.plugin)
     } else {

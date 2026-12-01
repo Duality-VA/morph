@@ -49,6 +49,8 @@ pub enum IoOutcome {
         diff: Option<String>,
         /// The Draft's files with their sizes.
         files: Vec<(String, u64)>,
+        /// The content hash of the Draft's files.
+        draft_hash: String,
         /// The prepared Draft, ready for `Runtime::load_draft`.
         prepared: plugin_host::PreparedPlugin,
     },
@@ -66,6 +68,8 @@ pub enum IoOutcome {
         forked_from: Option<String>,
         /// The Draft's files with their sizes.
         files: Vec<(String, u64)>,
+        /// The content hash of the Draft's files.
+        draft_hash: String,
     },
     /// The project closed.
     Closed {
@@ -182,6 +186,7 @@ pub async fn run_io(
                 starter: record_starter(session, args.new_id.as_str()),
                 forked_from: Some(args.source.as_str().to_owned()),
                 files,
+                draft_hash: draft_hash_of(vfs, &root).await,
             })
         }
         ProjectRequest::Open(args) => {
@@ -215,6 +220,7 @@ pub async fn run_io(
                 starter: record_starter(session, args.id.as_str()),
                 forked_from: None,
                 files,
+                draft_hash: draft_hash_of(vfs, &root).await,
             })
         }
         ProjectRequest::ListFiles => list_files(vfs, session).await,
@@ -287,6 +293,7 @@ async fn create_draft(
         starter: starter.as_str().to_owned(),
         forked_from,
         files,
+        draft_hash: draft_hash_of(vfs, &root).await,
     })
 }
 
@@ -481,6 +488,11 @@ fn vfs_path_of(path: &std::path::Path) -> VfsPath {
     })
 }
 
+/// The content hash of the Draft's files, as a Save card's token states it.
+async fn draft_hash_of(vfs: &Arc<dyn Vfs>, root: &DraftRoot) -> String {
+    hash::content_hash(&root.files(vfs).await.unwrap_or_default())
+}
+
 async fn file_sizes(vfs: &Arc<dyn Vfs>, root: &DraftRoot) -> Vec<(String, u64)> {
     root.files(vfs)
         .await
@@ -578,6 +590,7 @@ async fn write_file(
         removed: 0,
         diff: None,
         files: file_sizes(vfs, &root).await,
+        draft_hash: draft_hash_of(vfs, &root).await,
         prepared,
     })
 }
@@ -621,6 +634,7 @@ async fn patch_file(
         removed: patched.removed,
         diff: Some(unified_diff(&text, &patched.text)),
         files: file_sizes(vfs, &root).await,
+        draft_hash: draft_hash_of(vfs, &root).await,
         prepared,
     })
 }
@@ -692,6 +706,7 @@ async fn delete_file(
         removed: 1,
         diff: None,
         files: file_sizes(vfs, &root).await,
+        draft_hash: draft_hash_of(vfs, &root).await,
         prepared,
     })
 }
@@ -720,6 +735,7 @@ async fn rename_file(
         removed: 0,
         diff: None,
         files: file_sizes(vfs, &root).await,
+        draft_hash: draft_hash_of(vfs, &root).await,
         prepared,
     })
 }
@@ -742,6 +758,7 @@ async fn set_manifest(
         removed: 0,
         diff: None,
         files: file_sizes(vfs, &root).await,
+        draft_hash: draft_hash_of(vfs, &root).await,
         prepared,
     })
 }

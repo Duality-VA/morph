@@ -118,6 +118,41 @@ fn apply(state: &mut AppState, effects: Vec<PanelEffect>) -> Vec<Command> {
             PanelEffect::CardDecision { id, decision } => {
                 commands.extend(card_decision(state, id, decision));
             }
+            PanelEffect::OpenProject(id) => {
+                let (more, outcome) = crate::assistant::project::open_from_panel(state, &id);
+                commands.extend(more);
+                commands.extend(note_project_outcome(state, outcome));
+            }
+            PanelEffect::ForkProject { source, new_id } => {
+                let (more, outcome) =
+                    crate::assistant::project::fork_from_panel(state, &source, &new_id);
+                commands.extend(more);
+                commands.extend(note_project_outcome(state, outcome));
+            }
+            PanelEffect::CreateProject { name, starter } => {
+                let (more, outcome) =
+                    crate::assistant::project::create_from_panel(state, &name, starter);
+                commands.extend(more);
+                commands.extend(note_project_outcome(state, outcome));
+            }
+            PanelEffect::SaveProject => {
+                let (more, outcome) = crate::assistant::project::save_from_button(state);
+                commands.extend(more);
+                commands.extend(note_project_outcome(state, outcome));
+            }
+            PanelEffect::RevertProject => {
+                let (more, outcome) = crate::assistant::project::revert_from_panel(state);
+                commands.extend(more);
+                commands.extend(note_project_outcome(state, outcome));
+            }
+            PanelEffect::DiscardProject => {
+                let (more, outcome) = crate::assistant::project::discard_from_panel(state);
+                commands.extend(more);
+                commands.extend(note_project_outcome(state, outcome));
+            }
+            PanelEffect::CloseProject => {
+                commands.extend(crate::assistant::project::close_project(state));
+            }
             PanelEffect::RevokeGrant { capability, folder } => {
                 commands.extend(revoke_grant(state, capability, &folder));
             }
@@ -284,6 +319,32 @@ fn card_decision(
     decision: view_model::assistant::ApprovalDecision,
 ) -> Vec<Command> {
     use view_model::assistant::ApprovalDecision;
+    // A Save started from the project header has no Turn waiting: Approve
+    // commits the Draft the card listed, and Deny writes nothing.
+    if state
+        .assistant
+        .project
+        .panel_commit
+        .as_ref()
+        .is_some_and(|(card, _)| *card == id)
+    {
+        let token = state
+            .assistant
+            .project
+            .panel_commit
+            .take()
+            .map(|(_, token)| token);
+        return match (decision, token) {
+            (ApprovalDecision::Deny, _) | (_, None) => Vec::new(),
+            (_, Some(token)) => match panel_request(state, ProjectRequest::Commit(token), None) {
+                Ok(commands) => commands,
+                Err(message) => panel(
+                    state,
+                    PanelMessage::Project(assistant::ProjectMessage::ProjectRefused(message)),
+                ),
+            },
+        };
+    }
     // A session or folder approval is recorded before the Plan runs, so a
     // later call in the same Turn reuses it (Requirement 18.1, 18.2).
     let folder = current_scope(state);
@@ -1028,6 +1089,16 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                     if let Some(runtime) = state.plugin.as_mut() {
                         let _ = runtime.load_draft(*prepared);
                     }
+                    // The Draft is the saved version again.
+                    let saved = state
+                        .assistant
+                        .project
+                        .session
+                        .open
+                        .as_ref()
+                        .and_then(|open| state.assistant.project.records.get(open.plugin.as_str()))
+                        .and_then(|record| record.saved_hash.clone());
+                    state.assistant.project.draft_hash = saved;
                     state.assistant.project.status =
                         Some(view_model::project::ProjectStatus::Saved);
                     push_event(
@@ -1051,6 +1122,7 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                 Vec::new()
             }
         },
+        Reply::AssistantPanelOutcome(outcome) => panel_outcome(state, outcome),
         Reply::AssistantChatOpened(conversation) => {
             let mut commands = panel(
                 state,
@@ -1379,6 +1451,45 @@ fn project_call(
     }
 }
 
+/// Shows a refused Panel project action where the person acted.
+fn note_project_outcome(
+    state: &mut AppState,
+    outcome: crate::assistant::project::ProjectUiOutcome,
+) -> Vec<Command> {
+    use crate::assistant::project::ProjectUiOutcome;
+    match outcome {
+        ProjectUiOutcome::Refused(message) => panel(
+            state,
+            PanelMessage::Project(assistant::ProjectMessage::ProjectRefused(message)),
+        ),
+        ProjectUiOutcome::Opened(header) => panel(
+            state,
+            PanelMessage::Project(assistant::ProjectMessage::ProjectOpened(header)),
+        ),
+        ProjectUiOutcome::Closed | ProjectUiOutcome::Pending => Vec::new(),
+    }
+}
+
+/// Handles the answer of a Panel project action: a refusal shows in the
+/// Panel, a Save asks through the card dock, and the rest is already in the
+/// Shell's state, which the Panel hears about after every message.
+fn panel_outcome(state: &mut AppState, outcome: ProjectOutcome) -> Vec<Command> {
+    match outcome {
+        ProjectOutcome::Result(result) if result.is_error => panel(
+            state,
+            PanelMessage::Project(assistant::ProjectMessage::ProjectRefused(result.content)),
+        ),
+        ProjectOutcome::Result(_)
+        | ProjectOutcome::Opened { .. }
+        | ProjectOutcome::Closed { .. } => Vec::new(),
+        ProjectOutcome::NeedsApproval { summary, token } => {
+            let card = ai_host::gate::write_card(&summary);
+            state.assistant.project.panel_commit = Some((card.id, token));
+            panel(state, PanelMessage::TurnApproval(card))
+        }
+    }
+}
+
 /// Runs one project request for a Panel action, outside a Turn.
 pub fn panel_request(
     state: &mut AppState,
@@ -1395,19 +1506,22 @@ pub fn panel_request(
                 .map(|info| info.dir)
         })
     });
-    let (reply, _answer) = tokio::sync::oneshot::channel();
-    Ok(vec![Command::AssistantProjectIo {
-        turn: None,
-        call: ProjectCall {
-            step: view_model::assistant::StepId::from_bytes([0; 16]),
-            request,
-            batch: ai_host::EditBatch { last: true },
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    Ok(vec![
+        Command::AssistantAwaitPanel { answer },
+        Command::AssistantProjectIo {
+            turn: None,
+            call: ProjectCall {
+                step: view_model::assistant::StepId::from_bytes([0; 16]),
+                request,
+                batch: ai_host::EditBatch { last: true },
+            },
+            session: state.assistant.project.session.clone(),
+            scope,
+            source_dir,
+            reply,
         },
-        session: state.assistant.project.session.clone(),
-        scope,
-        source_dir,
-        reply,
-    }])
+    ])
 }
 
 fn project_context(state: &AppState) -> Option<ai_host::ProjectContext> {
@@ -1636,8 +1750,10 @@ fn project_io_done(
             starter,
             forked_from,
             files,
+            draft_hash,
         } => {
             state.assistant.project.files = files;
+            state.assistant.project.draft_hash = Some(draft_hash);
             apply_opened(
                 state,
                 call.step,
@@ -1651,6 +1767,7 @@ fn project_io_done(
         }
         IoOutcome::Closed { message } => {
             state.assistant.project.session.open = None;
+            state.assistant.project.name = None;
             state.assistant.project.status = None;
             push_event(
                 state,
@@ -1675,9 +1792,11 @@ fn project_io_done(
             removed,
             diff,
             files,
+            draft_hash,
             prepared,
         } => {
             state.assistant.project.files = files;
+            state.assistant.project.draft_hash = Some(draft_hash);
             apply_edit(state, call, reply, change, added, removed, diff, prepared)
         }
         IoOutcome::SaveSummary {
@@ -1690,9 +1809,13 @@ fn project_io_done(
             Vec::new()
         }
         IoOutcome::Saved { message, prepared } => {
-            apply_saved(state, message, prepared);
+            let hash = match &call.request {
+                ProjectRequest::Commit(token) => token.draft_hash.clone(),
+                _ => None,
+            };
+            let commands = apply_saved(state, message, prepared, hash);
             let _ = reply.send(ok_outcome(call.step, "Saved.".to_owned()));
-            Vec::new()
+            commands
         }
         IoOutcome::Deleted { message } => {
             let _ = reply.send(ok_outcome(call.step, message));
@@ -1744,7 +1867,7 @@ fn apply_opened(
         conversation,
     };
     state.assistant.project.session.open = Some(project.clone());
-    state.assistant.project.status = Some(view_model::project::ProjectStatus::Draft);
+    state.assistant.project.name = Some(prepared.manifest.name().to_owned());
     let record = crate::assistant::project::ProjectRecord {
         version: crate::assistant::project::store::STORE_VERSION,
         plugin: id.clone(),
@@ -1761,7 +1884,19 @@ fn apply_opened(
         conversation: crate::assistant::project::store::conversation_text(conversation),
         saved_hash: existing
             .as_ref()
-            .and_then(|record| record.saved_hash.clone()),
+            .and_then(|record| record.saved_hash.clone())
+            .or_else(|| {
+                // Opening a plugin that is installed starts from its saved
+                // files, so the Draft equals the Saved_Plugin.
+                let installed = state.plugin.as_ref().is_some_and(|runtime| {
+                    runtime.plugins().iter().any(|info| {
+                        info.id.as_str() == id && info.source != plugin_host::PluginSource::Bundled
+                    })
+                });
+                installed
+                    .then(|| state.assistant.project.draft_hash.clone())
+                    .flatten()
+            }),
         starter: if starter.is_empty() {
             existing
                 .as_ref()
@@ -1776,6 +1911,7 @@ fn apply_opened(
         .project
         .records
         .insert(id.clone(), record.clone());
+    state.assistant.project.status = Some(crate::assistant::project::status_of(state));
     state.frame.assistant.chat.conversation.project = Some(id.clone());
     let event = if message.starts_with("Forked") {
         Some(crate::assistant::project::events::forked(
@@ -1837,6 +1973,7 @@ fn apply_edit(
 ) -> Vec<Command> {
     state.assistant.project.revision += 1;
     let revision = state.assistant.project.revision;
+    state.assistant.project.status = Some(crate::assistant::project::status_of(state));
     push_event(
         state,
         crate::assistant::project::events::edited(
@@ -2009,7 +2146,12 @@ fn scraped_entries(state: &AppState, paths: &[String]) -> Vec<plugin_host::Sessi
     entries
 }
 
-fn apply_saved(state: &mut AppState, message: String, prepared: plugin_host::PreparedPlugin) {
+fn apply_saved(
+    state: &mut AppState,
+    message: String,
+    prepared: plugin_host::PreparedPlugin,
+    hash: Option<String>,
+) -> Vec<Command> {
     let id = prepared.manifest.id().clone();
     if let Some(runtime) = state.plugin.as_mut() {
         let known = runtime.plugins().into_iter().any(|info| info.id == id);
@@ -2020,15 +2162,26 @@ fn apply_saved(state: &mut AppState, message: String, prepared: plugin_host::Pre
         }
         let _ = runtime.unload_draft(&id);
     }
-    state.assistant.project.status = Some(view_model::project::ProjectStatus::Saved);
+    // The Saved_Plugin loaded, so the Draft it was written from is the saved
+    // version now (Requirement 10.5).
+    let mut commands = Vec::new();
     if let Some(record) = state.assistant.project.records.get_mut(id.as_str()) {
-        record.saved_hash = None;
+        record.saved_hash = hash.clone();
+        let record = record.clone();
+        if let Some(root) = vfs_path(&state.config_dir.plugin_projects()) {
+            commands.push(Command::AssistantSaveProjectRecord { root, record });
+        }
     }
+    if hash.is_some() {
+        state.assistant.project.draft_hash = hash;
+    }
+    state.assistant.project.status = Some(crate::assistant::project::status_of(state));
     push_event(
         state,
         crate::assistant::project::events::saved(crate::assistant::project::events::now_ms()),
     );
     let _ = message;
+    commands
 }
 
 fn push_event(state: &mut AppState, event: view_model::project::ProjectEvent) {
@@ -2049,6 +2202,46 @@ fn vfs_path(path: &std::path::Path) -> Option<engine_core::VfsPath> {
     .ok()
 }
 
+/// Shows a failed Draft_Reload in the view area and the project header: the
+/// view area gets the view.md §5.2 failure state with the first diagnostic,
+/// and the header lists the newest errors (Requirements 15.7 and 17.4).
+fn show_draft_failure(state: &mut AppState, plugin: &str, diagnostics: &[plugin_host::Diagnostic]) {
+    let lines: Vec<String> = diagnostics
+        .iter()
+        .rev()
+        .filter(|diagnostic| matches!(diagnostic.severity, plugin_host::Severity::Error))
+        .take(5)
+        .map(|diagnostic| crate::assistant::project::tools::diagnostics_text(&[dto_of(diagnostic)]))
+        .collect();
+    state.assistant.project.errors = lines.len().max(1);
+    let reason = lines
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "the draft failed to load".to_owned());
+    state.assistant.project.diagnostics = lines;
+    let plugin_name = state
+        .plugin
+        .as_ref()
+        .and_then(|runtime| {
+            runtime
+                .plugins()
+                .into_iter()
+                .find(|info| info.id.as_str() == plugin)
+                .map(|info| info.manifest.name().to_owned())
+        })
+        .unwrap_or_else(|| plugin.to_owned());
+    state
+        .view_area
+        .set_view(view_host::view_area::model::ActiveView::Failed(
+            view_host::view_area::model::ViewFailure {
+                plugin: view_host::frame::state::PluginRef::new(plugin),
+                plugin_name,
+                view_title: "Draft".to_owned(),
+                reason,
+            },
+        ));
+}
+
 /// Handles `DraftLoaded` from the Plugin_Runtime.
 pub fn draft_loaded(
     state: &mut AppState,
@@ -2065,6 +2258,12 @@ pub fn draft_loaded(
         .filter(|(_, report)| report.prepared.manifest.id().as_str() == plugin)
         .map(|(index, _)| index)
         .collect();
+    if result.is_err() {
+        show_draft_failure(state, plugin, diagnostics);
+    } else if waiting.is_empty() {
+        state.assistant.project.diagnostics.clear();
+        state.assistant.project.errors = 0;
+    }
     if waiting.is_empty() {
         return Vec::new();
     }
@@ -2097,6 +2296,7 @@ pub fn draft_loaded(
         return Vec::new();
     };
     let prepared = report.prepared.clone();
+    state.assistant.project.name = Some(prepared.manifest.name().to_owned());
     let revision = report.revision;
     // The live draft becomes the active view. The first load remembers the
     // previous view; later reloads keep the address when the draft still has
@@ -2179,6 +2379,14 @@ pub fn preview_done(
                 .iter()
                 .filter(|diagnostic| matches!(diagnostic.severity, plugin_host::Severity::Error))
                 .count();
+            state.assistant.project.errors = errors;
+            state.assistant.project.diagnostics = dtos
+                .iter()
+                .take(20)
+                .map(|dto| {
+                    crate::assistant::project::tools::diagnostics_text(std::slice::from_ref(dto))
+                })
+                .collect();
             let reports: Vec<_> = state
                 .assistant
                 .project

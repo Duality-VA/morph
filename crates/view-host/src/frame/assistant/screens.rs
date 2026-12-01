@@ -159,7 +159,7 @@ fn empty<'a>(
 }
 
 /// A confirmation line with a destructive action and a way out.
-fn confirm<'a>(
+pub(crate) fn confirm<'a>(
     state: &'a FrameState,
     palette: Palette,
     question: String,
@@ -383,6 +383,10 @@ fn history_row<'a>(
         Mode::Plugin => IconName::Code,
     };
     let mut meta = entry.mode.label().to_owned();
+    if let Some(plugin) = &entry.project {
+        meta.push_str(" \u{b7} ");
+        meta.push_str(plugin);
+    }
     let when = kit::relative_time(entry.changed_at_ms, now);
     if !when.is_empty() {
         meta.push_str(" \u{b7} ");

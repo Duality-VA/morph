@@ -1119,6 +1119,18 @@ fn view_row<'a>(
             .color(color)
             .into(),
     );
+    if view.draft {
+        content.push(
+            text("Draft")
+                .size(px(state, TextSize::Xs))
+                .color(if view.active {
+                    color
+                } else {
+                    col(palette, ColorToken::Warning)
+                })
+                .into(),
+        );
+    }
     if view.active {
         content.push(icon_element(
             assets,

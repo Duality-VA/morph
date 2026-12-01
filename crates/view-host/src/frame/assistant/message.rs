@@ -5,6 +5,7 @@ use view_model::assistant::{
     DecisionId, ErrorAction, ErrorCard, Mode, ModelRow, Provider, Step, StepId, StepOutcome,
     SuccessCard, TurnId,
 };
+use view_model::project::{PluginRow, ProjectHeader, Starter};
 
 use crate::frame::assistant::state::{
     ComposerAction, GrantRow, HistoryRow, PanelFocus, PrivacyRow, TurnEnd,
@@ -17,6 +18,52 @@ use crate::frame::assistant::state::{
 pub enum ProjectMessage {
     /// The Project_Event row at this timeline position was pressed.
     EventPressed(usize),
+    /// `New plugin` was pressed on the landing.
+    NewPlugin,
+    /// The new plugin's name was edited.
+    NewNameEdited(String),
+    /// A Starter was chosen in the New dialog.
+    StarterChosen(Starter),
+    /// The New dialog was confirmed.
+    ConfirmNew,
+    /// The Starter_Prompt at this position was pressed.
+    StarterPrompt(usize),
+    /// A row's `Open` was pressed.
+    Open(String),
+    /// A row's `Fork to edit` was pressed.
+    Fork(String),
+    /// The fork's new id was edited.
+    ForkIdEdited(String),
+    /// The Fork dialog was confirmed.
+    ConfirmFork,
+    /// A landing dialog or a project confirmation was dismissed.
+    CancelDialog,
+    /// The header's `Save` was pressed.
+    Save,
+    /// The header's `Revert` was pressed.
+    Revert,
+    /// Revert was confirmed.
+    ConfirmRevert,
+    /// The header's `Close project` was pressed.
+    Close,
+    /// `Discard draft` was pressed.
+    Discard,
+    /// Discard was confirmed.
+    ConfirmDiscard,
+    /// The header's error count was pressed.
+    ShowDiagnostics,
+
+    // ---- From the Shell ----
+    /// The Shell rebuilt the plugin list.
+    PluginRowsChanged(Vec<PluginRow>),
+    /// The open project's header changed, or no project is open.
+    ProjectChanged(Option<ProjectHeader>),
+    /// A project opened; show the Project_Screen.
+    ProjectOpened(ProjectHeader),
+    /// A project action was refused.
+    ProjectRefused(String),
+    /// The Draft's Structured_Diagnostics changed, one line each.
+    DiagnosticsChanged(Vec<String>),
 }
 
 /// One event the assistant panel handles.

@@ -27,6 +27,7 @@ fn rows() -> Vec<HistoryRow> {
             mode: Mode::Assist,
             changed_at_ms: 10,
             damaged: false,
+            project: None,
         },
         HistoryRow {
             id: None,
@@ -34,6 +35,7 @@ fn rows() -> Vec<HistoryRow> {
             mode: Mode::Assist,
             changed_at_ms: 5,
             damaged: true,
+            project: None,
         },
     ]
 }

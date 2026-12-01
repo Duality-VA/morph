@@ -12,6 +12,7 @@ use view_model::assistant::{
     Message, MessageRole, MessageStatus, Mode, ModelRow, Provider, Step, StepId, StepOutcome,
     StepSummary, TimelineItem, TurnId,
 };
+use view_model::project::{PluginRow, ProjectHeader, Starter};
 
 /// The panel's minimum width in logical pixels (PD-2).
 pub const PANEL_MIN_WIDTH: u16 = 340;
@@ -37,6 +38,17 @@ pub enum PanelScreen {
     History,
     /// The Connections, permissions and privacy sections.
     Settings,
+    /// Plugin mode with no open project (Requirement 13.1).
+    PluginLanding,
+    /// An open Plugin_Project (Requirement 15.1).
+    Project,
+}
+
+impl PanelScreen {
+    /// Whether the screen shows the Chat timeline and the composer.
+    pub const fn is_chat(self) -> bool {
+        matches!(self, Self::Chat | Self::Project)
+    }
 }
 
 /// One step of the connection setup sequence.
@@ -1196,6 +1208,57 @@ pub struct PanelState {
     pub settings: PanelSettingsState,
     /// Whether the left divider is being dragged.
     pub dragging: bool,
+    /// The Plugin_Landing's rows and dialog.
+    pub landing: LandingState,
+    /// The open project's header, when a Plugin_Project is open.
+    pub project: Option<ProjectHeader>,
+    /// The Structured_Diagnostics of the open Draft, one line each.
+    pub project_diagnostics: Vec<String>,
+    /// Whether the diagnostics list under the project header is open.
+    pub diagnostics_open: bool,
+    /// The project action waiting for a yes.
+    pub project_confirm: Option<ProjectConfirm>,
+    /// The screen History and Settings return to.
+    pub return_screen: PanelScreen,
+}
+
+/// A destructive project action that asks first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectConfirm {
+    /// Replace the Draft with the Saved_Plugin.
+    Revert,
+    /// Delete the never-saved Draft.
+    Discard,
+}
+
+/// A dialog of the Plugin_Landing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LandingDialog {
+    /// Ask for a name and a Starter.
+    NewPlugin {
+        /// The name the user typed.
+        name: String,
+        /// The Starter chosen.
+        starter: Starter,
+    },
+    /// Ask for the id of a copy of a plugin.
+    Fork {
+        /// The plugin being forked.
+        source: String,
+        /// The id of the copy.
+        new_id: String,
+    },
+}
+
+/// The Plugin_Landing's state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LandingState {
+    /// The plugin list, as the Shell built it.
+    pub rows: Vec<PluginRow>,
+    /// The open dialog.
+    pub dialog: Option<LandingDialog>,
+    /// Why the last action was refused.
+    pub error: Option<String>,
 }
 
 impl Default for PanelState {
@@ -1223,6 +1286,12 @@ impl Default for PanelState {
             history: HistoryState::default(),
             settings: PanelSettingsState::default(),
             dragging: false,
+            landing: LandingState::default(),
+            project: None,
+            project_diagnostics: Vec::new(),
+            diagnostics_open: false,
+            project_confirm: None,
+            return_screen: PanelScreen::Chat,
         }
     }
 }

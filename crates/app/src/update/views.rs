@@ -182,6 +182,7 @@ fn choice_rows(state: &AppState, active: Option<&ViewAddress>) -> Vec<ViewChoice
                 ),
                 icon: info.map_or(IconName::Folder, |info| info.icon),
                 active: active == Some(&offered.address),
+                draft: info.is_some_and(|info| info.draft),
             }
         })
         .collect()

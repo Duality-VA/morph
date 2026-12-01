@@ -111,6 +111,7 @@ fn history_row(title: &str, changed_at_ms: i64) -> HistoryRow {
         mode: Mode::Assist,
         changed_at_ms,
         damaged: false,
+        project: None,
     }
 }
 

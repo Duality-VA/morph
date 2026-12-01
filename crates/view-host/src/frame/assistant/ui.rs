@@ -26,7 +26,7 @@ use crate::frame::assistant::state::{
     Catalog, ChatState, ComposerAction, ContextItem, PanelFocus, PanelLayout, PanelPopover,
     PanelScreen, SetupState, SetupStep, matching_models, panel_layout,
 };
-use crate::frame::assistant::{cards, project, screens, timeline};
+use crate::frame::assistant::{cards, landing, project, screens, timeline};
 use crate::frame::message::FrameMessage;
 use crate::frame::metrics;
 use crate::frame::state::FrameState;
@@ -164,7 +164,14 @@ fn panel_element<'a>(
         container(rule::horizontal(1).style(theme::separator(palette))).into(),
         screen_content(state, assets, palette, secret),
     ];
-    if state.assistant.screen == PanelScreen::Chat && state.assistant.chat.has_connection() {
+    if state.assistant.screen.is_chat()
+        && let Some(card) = state.assistant.open_card()
+        && !state.assistant.chat.has_connection()
+    {
+        // A Save from the project header asks here even without a Connection.
+        children.push(cards::approval_dock(state, palette, card));
+    }
+    if state.assistant.screen.is_chat() && state.assistant.chat.has_connection() {
         if let Some(card) = state.assistant.open_card() {
             children.push(cards::approval_dock(state, palette, card));
         }
@@ -247,7 +254,11 @@ fn header<'a>(
     let chat_controls = state.assistant.chat.has_connection()
         && matches!(
             screen,
-            PanelScreen::Chat | PanelScreen::History | PanelScreen::Settings
+            PanelScreen::Chat
+                | PanelScreen::Project
+                | PanelScreen::PluginLanding
+                | PanelScreen::History
+                | PanelScreen::Settings
         );
     if chat_controls {
         items.push(kit::icon_button(
@@ -329,6 +340,8 @@ fn screen_content<'a>(
             true,
         ),
         PanelScreen::Chat => (chat_screen(state, assets, palette), false),
+        PanelScreen::Project => (project_screen(state, assets, palette), false),
+        PanelScreen::PluginLanding => (landing::landing_screen(state, assets, palette), true),
         PanelScreen::History => (screens::history_screen(state, assets, palette), true),
         PanelScreen::Settings => (screens::settings_screen(state, assets, palette), true),
     };
@@ -805,7 +818,7 @@ fn provider_card<'a>(
 }
 
 /// A field with its label above it.
-fn labelled<'a>(
+pub(crate) fn labelled<'a>(
     state: &'a FrameState,
     palette: Palette,
     label: &'a str,
@@ -821,7 +834,7 @@ fn labelled<'a>(
     .into()
 }
 
-fn heading<'a>(
+pub(crate) fn heading<'a>(
     state: &'a FrameState,
     palette: Palette,
     value: &'a str,
@@ -851,7 +864,7 @@ fn danger<'a>(
         .into()
 }
 
-fn field<'a>(
+pub(crate) fn field<'a>(
     state: &'a FrameState,
     palette: Palette,
     label: &'a str,
@@ -866,6 +879,28 @@ fn field<'a>(
         .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
         .style(theme::text_field(palette, false))
         .into()
+}
+
+/// The project header above the Chat timeline (Requirement 15.1).
+fn project_screen<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let chat = chat_screen(state, assets, palette);
+    match &state.assistant.project {
+        Some(header) => iced::widget::column![
+            container(project::header(state, palette, header)).padding(Padding::from([
+                space(SpaceToken::Xs),
+                space(SpaceToken::Sm)
+            ])),
+            chat,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        None => chat,
+    }
 }
 
 fn chat_screen<'a>(
@@ -1419,7 +1454,7 @@ fn bubble_style(palette: Palette) -> impl Fn(&Theme) -> container::Style {
 /// The corner radius of user bubbles and the composer card.
 const BUBBLE_RADIUS: f32 = 14.0;
 
-fn empty_state<'a>(
+pub(crate) fn empty_state<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
@@ -1923,7 +1958,10 @@ fn context_size(tokens: u64) -> String {
 }
 
 /// The Assist and Plugin segments of the Mode switch.
-fn mode_switch<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
+pub(crate) fn mode_switch<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
     let current = state.assistant.chat.mode();
     let segment = |mode: Mode| -> Element<'a, FrameMessage> {
         let active = current == mode;

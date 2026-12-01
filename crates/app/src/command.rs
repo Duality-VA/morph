@@ -308,6 +308,11 @@ pub enum Command {
         /// How long to wait.
         delay: std::time::Duration,
     },
+    /// Wait for the answer of a Panel project action and send it back.
+    AssistantAwaitPanel {
+        /// The answer the project request produces.
+        answer: tokio::sync::oneshot::Receiver<ai_host::ProjectOutcome>,
+    },
     /// Read the Project_Store at start.
     AssistantLoadProjects {
         /// `<Data_Directory>/plugin-projects`.
@@ -1177,6 +1182,14 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     Err(error) => Err(error),
                 };
                 let _ = sink.send(Msg::Reply(Reply::AssistantReverted { result }));
+            });
+        }
+        Command::AssistantAwaitPanel { answer } => {
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                if let Ok(outcome) = answer.await {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantPanelOutcome(outcome)));
+                }
             });
         }
         Command::AssistantLoadProjects { root } => {

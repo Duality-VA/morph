@@ -358,7 +358,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `README.md` assistant section: add the landing screen, the project header, the live draft and reopening, and the Starter_Prompts.
     - _Requirements: 41.3, 42.2, 42.3_
 
-  - [ ] 2.9 [UI] Add the landing and project Panel screens, messages and reducers
+  - [x] 2.9 [UI] Add the landing and project Panel screens, messages and reducers
     - Consumes: `PluginRow`, `ProjectHeader`, `Starter`, `STARTER_PROMPTS`, `derive_id`, `fork_id`, `Controls::of` (1.42, 2.1).
     - `crates/view-host/src/frame/assistant/state.rs`: `PanelScreen::PluginLanding` and `PanelScreen::Project`; `PanelState` gains `landing: LandingState { rows, dialog: Option<LandingDialog> }` with `LandingDialog::{NewPlugin { name, starter }, Fork { source, new_id }}` and `project: Option<ProjectHeader>`.
     - `message.rs`: `ProjectMessage` gains `NewPlugin, NewNameEdited, StarterChosen, ConfirmNew, StarterPrompt(usize), Open, Fork, ForkIdEdited, ConfirmFork, CancelDialog, Save, Revert, ConfirmRevert, Close, Discard, ConfirmDiscard, ShowDiagnostics`; Shell-to-Panel messages `PluginRowsChanged(Vec<PluginRow>)`, `ProjectChanged(Option<ProjectHeader>)`, `ProjectOpened(ProjectHeader)`, `ProjectRefused(String)`; matching `PanelEffect` variants.
@@ -366,23 +366,23 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Message-driven tests without a window in `crates/view-host/tests/` for every landing and project transition.
     - _Requirements: 13.1, 13.4, 13.5, 13.6, 14.2, 15.1, 15.4, 15.6, 19.2, 19.3, 43.5_
 
-  - [ ] 2.10 [UI] Draw the Plugin_Landing
+  - [x] 2.10 [UI] Draw the Plugin_Landing
     - Consumes: the state and messages of 2.9, `PluginRow` (2.1).
     - New `crates/view-host/src/frame/assistant/landing.rs`: from top to bottom the `New plugin` button, the six Starter_Prompts as buttons, and the plugin list; each row shows name, id (muted), origin badge, view titles, a `Draft` mark, `Failed` when the load failed, and `Open` (`Yours`, `Generated`, also when `Failed`) or `Fork to edit` (`Bundled`); the New and Fork dialogs.
     - A Starter_Prompt without an Active_Connection shows the ai-panel Empty_State.
     - _Requirements: 13.2, 13.3, 13.7, 13.8, 14.1_
 
-  - [ ] 2.11 [UI] Draw the project header and its controls
+  - [x] 2.11 [UI] Draw the project header and its controls
     - Consumes: `ProjectHeader`, `Controls::of` (1.42, 2.1), the diagnostics of the draft slot, the screen state of 2.9.
     - `crates/view-host/src/frame/assistant/project.rs` (header part): `<name> · <status>` above the Chat timeline and composer, `Save`, `Revert`, `Close project`, and `<n> errors` that lists the Structured_Diagnostics when pressed; enablement from `Controls::of`; Revert and Discard confirmed through the existing confirm card of `screens.rs`.
     - _Requirements: 10.7, 15.1, 15.2, 15.4, 15.6, 15.7_
 
-  - [ ] 2.12 [UI] Show the draft mark and the draft failure state in the view area
+  - [x] 2.12 [UI] Show the draft mark and the draft failure state in the view area
     - Consumes: `ViewInfo::draft` (1.21) and the Structured_Diagnostics of a failed Draft_Reload (1.38).
     - `crates/view-host/src/view_area/`: the view-switcher item DTO gains `draft: bool` and shows `Draft` after the title; a failed draft reload shows the view.md §5.2 failure state with the diagnostics. The `app` mapping from `ViewInfo` fills the flag.
     - _Requirements: 17.3, 17.4_
 
-  - [ ] 2.13 [UI] Wire the Panel project messages to the Shell
+  - [x] 2.13 [UI] Wire the Panel project messages to the Shell
     - Consumes: the entry points of 2.4, 2.5 and 2.6, the messages and effects of 2.9.
     - `crates/app/src/assistant/update.rs`: map each project `PanelEffect` to `open_from_panel`, `fork_from_panel`, `create_from_panel`, `save_from_button`, `revert_from_panel`, `discard_from_panel` or `close_project`; send `PluginRowsChanged` and `ProjectChanged` when `ProjectView.revision` changes; a Starter_Prompt starts a new Plugin-mode Conversation with the prompt as its first Message; History rows with a project open the Project_Screen; Mode switch to Plugin shows the landing.
     - E2E test through the Update_Function: New plugin, Open, Fork to edit, Save button with an approved card, Revert, Close project, and a Starter_Prompt that becomes a project when the scripted model calls `create_plugin`.

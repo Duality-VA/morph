@@ -157,6 +157,18 @@ fn the_plugin_mode_empty_state_says_it_edits_a_draft_and_asks_before_saving() {
         &mut state,
         PanelMessage::ModeChanged(view_model::assistant::Mode::Plugin),
     );
+    reduce(
+        &mut state,
+        PanelMessage::Project(ProjectMessage::ProjectOpened(
+            view_model::project::ProjectHeader {
+                id: "bills".to_owned(),
+                name: "Bills".to_owned(),
+                status: view_model::project::ProjectStatus::Draft,
+                errors: 0,
+                ever_saved: false,
+            },
+        )),
+    );
 
     let mut ui = simulator(&state, &assets);
     assert!(
