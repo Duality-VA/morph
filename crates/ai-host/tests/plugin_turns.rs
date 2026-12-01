@@ -71,7 +71,8 @@ fn conversation() -> Conversation {
 
 fn context() -> TurnContext {
     TurnContext {
-        project: project(),
+        project: None,
+        session: project(),
         scope: scope(),
         display_path: scope().display().to_string(),
         mode: Mode::Plugin,

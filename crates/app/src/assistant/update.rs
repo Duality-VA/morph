@@ -1011,6 +1011,38 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             }
             Vec::new()
         }
+        Reply::AssistantProjectRecordSaved => Vec::new(),
+        Reply::AssistantProjectsLoaded(loaded) => {
+            for record in loaded.records {
+                state
+                    .assistant
+                    .project
+                    .records
+                    .insert(record.plugin.clone(), record);
+            }
+            Vec::new()
+        }
+        Reply::AssistantReverted { result } => {
+            match result {
+                Ok(prepared) => {
+                    if let Some(runtime) = state.plugin.as_mut() {
+                        let _ = runtime.load_draft(*prepared);
+                    }
+                    state.assistant.project.status =
+                        Some(view_model::project::ProjectStatus::Saved);
+                    push_event(
+                        state,
+                        crate::assistant::project::events::reverted(
+                            crate::assistant::project::events::now_ms(),
+                        ),
+                    );
+                }
+                Err(message) => {
+                    state.frame.assistant.settings.error = Some(message);
+                }
+            }
+            Vec::new()
+        }
         Reply::AssistantHistory(rows) => panel(state, PanelMessage::HistoryChanged(rows)),
         Reply::AssistantHistoryChanged { result } => match result {
             Ok(rows) => panel(state, PanelMessage::HistoryChanged(rows)),
@@ -1020,7 +1052,19 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             }
         },
         Reply::AssistantChatOpened(conversation) => {
-            panel(state, PanelMessage::ConversationOpened(*conversation))
+            let mut commands = panel(
+                state,
+                PanelMessage::ConversationOpened(*conversation.clone()),
+            );
+            if conversation.project.is_some() {
+                let (project_commands, outcome) =
+                    crate::assistant::project::history_open_project(state, &conversation);
+                commands.extend(project_commands);
+                if let crate::assistant::project::ProjectUiOutcome::Refused(message) = outcome {
+                    state.frame.assistant.settings.error = Some(message);
+                }
+            }
+            commands
         }
         Reply::AssistantConnectionRemoved { id, result } => match result {
             Ok(()) => {
@@ -1262,7 +1306,8 @@ pub fn turn_context(state: &AppState) -> Option<TurnContext> {
         state.filters.show_hidden,
         selected_names,
     );
-    context.project = state.assistant.project.session.clone();
+    context.session = state.assistant.project.session.clone();
+    context.project = project_context(state);
     Some(context)
 }
 
@@ -1323,7 +1368,7 @@ fn project_call(
                 return Vec::new();
             };
             vec![Command::AssistantProjectIo {
-                turn,
+                turn: Some(turn),
                 call,
                 session: state.assistant.project.session.clone(),
                 scope,
@@ -1332,6 +1377,70 @@ fn project_call(
             }]
         }
     }
+}
+
+/// Runs one project request for a Panel action, outside a Turn.
+pub fn panel_request(
+    state: &mut AppState,
+    request: ProjectRequest,
+    source_id: Option<&str>,
+) -> Result<Vec<Command>, String> {
+    let scope = current_scope(state).ok_or_else(|| "no folder is open".to_owned())?;
+    let source_dir = source_id.and_then(|id| {
+        state.plugin.as_ref().and_then(|runtime| {
+            runtime
+                .plugins()
+                .into_iter()
+                .find(|info| info.id.as_str() == id)
+                .map(|info| info.dir)
+        })
+    });
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    Ok(vec![Command::AssistantProjectIo {
+        turn: None,
+        call: ProjectCall {
+            step: view_model::assistant::StepId::from_bytes([0; 16]),
+            request,
+            batch: ai_host::EditBatch { last: true },
+        },
+        session: state.assistant.project.session.clone(),
+        scope,
+        source_dir,
+        reply,
+    }])
+}
+
+fn project_context(state: &AppState) -> Option<ai_host::ProjectContext> {
+    let open = state.assistant.project.session.open.as_ref()?;
+    let diagnostics = if let Some(runtime) = state.plugin.as_ref() {
+        runtime
+            .plugins()
+            .into_iter()
+            .find(|info| info.id.as_str() == open.plugin.as_str())
+            .and_then(|info| runtime.diagnostics(&info.id).ok())
+            .map(|diagnostics| {
+                diagnostics
+                    .iter()
+                    .rev()
+                    .take(5)
+                    .map(dto_of)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Some(ai_host::ProjectContext {
+        plugin: open.plugin.clone(),
+        origin: open.origin,
+        status: state
+            .assistant
+            .project
+            .status
+            .unwrap_or(view_model::project::ProjectStatus::Draft),
+        files: state.assistant.project.files.clone(),
+        diagnostics,
+    })
 }
 
 fn source_dir_for(state: &AppState, request: &ProjectRequest) -> Option<std::path::PathBuf> {
@@ -1488,13 +1597,15 @@ fn sample_rows(state: &AppState, limit: usize) -> Vec<ai_host::tools::project::r
 
 fn project_io_done(
     state: &mut AppState,
-    turn: TurnId,
+    turn: Option<TurnId>,
     call: ProjectCall,
     outcome: crate::assistant::project::tools::IoOutcome,
     reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
 ) -> Vec<Command> {
     use crate::assistant::project::tools::IoOutcome;
-    if state.assistant.turn != Some(turn) {
+    if let Some(turn) = turn
+        && state.assistant.turn != Some(turn)
+    {
         let _ = reply.send(failed_outcome(call.step, "the turn is no longer running"));
         return Vec::new();
     }
@@ -1524,16 +1635,20 @@ fn project_io_done(
             origin,
             starter,
             forked_from,
-        } => apply_opened(
-            state,
-            call.step,
-            message,
-            prepared,
-            origin,
-            starter,
-            forked_from,
-            reply,
-        ),
+            files,
+        } => {
+            state.assistant.project.files = files;
+            apply_opened(
+                state,
+                call.step,
+                message,
+                prepared,
+                origin,
+                starter,
+                forked_from,
+                reply,
+            )
+        }
         IoOutcome::Closed { message } => {
             state.assistant.project.session.open = None;
             state.assistant.project.status = None;
@@ -1559,8 +1674,12 @@ fn project_io_done(
             added,
             removed,
             diff,
+            files,
             prepared,
-        } => apply_edit(state, call, reply, change, added, removed, diff, prepared),
+        } => {
+            state.assistant.project.files = files;
+            apply_edit(state, call, reply, change, added, removed, diff, prepared)
+        }
         IoOutcome::SaveSummary {
             summary,
             token,
@@ -1606,6 +1725,18 @@ fn apply_opened(
         return Vec::new();
     };
     let conversation = state.frame.assistant.chat.conversation.id;
+    let existing = state.assistant.project.records.get(&id).cloned();
+    // Reopening a project continues its saved Conversation.
+    let mut commands = Vec::new();
+    if let Some(record) = &existing
+        && let Some(saved) = crate::assistant::project::store::conversation_id(&record.conversation)
+        && saved != conversation
+    {
+        commands.push(Command::AssistantHistoryOpen {
+            store: chat_store(state),
+            id: saved,
+        });
+    }
     let project = ai_host::OpenProject {
         plugin: plugin.clone(),
         origin,
@@ -1614,22 +1745,66 @@ fn apply_opened(
     };
     state.assistant.project.session.open = Some(project.clone());
     state.assistant.project.status = Some(view_model::project::ProjectStatus::Draft);
-    state.assistant.project.records.insert(
-        id.clone(),
-        crate::assistant::project::ProjectRecord {
-            version: crate::assistant::project::store::STORE_VERSION,
-            plugin: id.clone(),
-            origin: match origin {
-                view_model::project::PluginOrigin::Generated => "generated",
-                _ => "yours",
-            }
-            .to_owned(),
-            forked_from,
-            conversation: format!("{conversation:?}"),
-            saved_hash: None,
-            starter,
+    let record = crate::assistant::project::ProjectRecord {
+        version: crate::assistant::project::store::STORE_VERSION,
+        plugin: id.clone(),
+        origin: match origin {
+            view_model::project::PluginOrigin::Generated => "generated",
+            _ => "yours",
+        }
+        .to_owned(),
+        forked_from: forked_from.clone().or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|record| record.forked_from.clone())
+        }),
+        conversation: crate::assistant::project::store::conversation_text(conversation),
+        saved_hash: existing
+            .as_ref()
+            .and_then(|record| record.saved_hash.clone()),
+        starter: if starter.is_empty() {
+            existing
+                .as_ref()
+                .map(|record| record.starter.clone())
+                .unwrap_or_else(|| starter.clone())
+        } else {
+            starter.clone()
         },
-    );
+    };
+    state
+        .assistant
+        .project
+        .records
+        .insert(id.clone(), record.clone());
+    state.frame.assistant.chat.conversation.project = Some(id.clone());
+    let event = if message.starts_with("Forked") {
+        Some(crate::assistant::project::events::forked(
+            forked_from.as_deref().unwrap_or("plugin"),
+            &id,
+            crate::assistant::project::events::now_ms(),
+        ))
+    } else if message.contains("created from the") {
+        Some(crate::assistant::project::events::created(
+            &id,
+            if starter.is_empty() {
+                "blank"
+            } else {
+                &starter
+            },
+            crate::assistant::project::events::now_ms(),
+        ))
+    } else {
+        Some(crate::assistant::project::events::opened(
+            &id,
+            crate::assistant::project::events::now_ms(),
+        ))
+    };
+    if let Some(event) = event {
+        push_event(state, event);
+    }
+    if let Some(root) = vfs_path(&state.config_dir.plugin_projects()) {
+        commands.push(Command::AssistantSaveProjectRecord { root, record });
+    }
     if let Some(runtime) = state.plugin.as_mut()
         && let Err(error) = runtime.load_draft(prepared)
     {
@@ -1646,7 +1821,7 @@ fn apply_opened(
         },
         project,
     });
-    Vec::new()
+    commands
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1923,17 +2098,50 @@ pub fn draft_loaded(
     };
     let prepared = report.prepared.clone();
     let revision = report.revision;
-    let Some(view) = view_for(state, plugin, None) else {
-        return Vec::new();
+    // The live draft becomes the active view. The first load remembers the
+    // previous view; later reloads keep the address when the draft still has
+    // the same view id.
+    let desired = {
+        let Some(runtime) = state.plugin.as_ref() else {
+            return Vec::new();
+        };
+        let views: Vec<plugin_host::ViewAddress> = runtime
+            .views()
+            .into_iter()
+            .filter(|view| view.address.plugin().as_str() == plugin)
+            .map(|view| view.address)
+            .collect();
+        let current = state.active_view.clone();
+        if let Some(current) = current.filter(|address| views.contains(address)) {
+            current
+        } else {
+            let Some(first) = views.first() else {
+                return Vec::new();
+            };
+            first.clone()
+        }
     };
-    start_preview(
+    if state.assistant.project.previous_view.is_none() {
+        state.assistant.project.previous_view = state.active_view.clone();
+    }
+    let events = state
+        .plugin
+        .as_mut()
+        .and_then(|runtime| runtime.choose_view(&desired).ok())
+        .unwrap_or_default();
+    let mut commands = crate::update::views::handle_location_events(state, events);
+    let Some(view) = view_for(state, plugin, None) else {
+        return commands;
+    };
+    commands.extend(start_preview(
         state,
         view_model::assistant::StepId::from_bytes([0; 16]),
         None,
         prepared,
         plugin_host::preview::PreviewJob::Render { view },
         crate::assistant::project::PendingKind::Edit { revision },
-    )
+    ));
+    commands
 }
 
 /// Handles one finished preview job.
@@ -2140,13 +2348,13 @@ pub fn context_for(
     show_hidden: bool,
     selected_names: Vec<String>,
 ) -> TurnContext {
-    let project = ai_host::ProjectSession {
-        drafts_root: scope.clone(),
-        user_plugins: scope.clone(),
-        open: None,
-    };
     TurnContext {
-        project,
+        project: None,
+        session: ai_host::ProjectSession {
+            drafts_root: scope.clone(),
+            user_plugins: scope.clone(),
+            open: None,
+        },
         scope,
         display_path,
         mode,

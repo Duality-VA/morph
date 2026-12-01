@@ -185,10 +185,16 @@ launch, no network call happens until you connect one, and the panel shows
 - **Privacy.** Markdown and Step summaries are saved without file contents.
   The current session shows what was sent, and a redacted tool log records
   metadata only. Regular expressions never see a saved key.
-- **Plugin mode.** An approved plugin is written under your user plugin
-  directory, prepared, and added to the running plugin runtime without a
-  restart; its views join the switcher for the current folder. LOAD errors are
-  fed back for at most three bounded repairs.
+- **Plugin mode.** Plugin mode is a project workspace. The landing screen lists
+  every plugin with its origin, views and Draft mark, and offers New plugin, the
+  six Starter_Prompts (group by type, images as a grid, spreadsheet data, folder
+  item counts, documents with titles, cards for subfolders), Open and Fork to
+  edit. The model edits one plugin as a Draft, sees an Edit_Report and a preview
+  after each change, and the live Draft appears in the view area with a `Draft`
+  mark. Saving asks once, writes the plugin under your user plugin directory and
+  adds it to the running runtime without a restart; Revert restores the saved
+  files and Close project keeps the Draft for later. Each project keeps its own
+  conversation, and reopening the project continues it.
 
 The assistant is optional; the file manager works exactly as before when it is
 closed.

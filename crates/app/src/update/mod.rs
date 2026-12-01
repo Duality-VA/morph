@@ -40,6 +40,11 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
                 let mut commands = apply_effects(state, effects);
                 commands.extend(settings::after_frame_change(state));
                 commands.extend(crate::assistant::update::refresh_context(state));
+                if state.frame.assistant.chat.mode() == view_model::assistant::Mode::Assist
+                    && state.assistant.project.session.open.is_some()
+                {
+                    commands.extend(crate::assistant::project::close_project(state));
+                }
                 commands
             }
         },
@@ -107,6 +112,19 @@ pub fn startup(state: &mut AppState) -> Vec<Command> {
         // Defaults apply until this read answers (Requirement 23.3).
         Command::LoadSettings {
             path: state.config_dir.settings_file.clone(),
+        },
+        Command::AssistantLoadProjects {
+            root: engine_core::VfsPath::new(
+                engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
+                state.config_dir.plugin_projects(),
+            )
+            .unwrap_or_else(|_| {
+                engine_core::VfsPath::new(
+                    engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
+                    std::env::temp_dir(),
+                )
+                .expect("the temporary directory is absolute")
+            }),
         },
         Command::StartAssistant,
     ]
@@ -176,6 +194,9 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantLinksResolved(_)
         | Reply::AssistantProjectIoDone { .. }
         | Reply::AssistantDraftReady { .. }
+        | Reply::AssistantProjectsLoaded(_)
+        | Reply::AssistantReverted { .. }
+        | Reply::AssistantProjectRecordSaved
         | Reply::AssistantHistory(_)
         | Reply::AssistantHistoryChanged { .. }
         | Reply::AssistantChatOpened(_)

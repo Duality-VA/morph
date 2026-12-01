@@ -75,6 +75,8 @@ pub struct ChatSummary {
     pub mode: Mode,
     /// When it last changed.
     pub changed_at_ms: i64,
+    /// The plugin id of a Project_Conversation.
+    pub project: Option<String>,
 }
 
 /// Reads and writes one chat root.
@@ -535,6 +537,7 @@ impl ChatFileV1 {
             title: redactor.redact(&self.title),
             mode: mode_from(&self.mode)?,
             changed_at_ms: self.changed_at_ms,
+            project: self.project,
         })
     }
 }

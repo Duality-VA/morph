@@ -327,7 +327,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `crates/view-model/src/project.rs`: both functions always return an id that passes the `PluginIdArg` grammar (checked with an independent regular expression) and is not in `taken`.
     - **Validates: Requirements 13.5, 13.6**
 
-  - [ ] 2.3 [Backend] Give each Turn the open project's context
+  - [x] 2.3 [Backend] Give each Turn the open project's context
     - `crates/ai-host/src/agent.rs`: `TurnContext` gains `project: Option<ProjectContext { plugin, origin, status, files: Vec<(String, u64)>, diagnostics: Vec<DiagnosticDto> (≤ 5) }>`.
     - `crates/ai-host/src/instructions.rs`: `context_section` renders it as a short `Open plugin project` block; test the block text.
     - `instructions/plugin-workflow.md`: check that the Requirement 14.4 rule (say what was found, build the view anyway, invent no fields) is present and stays within the 8 KiB test.
@@ -338,22 +338,22 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `AppState` keeps both in a `ProjectView { rows, header, revision }` rebuilt on every `PluginAdded`, `DraftLoaded`, Save, Revert, Discard and delete; unit tests for origin badges and sorting.
     - _Requirements: 13.3, 13.7, 15.2, 15.3, 15.7_
 
-  - [ ] 2.5 [Backend] Add the Shell entry points for Panel project actions and the live draft rules
+  - [x] 2.5 [Backend] Add the Shell entry points for Panel project actions and the live draft rules
     - `project/mod.rs`: `open_from_panel(id)`, `fork_from_panel(source, new_id)`, `create_from_panel(name, starter)` (id from `derive_id`), `save_from_button` (task 1.40), `revert_from_panel`, `discard_from_panel`, `close_project`, each going through `project::tools::handle` with `turn = None` and returning `Vec<Command>` plus a `ProjectUiOutcome { Opened(ProjectHeader), Closed, Refused(String) }` for the Panel.
     - Live draft: on the first `DraftLoaded` of a project save the active view in `previous_view` and `choose_view` the draft's first view; after later reloads keep the address when the draft still has that view id, else choose its first view; the address text never changes, so host-held template state survives.
     - `close_project` unloads the draft slot, keeps the Draft on disk, restores `previous_view` when still offered (else the plugin.md §8 fallback). Switching the Mode from Plugin to Assist calls `close_project`; an Assist Turn always gets `ProjectSession { open: None, .. }`.
     - _Requirements: 13.4, 13.5, 13.6, 15.5, 17.1, 17.2, 17.6, 17.7, 19.1, 19.2_
 
-  - [ ] 2.6 [Backend] Keep one conversation per project and reopen it
+  - [x] 2.6 [Backend] Keep one conversation per project and reopen it
     - `project/mod.rs` and `store.rs`: when a Plugin-mode Conversation's first `create_plugin` (or `fork_plugin`) succeeds, record that Conversation as the Project_Conversation and set `Conversation::project`; opening a project loads its Conversation through the existing History open path and continues it; the Shell refreshes `ProjectContext` before every Turn.
     - At start, read the Project_Store on the Async_Runtime; a record whose Draft_Directory and Saved_Plugin are both missing is listed in History only; History rows carry the plugin id, and opening one opens its project (`history_open_project(conversation)`).
     - _Requirements: 14.2, 18.1, 18.2, 18.3, 18.4, 18.5, 18.6_
 
-  - [ ] 2.7 [Backend] Write the CP2 end-to-end scenarios
+  - [x] 2.7 [Backend] Write the CP2 end-to-end scenarios
     - `crates/app/tests/e2e/`: close and reopen a project in a new session and continue its Conversation with its saved Messages, Steps and Project_Events; the draft becomes the active view on open, keeps the same view address across a Draft_Reload, stays offered after navigating to another folder, and a failing reload keeps the project open with the diagnostics; switching to Assist closes the project and restores the previous view; a record with a bad version is skipped and its Draft_Directory kept.
     - _Requirements: 15.5, 17.1, 17.2, 17.4, 17.6, 18.2, 18.6, 19.2_
 
-  - [ ] 2.8 [Backend] Write the CP2 documentation
+  - [x] 2.8 [Backend] Write the CP2 documentation
     - `docs/specs/view.md` §4.8: the Plugin_Landing and the Project_Screen; `docs/specs/plugin.md` §19: Property 12 and the Property 5 extension.
     - `README.md` assistant section: add the landing screen, the project header, the live draft and reopening, and the Starter_Prompts.
     - _Requirements: 41.3, 42.2, 42.3_

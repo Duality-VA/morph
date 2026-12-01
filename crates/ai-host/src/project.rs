@@ -33,6 +33,21 @@ pub struct DiagnosticDto {
     pub message: String,
 }
 
+/// The project a Turn sees in its context (Requirement 18.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectContext {
+    /// The plugin id.
+    pub plugin: PluginIdArg,
+    /// Where the plugin comes from.
+    pub origin: PluginOrigin,
+    /// How the project relates to its Saved_Plugin.
+    pub status: view_model::project::ProjectStatus,
+    /// The Draft's files with their sizes.
+    pub files: Vec<(String, u64)>,
+    /// The newest Structured_Diagnostics, at most five.
+    pub diagnostics: Vec<DiagnosticDto>,
+}
+
 /// The project a Turn may edit. The Shell builds it; `ai-host` never creates
 /// one from model input.
 #[derive(Debug, Clone, PartialEq, Eq)]

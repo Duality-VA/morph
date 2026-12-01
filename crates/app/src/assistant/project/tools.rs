@@ -47,6 +47,8 @@ pub enum IoOutcome {
         removed: usize,
         /// The read-only diff.
         diff: Option<String>,
+        /// The Draft's files with their sizes.
+        files: Vec<(String, u64)>,
         /// The prepared Draft, ready for `Runtime::load_draft`.
         prepared: plugin_host::PreparedPlugin,
     },
@@ -62,6 +64,8 @@ pub enum IoOutcome {
         starter: String,
         /// The fork source, when it was forked.
         forked_from: Option<String>,
+        /// The Draft's files with their sizes.
+        files: Vec<(String, u64)>,
     },
     /// The project closed.
     Closed {
@@ -155,7 +159,7 @@ pub async fn run_io(
                 return IoOutcome::Failed(format!("{} is not available", args.source));
             };
             let name = format!("{} (copy)", source_name(source));
-            let prepared = copy_into_draft(
+            let prepared = match copy_into_draft(
                 vfs,
                 session,
                 source,
@@ -164,13 +168,20 @@ pub async fn run_io(
                 Some(args.source.as_str()),
                 None,
             )
-            .await;
-            prepared.map(|prepared| IoOutcome::Opened {
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(error) => return IoOutcome::Failed(error),
+            };
+            let root = DraftRoot::new(vfs_path_of(&prepared.dir));
+            let files = file_sizes(vfs, &root).await;
+            Ok(IoOutcome::Opened {
                 message: format!("Forked {} as {}.", args.source, args.new_id),
                 prepared,
                 origin: PluginOrigin::Generated,
                 starter: record_starter(session, args.new_id.as_str()),
                 forked_from: Some(args.source.as_str().to_owned()),
+                files,
             })
         }
         ProjectRequest::Open(args) => {
@@ -192,18 +203,19 @@ pub async fn run_io(
                 .await
                 .ok()
             };
-            prepared.map_or_else(
-                || Err("the draft could not be prepared".to_owned()),
-                |prepared| {
-                    Ok(IoOutcome::Opened {
-                        message: format!("Opened {}.", args.id),
-                        prepared,
-                        origin: record_origin(session, args.id.as_str()),
-                        starter: record_starter(session, args.id.as_str()),
-                        forked_from: None,
-                    })
-                },
-            )
+            let Some(prepared) = prepared else {
+                return IoOutcome::Failed("the draft could not be prepared".to_owned());
+            };
+            let root = DraftRoot::new(vfs_path_of(&prepared.dir));
+            let files = file_sizes(vfs, &root).await;
+            Ok(IoOutcome::Opened {
+                message: format!("Opened {}.", args.id),
+                prepared,
+                origin: record_origin(session, args.id.as_str()),
+                starter: record_starter(session, args.id.as_str()),
+                forked_from: None,
+                files,
+            })
         }
         ProjectRequest::ListFiles => list_files(vfs, session).await,
         ProjectRequest::ReadFile(args) => {
@@ -267,12 +279,14 @@ async fn create_draft(
     ensure_draft_dir(vfs, session, root.dir()).await?;
     write_package(vfs, &root, files, id, name).await?;
     let prepared = prepare_root(vfs, &root).await?;
+    let files = file_sizes(vfs, &root).await;
     Ok(IoOutcome::Opened {
         message: format!("Plugin {id} created from the {} starter.", starter.as_str()),
         prepared,
         origin: PluginOrigin::Generated,
         starter: starter.as_str().to_owned(),
         forked_from,
+        files,
     })
 }
 
@@ -453,6 +467,29 @@ fn draft_root(session: &ProjectSession, id: &str) -> Result<DraftRoot, String> {
     Ok(DraftRoot::new(dir))
 }
 
+fn vfs_path_of(path: &std::path::Path) -> VfsPath {
+    VfsPath::new(
+        engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
+        path,
+    )
+    .unwrap_or_else(|_| {
+        VfsPath::new(
+            engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
+            std::env::temp_dir(),
+        )
+        .expect("the temporary directory is absolute")
+    })
+}
+
+async fn file_sizes(vfs: &Arc<dyn Vfs>, root: &DraftRoot) -> Vec<(String, u64)> {
+    root.files(vfs)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(path, bytes)| (path, bytes.len() as u64))
+        .collect()
+}
+
 fn record_origin(session: &ProjectSession, id: &str) -> PluginOrigin {
     let _ = session;
     let _ = id;
@@ -540,6 +577,7 @@ async fn write_file(
         added: content.lines().count(),
         removed: 0,
         diff: None,
+        files: file_sizes(vfs, &root).await,
         prepared,
     })
 }
@@ -582,6 +620,7 @@ async fn patch_file(
         added: patched.added,
         removed: patched.removed,
         diff: Some(unified_diff(&text, &patched.text)),
+        files: file_sizes(vfs, &root).await,
         prepared,
     })
 }
@@ -652,6 +691,7 @@ async fn delete_file(
         added: 0,
         removed: 1,
         diff: None,
+        files: file_sizes(vfs, &root).await,
         prepared,
     })
 }
@@ -679,6 +719,7 @@ async fn rename_file(
         added: 0,
         removed: 0,
         diff: None,
+        files: file_sizes(vfs, &root).await,
         prepared,
     })
 }
@@ -700,6 +741,7 @@ async fn set_manifest(
         added: 0,
         removed: 0,
         diff: None,
+        files: file_sizes(vfs, &root).await,
         prepared,
     })
 }

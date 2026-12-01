@@ -286,8 +286,8 @@ pub enum Command {
     },
     /// Run one project Tool's IO on the Async_Runtime.
     AssistantProjectIo {
-        /// The Turn that asked.
-        turn: view_model::assistant::TurnId,
+        /// The Turn that asked, or `None` for a Panel action.
+        turn: Option<view_model::assistant::TurnId>,
         /// The typed project call.
         call: ai_host::ProjectCall,
         /// The project policy snapshot.
@@ -307,6 +307,23 @@ pub enum Command {
         prepared: Box<plugin_host::PreparedPlugin>,
         /// How long to wait.
         delay: std::time::Duration,
+    },
+    /// Read the Project_Store at start.
+    AssistantLoadProjects {
+        /// `<Data_Directory>/plugin-projects`.
+        root: VfsPath,
+    },
+    /// Write one Project_Store record.
+    AssistantSaveProjectRecord {
+        /// `<Data_Directory>/plugin-projects`.
+        root: VfsPath,
+        /// The record.
+        record: crate::assistant::project::ProjectRecord,
+    },
+    /// Revert the open Draft to its Saved_Plugin.
+    AssistantRevert {
+        /// The project policy snapshot.
+        session: ai_host::ProjectSession,
     },
     /// Resolve this Turn's inline code spans against the Scope_Folder.
     AssistantResolveLinks {
@@ -456,6 +473,7 @@ fn history_rows(store: &ai_host::ChatStore) -> Vec<view_host::frame::assistant::
                 mode: summary.mode,
                 changed_at_ms: summary.changed_at_ms,
                 damaged: false,
+                project: summary.project,
             },
             ai_host::ChatEntry::Damaged {
                 path,
@@ -466,6 +484,7 @@ fn history_rows(store: &ai_host::ChatStore) -> Vec<view_host::frame::assistant::
                 mode: view_model::assistant::Mode::Assist,
                 changed_at_ms: modified_at_ms.unwrap_or(0),
                 damaged: true,
+                project: None,
             },
         })
         .collect();
@@ -1129,6 +1148,58 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::AssistantChanged { paths: touched }));
                 let _ = reply.send(outcomes);
                 let _ = sink.send(Msg::Reply(Reply::AssistantServed));
+            });
+        }
+        Command::AssistantRevert { session } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let result = match crate::assistant::project::save::revert(&vfs, &session).await {
+                    Ok(()) => match session.open.as_ref() {
+                        Some(open) => {
+                            let path = open.draft_dir.as_path().to_path_buf();
+                            match tokio::task::spawn_blocking(move || {
+                                plugin_host::prepare_plugin(&path)
+                            })
+                            .await
+                            {
+                                Ok(Ok(prepared)) => Ok(Box::new(prepared)),
+                                Ok(Err(diagnostics)) => Err(diagnostics
+                                    .into_iter()
+                                    .map(|diagnostic| diagnostic.message)
+                                    .collect::<Vec<_>>()
+                                    .join("\n")),
+                                Err(error) => Err(error.to_string()),
+                            }
+                        }
+                        None => Err("no plugin project is open".to_owned()),
+                    },
+                    Err(error) => Err(error),
+                };
+                let _ = sink.send(Msg::Reply(Reply::AssistantReverted { result }));
+            });
+        }
+        Command::AssistantLoadProjects { root } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let store = crate::assistant::project::store::ProjectStore::new(root);
+                let loaded = store.read_all(&vfs).await;
+                let _ = sink.send(Msg::Reply(Reply::AssistantProjectsLoaded(loaded)));
+            });
+        }
+        Command::AssistantSaveProjectRecord { root, record } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let store = crate::assistant::project::store::ProjectStore::new(root);
+                if let Err(error) = store.write(&vfs, &record).await {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantWarning(format!(
+                        "could not save the project record: {error}"
+                    ))));
+                } else {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantProjectRecordSaved));
+                }
             });
         }
         Command::AssistantDraftReload {

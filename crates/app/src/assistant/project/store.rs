@@ -156,6 +156,27 @@ impl ProjectStore {
     }
 }
 
+/// The hex text the Project_Store writes for a Conversation id.
+pub fn conversation_text(id: view_model::assistant::ConversationId) -> String {
+    id.as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Parses the hex text back into a Conversation id.
+pub fn conversation_id(text: &str) -> Option<view_model::assistant::ConversationId> {
+    if text.len() != 32 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (index, chunk) in text.as_bytes().chunks(2).enumerate() {
+        let chunk = std::str::from_utf8(chunk).ok()?;
+        bytes[index] = u8::from_str_radix(chunk, 16).ok()?;
+    }
+    Some(view_model::assistant::ConversationId::from_bytes(bytes))
+}
+
 /// The JSON text of one record.
 pub fn encode(record: &ProjectRecord) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(record).map_err(|error| error.to_string())

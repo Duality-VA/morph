@@ -106,8 +106,10 @@ pub struct TurnContext {
     pub show_hidden: bool,
     /// What earlier turns of this conversation found out, oldest first.
     pub earlier: Vec<EarlierResult>,
-    /// The open Plugin_Project's edit permission, or a closed session.
-    pub project: crate::project::ProjectSession,
+    /// The open Plugin_Project's edit permission.
+    pub session: crate::project::ProjectSession,
+    /// What the model should know about the open project.
+    pub project: Option<crate::project::ProjectContext>,
 }
 
 /// Everything one run needs that does not come from the provider.
@@ -226,7 +228,7 @@ pub async fn run(
         cancellation.clone(),
         events.clone(),
         input.context.show_hidden,
-        input.context.project.clone(),
+        input.context.session.clone(),
     ));
     let request = ProviderTurn {
         connection: input.connection,

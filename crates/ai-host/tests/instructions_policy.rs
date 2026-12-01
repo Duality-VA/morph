@@ -101,7 +101,8 @@ proptest! {
             text: format!("a{injected}b"),
         };
         let context = TurnContext {
-            project: ai_host::project::ProjectSession {
+            project: None,
+            session: ai_host::project::ProjectSession {
                 drafts_root: scope(),
                 user_plugins: scope(),
                 open: None,

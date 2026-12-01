@@ -890,6 +890,24 @@ MOR-23 settled these implementation decisions (the full statements live in
 - Should the status bar show the total size of the files in the folder when
   nothing is selected?
 
+## 4.8 Plugin mode workspace
+
+In Plugin mode the assistant panel is a project workspace.
+
+- With no project open, the Panel shows the **Plugin_Landing**: a New plugin
+  button, the six fixed Starter_Prompts, and one row per plugin with its name,
+  id, origin badge (Bundled, Yours, Generated), view titles, a Draft mark, a
+  Failed state, and Open or Fork to edit.
+- Opening a project shows the **Project_Screen**: `<name> · <status>` above the
+  Chat timeline, with Save, Revert and Close project. The status is `Draft`,
+  `Saved` or `Unsaved changes`; errors are listed from the newest reload.
+- The live Draft_Plugin is offered in the view area under the project's real
+  view addresses, marked `Draft`. A Draft_Reload keeps the same address when
+  the view id still exists and otherwise chooses the first draft view, so
+  host-held template state survives.
+- A Project_Conversation is kept per project. Reopening the project loads that
+  conversation and continues it, with its Messages, Steps and Project_Events.
+
 ## 14. Related documents
 
 - [Engine specification](engine.md)

@@ -1097,6 +1097,8 @@ pub struct HistoryRow {
     pub changed_at_ms: i64,
     /// Whether the file could not be parsed.
     pub damaged: bool,
+    /// The plugin id of a Project_Conversation.
+    pub project: Option<String>,
 }
 
 /// One row of the Settings Permissions section.

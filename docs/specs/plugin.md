@@ -664,6 +664,20 @@ default explorer has no privileged path.
 - Should scraped fields be cached on disk between sessions, and where?
 - Should plugins contribute context-menu entries in a later API version?
 
+## 19. Plugin mode properties
+
+Plugin mode adds two correctness properties beside the view and runtime
+properties above.
+
+- **Property 12 (draft lifecycle).** A project takes only the designed
+  transitions: create or open produces a Draft, edits make it `Unsaved
+  changes`, Save makes it `Saved`, Revert returns it to the saved files and
+  Discard removes only the Draft_Directory. Reopening the same project restores
+  its conversation and continues the same Draft.
+- **Property 5 extension (derived ids).** `derive_id` and `fork_id` always
+  return a valid plugin id of at most 64 characters that is not already taken,
+  for any display name and any source id.
+
 ## 23. Related documents
 
 - [Engine specification](engine.md) — the data contract under the plugin API

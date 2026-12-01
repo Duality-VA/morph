@@ -282,8 +282,8 @@ pub enum Reply {
     AssistantLinksResolved(Vec<String>),
     /// One project Tool's IO finished.
     AssistantProjectIoDone {
-        /// The Turn that asked.
-        turn: view_model::assistant::TurnId,
+        /// The Turn that asked, or `None` for a Panel action.
+        turn: Option<view_model::assistant::TurnId>,
         /// The typed request that ran.
         call: ai_host::ProjectCall,
         /// What the IO produced.
@@ -298,6 +298,15 @@ pub enum Reply {
         /// The prepared Draft.
         prepared: Box<plugin_host::PreparedPlugin>,
     },
+    /// The Project_Store was read at start.
+    AssistantProjectsLoaded(crate::assistant::project::store::LoadedRecords),
+    /// A Revert finished and the Draft is ready to reload.
+    AssistantReverted {
+        /// The reloaded Draft, or why the revert failed.
+        result: std::result::Result<Box<plugin_host::PreparedPlugin>, String>,
+    },
+    /// One Project_Store record was written.
+    AssistantProjectRecordSaved,
     /// The History list the Chat_Store loaded.
     AssistantHistory(Vec<view_host::frame::assistant::HistoryRow>),
     /// A History mutation ended.

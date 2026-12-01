@@ -1,6 +1,7 @@
 //! The Draft_Plugin slot shadows its Saved_Plugin (Requirement 12.2, 12.3).
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, ProviderId, VfsPath};
 use plugin_host::{LocationEvent, Responses, Runtime, RuntimeConfig, ViewAddress, ViewChoice};
@@ -218,4 +219,95 @@ fn draft_views_are_offered_with_zero_score() {
             .map(|view| view.address.as_str())
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn draft_views_stay_offered_after_navigating_to_another_folder() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let saved_root = temp.path().join("plugins");
+    copy_plugin(&fixtures().join("scored"), &saved_root.join("scored"));
+    let draft_dir = temp.path().join("draft").join("scored");
+    draft_plugin(&draft_dir);
+    let (mut runtime, mut responses) = start(&saved_root);
+    let prepared = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
+    runtime.load_draft(prepared).expect("draft starts");
+    let _ = wait_draft_loaded(&mut runtime, &mut responses);
+
+    for name in ["one", "two"] {
+        let path = VfsPath::new(
+            ProviderId::new("test"),
+            std::env::temp_dir().join(format!("morph-draft-nav-{name}")),
+        )
+        .expect("absolute");
+        runtime.open_location(path.clone());
+        let _ = runtime.add_page(DirectoryPage {
+            path,
+            entries: Vec::new(),
+            next_cursor: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut offered = None;
+        while Instant::now() < deadline && offered.is_none() {
+            let response = next_response(&mut responses);
+            for event in runtime.observe(&response) {
+                if let LocationEvent::ViewChosen(choice) = event {
+                    offered = Some(choice.offered);
+                }
+            }
+        }
+        let offered = offered.expect("a choice");
+        assert!(
+            offered
+                .iter()
+                .any(|view| view.address.as_str() == "scored.cards"),
+            "{name}: the draft view stays offered"
+        );
+    }
+}
+
+#[test]
+fn a_failed_draft_load_keeps_the_previous_views_and_reports_it() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let saved_root = temp.path().join("plugins");
+    copy_plugin(&fixtures().join("scored"), &saved_root.join("scored"));
+    let draft_dir = temp.path().join("draft").join("scored");
+    draft_plugin(&draft_dir);
+    let (mut runtime, mut responses) = start(&saved_root);
+    let prepared = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
+    runtime.load_draft(prepared).expect("draft starts");
+    let _ = wait_draft_loaded(&mut runtime, &mut responses);
+
+    std::fs::write(draft_dir.join("init.lua"), "return { views = { nope } }").expect("break it");
+    let broken = plugin_host::prepare_plugin(&draft_dir).expect("still preparable");
+    runtime.load_draft(broken).expect("the reload starts");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let response = next_response(&mut responses);
+        for event in runtime.observe(&response) {
+            if let LocationEvent::DraftLoaded {
+                result,
+                diagnostics,
+                ..
+            } = event
+            {
+                assert!(result.is_err(), "the broken draft fails");
+                assert!(
+                    diagnostics.iter().any(|diagnostic| matches!(
+                        diagnostic.severity,
+                        plugin_host::Severity::Error
+                    )),
+                    "the failure carries a diagnostic"
+                );
+                assert!(
+                    runtime
+                        .views()
+                        .iter()
+                        .any(|view| view.address.as_str() == "scored.cards"),
+                    "the previous draft views stay on screen"
+                );
+                return;
+            }
+        }
+    }
+    panic!("the broken reload did not answer");
 }

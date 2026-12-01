@@ -42,7 +42,8 @@ fn context() -> TurnContext {
     let scope =
         VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path");
     TurnContext {
-        project: ai_host::project::ProjectSession {
+        project: None,
+        session: ai_host::project::ProjectSession {
             drafts_root: scope.clone(),
             user_plugins: scope.clone(),
             open: None,
