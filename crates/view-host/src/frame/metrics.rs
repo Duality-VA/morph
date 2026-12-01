@@ -36,8 +36,11 @@ pub const PATH_BAR_ICON: u16 = 16;
 pub const CRUMB_HEIGHT: u16 = FIELD_HEIGHT;
 /// Horizontal padding inside one breadcrumb.
 pub const CRUMB_PADDING: u16 = 6;
-/// Home and drive icon size inside a breadcrumb.
-pub const CRUMB_ICON: u16 = 14;
+/// Home and drive icon size inside a breadcrumb. The icon pack draws inside a
+/// 2 px margin of its 24-unit box, so 16 px reads as the label's cap height.
+pub const CRUMB_ICON: u16 = 16;
+/// Gap between a breadcrumb's icon and its label.
+pub const CRUMB_ICON_GAP: u16 = 6;
 /// Breadcrumb separator icon size.
 pub const CRUMB_SEPARATOR_ICON: u16 = 12;
 /// Sidebar icon size.

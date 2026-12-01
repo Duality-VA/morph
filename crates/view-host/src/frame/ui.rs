@@ -682,28 +682,39 @@ fn crumb_button<'a>(
     text_size: f32,
     last: bool,
 ) -> Element<'a, FrameMessage> {
+    let icon_size = f32::from(metrics::CRUMB_ICON);
     let mut content = Vec::new();
     if let Some(icon) = crumb_icon(crumb.kind) {
-        content.push(icon_element(
-            assets,
-            icon,
-            f32::from(metrics::CRUMB_ICON),
-            col(palette, ColorToken::TextMuted),
-        ));
+        // The icon takes the label's tone, so a current Home or drive crumb
+        // is not dimmer than its own name.
+        let tone = if last {
+            ColorToken::Text
+        } else {
+            ColorToken::TextMuted
+        };
+        content.push(
+            container(icon_element(assets, icon, icon_size, col(palette, tone)))
+                .center(Length::Fixed(icon_size))
+                .into(),
+        );
     }
-
     // No explicit colour: the label inherits the crumb style's text colour,
     // which is muted for ancestors and brightens on hover.
-    let mut label = text(crumb.label.clone()).size(text_size);
+    //
+    // Line height 1.0 in a box exactly the icon's height: the default 1.3
+    // line box adds space under the glyphs, so a label centred as a box sits
+    // visibly lower than the icon beside it.
+    let mut label = text(crumb.label.clone())
+        .size(text_size)
+        .line_height(iced::widget::text::LineHeight::Relative(1.0));
     if last {
         label = label.font(BOLD);
     }
-    content.push(label.into());
-
+    content.push(container(label).center_y(Length::Fixed(icon_size)).into());
     button(
         container(
             row(content)
-                .spacing(space(SpaceToken::Xs))
+                .spacing(f32::from(metrics::CRUMB_ICON_GAP))
                 .align_y(Alignment::Center),
         )
         .center_y(Length::Fill),
