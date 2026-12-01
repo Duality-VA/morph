@@ -235,9 +235,19 @@ fn file_name(path: &VfsPath) -> Result<&str, String> {
 
 #[cfg(test)]
 mod tests {
-    use engine_core::ProviderId;
+    use engine_core::{ProviderId, Vfs};
+    use proptest::prelude::*;
+    use std::sync::Arc;
 
     use super::*;
+
+    fn vfs() -> Arc<dyn Vfs> {
+        let platform = engine_fs_local::testing::FakePlatform::builder().build();
+        Arc::new(engine_fs_local::provider::LocalFs::new(
+            ProviderId::new("local"),
+            Arc::new(platform),
+        ))
+    }
 
     fn root() -> DraftRoot {
         DraftRoot::new(
@@ -277,5 +287,32 @@ mod tests {
                 .expect("inside")
                 .is_within(&target.dir)
         );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+
+        // Feature: plugin-mode, Property 4: Every plugin write stays inside its root
+        #[test]
+        fn every_decoded_path_is_inside_its_root(text in "[-A-Za-z0-9_./\\\\ ]{0,40}") {
+            let root = root();
+            if let Ok(relative) = PluginPath::new(&text) {
+                let path = root.path(&relative).expect("a decoded path joins");
+                prop_assert!(path.is_within(root.dir()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_file_round_trips_and_a_removal_makes_it_absent() {
+        let vfs = vfs();
+        let root = root();
+        let path = PluginPath::new("views/table.lua").expect("path");
+        root.write(&vfs, &path, b"return {}").await.expect("write");
+        assert_eq!(root.read(&vfs, &path).await.expect("read"), b"return {}");
+        let files = root.files(&vfs).await.expect("files");
+        assert!(files.iter().any(|(name, _)| name == "views/table.lua"));
+        root.remove(&vfs, &path).await.expect("remove");
+        assert!(root.read(&vfs, &path).await.is_err());
     }
 }
