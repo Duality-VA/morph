@@ -47,7 +47,10 @@ fn state(open: bool, sidebar: u16) -> FrameState {
         path,
         writability: Writability::Writable,
     });
-    state.pane.listing = ListingSummary { item_count: 1 };
+    state.pane.listing = ListingSummary {
+        item_count: 1,
+        ..Default::default()
+    };
     state.focus = FocusRegion::ViewArea;
     state.assistant = PanelState {
         open,

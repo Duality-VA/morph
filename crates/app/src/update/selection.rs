@@ -189,6 +189,7 @@ pub fn cleared(state: &mut AppState) -> Vec<Command> {
     state.selection = Selection::default();
     state.selection_sent = SelectionSummary::default();
     let mut commands = crate::assistant::update::sync_context_items(state);
+    commands.extend(measure_folders(state));
     commands.extend(apply_host_update(
         state,
         HostUpdate::Selection(SelectionSummary::default()),
@@ -259,6 +260,7 @@ pub fn send_summary(state: &mut AppState) -> Vec<Command> {
     // The assistant's list of selected entries follows every change, even one
     // that leaves the counts as they were (swapping one file for another).
     let mut commands = crate::assistant::update::sync_context_items(state);
+    commands.extend(measure_folders(state));
     let summary = summary(state);
     if summary == state.selection_sent {
         return commands;
@@ -266,6 +268,73 @@ pub fn send_summary(state: &mut AppState) -> Vec<Command> {
     state.selection_sent = summary;
     commands.extend(apply_host_update(state, HostUpdate::Selection(summary)));
     commands
+}
+
+/// Starts measuring the selected folders when the set of folders changed.
+///
+/// The counts alone cannot tell: picking a different folder keeps the
+/// summary equal, so the folder paths themselves are compared.
+fn measure_folders(state: &mut AppState) -> Vec<Command> {
+    let folders: Vec<engine_core::VfsPath> = selected_entries(state)
+        .filter(|entry| entry.kind == engine_core::EntryKind::Directory)
+        .map(|entry| entry.path.clone())
+        .collect();
+    if folders == state.measured_folders {
+        return Vec::new();
+    }
+    state.measured_folders.clone_from(&folders);
+    // Moving the generation on stops any walk that is still running.
+    let generation = state
+        .folder_size_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    if folders.is_empty() {
+        return apply_host_update(state, HostUpdate::FolderSize(None));
+    }
+    let mut commands = apply_host_update(
+        state,
+        HostUpdate::FolderSize(Some(view_host::frame::state::FolderSize::Measuring(0))),
+    );
+    commands.push(Command::MeasureFolders {
+        generation,
+        current: std::sync::Arc::clone(&state.folder_size_generation),
+        paths: folders,
+    });
+    commands
+}
+
+/// Applies a folder-size report, unless a newer walk has replaced it.
+pub fn folder_size_measured(
+    state: &mut AppState,
+    generation: u64,
+    size: view_host::frame::state::FolderSize,
+) -> Vec<Command> {
+    if generation
+        != state
+            .folder_size_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Vec::new();
+    }
+    apply_host_update(state, HostUpdate::FolderSize(Some(size)))
+}
+
+/// The selected entries of the Location and of every expanded folder.
+fn selected_entries(state: &AppState) -> impl Iterator<Item = &engine_core::Entry> {
+    let selected = &state.selection;
+    state
+        .entries
+        .location
+        .iter()
+        .chain(
+            state
+                .entries
+                .children
+                .iter()
+                .flat_map(|(_, children)| children.iter()),
+        )
+        .filter(|(id, _)| selected.contains(&ViewSessionId::from(id.clone())))
+        .map(|(_, entry)| entry)
 }
 
 /// The count, files, folders and file bytes of the selected

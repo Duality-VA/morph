@@ -49,6 +49,8 @@ pub struct Visible {
     pub children: Vec<(SessionId, Vec<StoreEntry>)>,
     /// How many location entries are visible (Requirement 9.5).
     pub item_count: u64,
+    /// The status bar's breakdown of the visible location entries.
+    pub summary: view_host::frame::state::ListingSummary,
 }
 
 /// Applies the hidden rule and the name filter to every group.
@@ -84,8 +86,19 @@ pub fn visible(
         })
         .collect();
 
+    let mut summary = view_host::frame::state::ListingSummary {
+        item_count: location.len() as u64,
+        total: entries.location.len() as u64,
+        ..Default::default()
+    };
+    for (_, entry) in &entries.location {
+        if entry.hidden && !filters.show_hidden {
+            summary.hidden += 1;
+        }
+    }
     Visible {
         item_count: location.len() as u64,
+        summary,
         location,
         children,
     }

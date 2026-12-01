@@ -69,6 +69,8 @@ pub struct FrameState {
     pub window_maximized: bool,
     /// The pointer's last known vertical position, while a bar is open.
     pub pointer_y: Option<u16>,
+    /// Whether the sidebar is collapsed to its icon rail.
+    pub sidebar_collapsed: bool,
 }
 
 impl FrameState {
@@ -95,6 +97,19 @@ impl FrameState {
             assistant: PanelState::default(),
             window_maximized: false,
             pointer_y: None,
+            sidebar_collapsed: false,
+        }
+    }
+
+    /// The sidebar's drawn width: the rail when collapsed, else the setting.
+    ///
+    /// Layout code uses this, not `settings.sidebar_width`, so the view area
+    /// and the assistant panel follow the collapse.
+    pub fn sidebar_px(&self) -> u16 {
+        if self.sidebar_collapsed {
+            crate::frame::metrics::SIDEBAR_COLLAPSED
+        } else {
+            self.settings.sidebar_width.px()
         }
     }
 
@@ -121,6 +136,8 @@ pub struct PaneState {
     pub filter: String,
     /// The path editor, when editing.
     pub path_edit: Option<PathEdit>,
+    /// The size of the selected folders, when the selection holds any.
+    pub folder_size: Option<FolderSize>,
     /// The path bar's search mode (Ctrl+F), when on.
     ///
     /// The bar shows one field instead of the breadcrumbs. Text that looks like
@@ -393,6 +410,23 @@ fn push_capped(stack: &mut Vec<LocationPath>, location: LocationPath) {
 pub struct ListingSummary {
     /// The number of visible entries.
     pub item_count: u64,
+    /// Entries in the location before the hidden rule and the filter.
+    pub total: u64,
+    /// Entries left out because they are hidden and hidden files are off.
+    pub hidden: u64,
+}
+
+/// The total size of the files inside the selected folders, measured in the
+/// background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderSize {
+    /// Still walking; the bytes counted so far.
+    Measuring(u64),
+    /// Every folder was walked.
+    Done(u64),
+    /// The walk stopped early (too many entries, or folders it could not
+    /// read), so the real size is at least this.
+    AtLeast(u64),
 }
 
 /// A summary of the current selection.
@@ -755,8 +789,8 @@ mod tests {
             },
             "Data",
         );
-        assert_eq!(drive.primary, "C:");
-        assert_eq!(drive.secondary.as_deref(), Some("Data"));
+        assert_eq!(drive.primary, "Data");
+        assert_eq!(drive.secondary.as_deref(), Some("C:"));
 
         let plain = Place::from_parts(
             PlaceKind::Drive,
@@ -767,8 +801,8 @@ mod tests {
             },
             "E:\\",
         );
-        assert_eq!(plain.primary, "E:");
-        assert_eq!(plain.secondary, None);
+        assert_eq!(plain.primary, "Local Disk");
+        assert_eq!(plain.secondary.as_deref(), Some("E:"));
     }
 
     #[cfg(unix)]

@@ -250,6 +250,9 @@ pub enum HostUpdate {
     Listing(ListingSummary),
     /// The selection changed.
     Selection(SelectionSummary),
+    /// The measured size of the selected folders changed; `None` when the
+    /// selection holds no folders.
+    FolderSize(Option<crate::frame::state::FolderSize>),
     /// The offered views changed.
     Views(Vec<ViewChoice>),
     /// The watch state changed.

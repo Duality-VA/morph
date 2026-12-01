@@ -587,7 +587,10 @@ fn frame() -> FrameState {
         path,
         writability: Writability::Writable,
     });
-    state.pane.listing = view_host::frame::state::ListingSummary { item_count: 1 };
+    state.pane.listing = view_host::frame::state::ListingSummary {
+        item_count: 1,
+        ..Default::default()
+    };
     state
 }
 

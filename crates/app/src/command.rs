@@ -103,6 +103,15 @@ pub enum Command {
         /// The cursor of the page; absent for the first page.
         cursor: Option<String>,
     },
+    /// Add up the size of every file inside the selected folders.
+    MeasureFolders {
+        /// This walk's generation.
+        generation: u64,
+        /// The current generation; the walk stops once it moves on.
+        current: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        /// The folders to walk.
+        paths: Vec<VfsPath>,
+    },
     /// One `stat` on the Async_Runtime (Requirements 5.3, 7.2).
     Stat {
         /// The path to examine.
@@ -619,6 +628,84 @@ async fn decode_thumb(
     tokio::task::spawn_blocking(move || crate::thumbs::decode(bytes, bucket))
         .await
         .map_err(|_| ThumbFailure::Decode)?
+/// Entries a folder-size walk visits before it reports "at least" and stops,
+/// so selecting a drive root does not walk the whole disk.
+const FOLDER_SIZE_ENTRY_LIMIT: u64 = 2_000_000;
+
+/// How often a running walk reports the bytes counted so far.
+const FOLDER_SIZE_PROGRESS: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Walks `paths` through the engine and reports the total file size.
+///
+/// Links are counted but never followed (the engine reports them without
+/// following), so a cycle cannot trap the walk. A folder that cannot be read
+/// is skipped and makes the result "at least". The walk stops quietly once
+/// `current` moves past `generation`, i.e. when the selection changed.
+async fn measure_folders(
+    vfs: Arc<dyn Vfs>,
+    generation: u64,
+    current: Arc<std::sync::atomic::AtomicU64>,
+    paths: Vec<VfsPath>,
+    sink: UnboundedSender<Msg>,
+) {
+    use view_host::frame::state::FolderSize;
+    let stale = || current.load(Ordering::SeqCst) != generation;
+    let mut pending = paths;
+    let mut bytes: u64 = 0;
+    let mut visited: u64 = 0;
+    let mut complete = true;
+    let mut last_report = std::time::Instant::now();
+    'walk: while let Some(folder) = pending.pop() {
+        let mut cursor = None;
+        loop {
+            if stale() {
+                return;
+            }
+            let options = engine_core::ListOptions {
+                include_hidden: true,
+                cursor,
+                ..engine_core::ListOptions::default()
+            };
+            let Ok(page) = vfs.list(&folder, options).await else {
+                complete = false;
+                break;
+            };
+            for entry in page.entries {
+                visited += 1;
+                match entry.kind {
+                    engine_core::EntryKind::Directory => pending.push(entry.path),
+                    engine_core::EntryKind::File => {
+                        bytes = bytes.saturating_add(entry.size.unwrap_or(0));
+                    }
+                    _ => {}
+                }
+            }
+            if visited >= FOLDER_SIZE_ENTRY_LIMIT {
+                complete = false;
+                break 'walk;
+            }
+            if last_report.elapsed() >= FOLDER_SIZE_PROGRESS {
+                last_report = std::time::Instant::now();
+                let _ = sink.send(Msg::Reply(Reply::FolderSize {
+                    generation,
+                    size: FolderSize::Measuring(bytes),
+                }));
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+    }
+    if stale() {
+        return;
+    }
+    let size = if complete {
+        FolderSize::Done(bytes)
+    } else {
+        FolderSize::AtLeast(bytes)
+    };
+    let _ = sink.send(Msg::Reply(Reply::FolderSize { generation, size }));
 }
 
 /// Runs one Command on the Async_Runtime and sends what it produced to `sink`.
@@ -759,6 +846,19 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     result,
                 }));
             });
+        }
+        Command::MeasureFolders {
+            generation,
+            current,
+            paths,
+        } => {
+            ctx.handle.spawn(measure_folders(
+                ctx.vfs.clone(),
+                generation,
+                current,
+                paths,
+                sink,
+            ));
         }
         Command::Stat { path, intent } => {
             ctx.handle.spawn(async move {

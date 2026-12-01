@@ -478,6 +478,12 @@ pub struct AppState {
     /// The Selection_Summary the Frame was last sent, so an unchanged
     /// selection sends nothing (Requirement 15.11).
     pub selection_sent: view_host::frame::state::SelectionSummary,
+    /// The selected folders whose size is being or was measured, so the walk
+    /// restarts only when the set of folders changes.
+    pub measured_folders: Vec<engine_core::VfsPath>,
+    /// The generation of the current folder-size walk. A walk stops as soon
+    /// as this moves on, and a reply from an older walk is ignored.
+    pub folder_size_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Engine ids the Shell will select once `Runtime::entries()` holds them
     /// (Requirement 18.6, 19.3).
     pub pending_select: Vec<engine_core::EntryId>,
@@ -543,6 +549,8 @@ impl AppState {
             issues_sent: 0,
             diagnostics_open: false,
             selection_sent: view_host::frame::state::SelectionSummary::default(),
+            measured_folders: Vec::new(),
+            folder_size_generation: std::sync::Arc::default(),
             pending_select: Vec::new(),
             settings_stored: Settings::default(),
         }

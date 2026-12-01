@@ -165,6 +165,9 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         }
         Reply::WatchEvent { generation, event } => folder::watch_event(state, generation, event),
         Reply::WatchEnded { generation } => folder::watch_ended(state, generation),
+        Reply::FolderSize { generation, size } => {
+            selection::folder_size_measured(state, generation, size)
+        }
         Reply::Stat {
             path,
             intent,

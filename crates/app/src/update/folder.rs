@@ -10,7 +10,7 @@ use engine_core::{ChangeEvent, DirectoryPage, EngineError, VfsPath};
 use plugin_host::LocationEntries;
 use view_host::template::TemplateState;
 use view_host::view_area::model::ListingPhase;
-use view_host::{HostUpdate, ListingSummary, WatchState};
+use view_host::{HostUpdate, WatchState};
 
 use crate::command::Command;
 use crate::state::{AppState, ListingProgress, WatchLife};
@@ -272,9 +272,7 @@ fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
 
     commands.extend(apply_host_update(
         state,
-        HostUpdate::Listing(ListingSummary {
-            item_count: visible.item_count,
-        }),
+        HostUpdate::Listing(visible.summary),
     ));
     // The template re-renders the cells the store changed (Requirements 11.8,
     // 21.2), and the drawer follows any new diagnostic (Requirement 12.5).

@@ -301,7 +301,10 @@ impl Example {
             path: home.clone(),
             writability: Writability::Writable,
         });
-        frame.pane.listing = ListingSummary { item_count: 4 };
+        frame.pane.listing = ListingSummary {
+            item_count: 4,
+            ..Default::default()
+        };
 
         let now = Instant::now();
         let mut view_area = ViewArea::new(now);
@@ -596,7 +599,10 @@ impl Example {
             .iter()
             .filter(|name| name_matches(name, filter))
             .count() as u64;
-        ListingSummary { item_count }
+        ListingSummary {
+            item_count,
+            ..Default::default()
+        }
     }
 
     fn refresh_listing(&self, updates: &mut Vec<HostUpdate>) {

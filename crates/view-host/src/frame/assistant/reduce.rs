@@ -911,7 +911,7 @@ pub fn layout(state: &FrameState, window: u16) -> PanelLayout {
     }
     crate::frame::assistant::state::panel_layout(
         window,
-        state.settings.sidebar_width.px(),
+        state.sidebar_px(),
         state.assistant.stored_width,
     )
 }

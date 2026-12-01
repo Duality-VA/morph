@@ -32,7 +32,10 @@ fn state() -> FrameState {
         path,
         writability: Writability::Writable,
     });
-    state.pane.listing = ListingSummary { item_count: 1 };
+    state.pane.listing = ListingSummary {
+        item_count: 1,
+        ..Default::default()
+    };
     state
 }
 

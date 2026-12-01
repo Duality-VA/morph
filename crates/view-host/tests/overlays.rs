@@ -41,7 +41,10 @@ fn frame_state() -> FrameState {
         path: path(),
         writability: Writability::Writable,
     });
-    frame.pane.listing = ListingSummary { item_count: 3 };
+    frame.pane.listing = ListingSummary {
+        item_count: 3,
+        ..Default::default()
+    };
     frame.home = Some(path());
     frame.places = vec![Place::from_parts(PlaceKind::Home, path(), "Home")];
     frame

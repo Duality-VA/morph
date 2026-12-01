@@ -127,7 +127,8 @@ pub fn sidebar_row(
         button::Style {
             background: fill.map(|rgb| background(color(rgb))),
             text_color: color(text),
-            border: Border::default(),
+            // Rounded pills, matching the toolbar buttons.
+            border: rounded(Color::TRANSPARENT, 0.0, Radius::Md),
             shadow: Shadow::default(),
             snap: true,
         }

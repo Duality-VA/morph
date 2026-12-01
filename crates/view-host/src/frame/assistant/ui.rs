@@ -71,7 +71,7 @@ pub(crate) fn body<'a, M: Clone + 'a>(
         view,
         notifications,
         panel,
-        sidebar: state.settings.sidebar_width.px(),
+        sidebar: state.sidebar_px(),
         stored_width: state.assistant.stored_width,
         rendered: PanelLayout::Closed,
         window_width: 0,
@@ -129,6 +129,7 @@ pub(crate) fn toolbar_control<'a>(
     .gap(space(SpaceToken::Xs))
     .padding(space(SpaceToken::Xs))
     .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
     .into()
 }
 
@@ -317,6 +318,51 @@ fn header<'a>(
     .height(Length::Fixed(f32::from(metrics::TOOLBAR_HEIGHT)))
     .align_y(Alignment::Center)
     .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+    .into()
+}
+
+/// The square, borderless size of a panel icon button.
+const ICON_BUTTON: f32 = 28.0;
+/// The icon size inside a panel icon button.
+const ICON_SIZE: f32 = 16.0;
+
+/// A square icon button with a tooltip naming it; `None` draws it disabled.
+fn icon_button<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    icon: IconName,
+    label: &'static str,
+    message: Option<PanelMessage>,
+    active: bool,
+) -> Element<'a, FrameMessage> {
+    let color = if message.is_none() {
+        ColorToken::TextMuted
+    } else if active {
+        ColorToken::OnSelection
+    } else {
+        ColorToken::Text
+    };
+    let button = button(
+        container(icon_element(assets, icon, ICON_SIZE, col(palette, color)))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(ICON_BUTTON))
+    .height(Length::Fixed(ICON_BUTTON))
+    .padding(Padding::from(0))
+    .style(theme::toolbar_button(palette, active))
+    .on_press_maybe(message.map(FrameMessage::Assistant));
+
+    iced::widget::tooltip(
+        button,
+        text(label).size(px(state, TextSize::Sm)),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
     .into()
 }
 
@@ -1568,6 +1614,7 @@ fn model_button<'a>(
     .gap(space(SpaceToken::Xs))
     .padding(space(SpaceToken::Xs))
     .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
     .into()
 }
 
@@ -2127,6 +2174,7 @@ fn composer<'a>(
         .gap(space(SpaceToken::Xs))
         .padding(space(SpaceToken::Xs))
         .style(theme::tooltip(palette))
+        .delay(crate::frame::metrics::TOOLTIP_DELAY)
         .into()
     };
 
@@ -2155,7 +2203,8 @@ fn composer<'a>(
     )
     .gap(space(SpaceToken::Xs))
     .padding(space(SpaceToken::Xs))
-    .style(theme::tooltip(palette));
+    .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY);
     let mut context = row![location]
         .spacing(space(SpaceToken::Xs))
         .align_y(Alignment::Center);

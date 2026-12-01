@@ -111,6 +111,13 @@ pub enum Reply {
         /// The Responses channel behind the Response_Pump.
         responses: Responses,
     },
+    /// A folder-size walk reported progress or finished.
+    FolderSize {
+        /// The walk's generation.
+        generation: u64,
+        /// The size so far, or the final size.
+        size: view_host::frame::state::FolderSize,
+    },
     /// One page of a Location listing.
     Listed {
         /// The generation the page belongs to.

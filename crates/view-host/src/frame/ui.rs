@@ -47,19 +47,12 @@ pub(crate) const BOLD: Font = Font {
     ..Font::DEFAULT
 };
 
-/// Corner radius of the window, in logical pixels. Matches Windows 11.
-const WINDOW_CORNER: f32 = 8.0;
-
-/// The corner radius to draw now: square when maximised, because a maximised
-/// window fills the screen and rounded corners would leave gaps.
-fn window_corner(state: &FrameState) -> f32 {
-    if state.window_maximized {
-        0.0
-    } else {
-        WINDOW_CORNER
-    }
+/// The radius the frame draws for its own corners: none. The window is
+/// opaque and Windows rounds its corners (see the app's window settings), so
+/// the bars stay rectangular and the system clips them.
+fn window_corner(_state: &FrameState) -> f32 {
+    0.0
 }
-
 /// Builds the whole window.
 ///
 /// The window is transparent and rounded: the title bar and the status bar
@@ -82,6 +75,32 @@ pub fn view_with_secret<'a, M: Clone + 'a>(
     view_area: Element<'a, M>,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
     secret: Option<&'a str>,
+) -> Element<'a, M> {
+    let palette = palette(state, assets);
+    let corner = window_corner(state);
+    // The window is transparent, so any widget that paints no background
+    // (the divider's hit area, gaps between rows) would show the desktop.
+    // One rounded fill behind everything closes every gap and keeps the
+    // corners outside the radius clear.
+    container(frame_content(state, assets, view_area, map))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| ContainerStyle {
+            background: Some(Background::Color(col(palette, ColorToken::Surface))),
+            border: Border {
+                radius: corner.into(),
+                ..Border::default()
+            },
+            ..ContainerStyle::default()
+        })
+        .into()
+}
+
+fn frame_content<'a, M: Clone + 'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    view_area: Element<'a, M>,
+    map: impl Fn(FrameMessage) -> M + Clone + 'a,
 ) -> Element<'a, M> {
     let palette = palette(state, assets);
 
@@ -167,15 +186,8 @@ pub fn view_with_secret<'a, M: Clone + 'a>(
         }
     }
 
-    if state.popover.is_some() {
-        let popover = popover_view(state, assets, palette).map(map);
-        stack(vec![base, popover])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    } else {
-        base
-    }
+    // Menus are drawn by their toolbar controls (see `frame::dropdown`).
+    base
 }
 
 fn palette(state: &FrameState, assets: &Assets) -> Palette {
@@ -346,6 +358,7 @@ fn caption_button<'a>(
     )
     .gap(space(SpaceToken::Xs))
     .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
     .into()
 }
 
@@ -459,9 +472,15 @@ fn toolbar_control<'a>(
         col(palette, ColorToken::Text)
     };
 
+    // The eye shows the current state: open while hidden files are shown,
+    // crossed out while they are hidden.
+    let icon = match control {
+        ToolbarControl::ShowHidden if !state.settings.show_hidden => IconName::EyeOff,
+        _ => control.icon(),
+    };
     let mut content = vec![icon_element(
         assets,
-        control.icon(),
+        icon,
         f32::from(metrics::TOOLBAR_ICON),
         color,
     )];
@@ -500,14 +519,38 @@ fn toolbar_control<'a>(
         enabled.then_some(FrameMessage::Toolbar(control)),
     );
 
-    tooltip(
+    let tip = match control {
+        ToolbarControl::ShowHidden if state.settings.show_hidden => {
+            toolbar::tooltip(control).replacen("Show hidden", "Hide hidden files", 1)
+        }
+        _ => toolbar::tooltip(control),
+    };
+    let control_element: Element<'a, FrameMessage> = tooltip(
         button,
-        text(toolbar::tooltip(control)).size(px(state, TextSize::Sm)),
+        text(tip).size(px(state, TextSize::Sm)),
         tooltip::Position::Bottom,
     )
     .gap(space(SpaceToken::Xs))
     .padding(space(SpaceToken::Xs))
     .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
+    .into();
+    // The two menu controls carry their card, so it opens under them.
+    let card = match (control, state.popover) {
+        (ToolbarControl::ViewSwitcher, Some(Popover::ViewSwitcher)) => {
+            Some(view_switcher_card(state, assets, palette))
+        }
+        (ToolbarControl::Settings, Some(Popover::Settings)) => {
+            Some(settings_card(state, assets, palette))
+        }
+        _ => return control_element,
+    };
+    crate::frame::dropdown::Dropdown::new(
+        control_element,
+        card,
+        FrameMessage::ClosePopover,
+        space(SpaceToken::Xs),
+    )
     .into()
 }
 
@@ -816,67 +859,177 @@ fn sidebar_view<'a>(
         .as_ref()
         .and_then(|location| current_place(&location.path, &state.places));
     let (homes, devices) = sections(&state.places);
+    let collapsed = state.sidebar_collapsed;
     let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
-
-    children.push(section_header(state, "PLACES", palette));
-    if homes.is_empty() {
-        children.push(empty_label(state, "No places", palette));
+    if collapsed {
+        // The rail drops the section titles; a hairline keeps the groups apart.
+        for index in &homes {
+            children.push(rail_row(
+                state,
+                assets,
+                palette,
+                *index,
+                current == Some(*index),
+            ));
+        }
+        if !homes.is_empty() && !devices.is_empty() {
+            children.push(
+                container(rule::horizontal(1).style(theme::separator(palette)))
+                    .padding(Padding::from([space(SpaceToken::Xs), 0.0]))
+                    .into(),
+            );
+        }
+        for index in &devices {
+            children.push(rail_row(
+                state,
+                assets,
+                palette,
+                *index,
+                current == Some(*index),
+            ));
+        }
     } else {
-        for index in homes {
-            children.push(place_row(
-                state,
-                assets,
-                palette,
-                index,
-                current == Some(index),
-            ));
+        children.push(section_header(state, "Places", palette, false));
+        if homes.is_empty() {
+            children.push(empty_label(state, "No places", palette));
+        } else {
+            for index in homes {
+                children.push(place_row(
+                    state,
+                    assets,
+                    palette,
+                    index,
+                    current == Some(index),
+                ));
+            }
+        }
+        if !devices.is_empty() {
+            children.push(section_header(state, "Devices", palette, true));
+            for index in devices {
+                children.push(place_row(
+                    state,
+                    assets,
+                    palette,
+                    index,
+                    current == Some(index),
+                ));
+            }
         }
     }
-
-    if !devices.is_empty() {
-        children.push(section_header(state, "DEVICES", palette));
-        for index in devices {
-            children.push(place_row(
-                state,
-                assets,
-                palette,
-                index,
-                current == Some(index),
-            ));
-        }
-    }
-
     let list = scrollable(
         column(children)
-            .spacing(space(SpaceToken::Xs))
+            .spacing(f32::from(metrics::SIDEBAR_ROW_GAP))
             .width(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill);
-
+    // The inset keeps the rounded row highlights off the window edge and the
+    // divider, so each row reads as a pill inside the sidebar.
     container(mouse_area(list).on_press(FrameMessage::RegionPressed(FocusRegion::Sidebar)))
-        .width(Length::Fixed(f32::from(state.settings.sidebar_width.px())))
+        .width(Length::Fixed(f32::from(state.sidebar_px())))
         .height(Length::Fill)
-        .padding(Padding::from(f32::from(metrics::FOCUS_RING)))
-        // No focus ring: the current place is already highlighted.
+        .padding(Padding::from(space(SpaceToken::Sm)))
         .style(panel(palette, ColorToken::Surface))
         .into()
 }
 
+/// One place on the collapsed rail: its icon and, for a drive, the drive id
+/// (`C:`). The full name is in the tooltip.
+fn rail_row<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    index: usize,
+    current: bool,
+) -> Element<'a, FrameMessage> {
+    let place = &state.places[index];
+    let (ink, icon_tone) = if current {
+        (
+            col(palette, ColorToken::OnSelection),
+            col(palette, ColorToken::OnSelection),
+        )
+    } else {
+        (
+            col(palette, ColorToken::Text),
+            col(palette, ColorToken::TextMuted),
+        )
+    };
+    let icon_size = f32::from(metrics::SIDEBAR_ICON);
+    let mut content: Vec<Element<'a, FrameMessage>> = vec![
+        container(icon_element(
+            assets,
+            place_icon(place.kind),
+            icon_size,
+            icon_tone,
+        ))
+        .center(Length::Fixed(icon_size))
+        .into(),
+    ];
+    if let Some(id) = &place.secondary {
+        content.push(
+            text(id.clone())
+                .size(px(state, TextSize::Xs))
+                .color(ink)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .into(),
+        );
+    }
+    let button = button(
+        container(
+            row(content)
+                .spacing(space(SpaceToken::Xs))
+                .align_y(Alignment::Center),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(f32::from(row_height_px(
+        state.settings.density,
+    ))))
+    .padding(Padding::from(0))
+    .style(theme::sidebar_row(palette, current))
+    .on_press(FrameMessage::PlacePressed { index });
+    let name = match &place.secondary {
+        Some(id) => format!("{} ({id})", place.primary),
+        None => place.primary.clone(),
+    };
+    tooltip(
+        button,
+        text(name).size(px(state, TextSize::Sm)),
+        tooltip::Position::Right,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
+    .into()
+}
+
+/// A section title. Its text starts where the row icons start, so the
+/// header and its rows share one left edge.
 fn section_header<'a>(
     state: &'a FrameState,
     label: &'a str,
     palette: Palette,
+    gap_above: bool,
 ) -> Element<'a, FrameMessage> {
+    let top = if gap_above {
+        space(SpaceToken::Md)
+    } else {
+        0.0
+    };
     container(
-        text(label.to_uppercase())
+        text(label)
             .size(px(state, TextSize::Xs))
             .font(BOLD)
             .color(col(palette, ColorToken::TextMuted)),
     )
-    .padding(Padding::from([0.0, space(SpaceToken::Md)]))
-    .height(Length::Fixed(f32::from(metrics::SECTION_HEADER_HEIGHT)))
-    .align_y(Alignment::Center)
+    .padding(Padding::from([0.0, f32::from(metrics::SIDEBAR_ROW_PADDING)]).top(top))
+    .height(Length::Fixed(
+        f32::from(metrics::SECTION_HEADER_HEIGHT) + top,
+    ))
+    .align_y(Alignment::End)
     .into()
 }
 
@@ -885,12 +1038,27 @@ fn empty_label<'a>(
     label: &'a str,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
-    text(label)
-        .size(px(state, TextSize::Sm))
-        .color(col(palette, ColorToken::TextMuted))
-        .into()
+    container(
+        text(label)
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::TextMuted)),
+    )
+    .padding(Padding::from([
+        0.0,
+        f32::from(metrics::SIDEBAR_ROW_PADDING),
+    ]))
+    .height(Length::Fixed(f32::from(row_height_px(
+        state.settings.density,
+    ))))
+    .align_y(Alignment::Center)
+    .into()
 }
 
+/// One place: icon, name, and an optional muted detail pushed to the right.
+///
+/// The content is centred in a fixed-height row (an Iced button would place
+/// it at the top), names never wrap, and the current place is marked by its
+/// fill alone; a bold name would change width and jog the row.
 fn place_row<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
@@ -899,56 +1067,66 @@ fn place_row<'a>(
     current: bool,
 ) -> Element<'a, FrameMessage> {
     let place = &state.places[index];
-    let primary = if current {
-        col(palette, ColorToken::OnSelection)
+    let (primary, secondary, icon_tone) = if current {
+        (
+            col(palette, ColorToken::OnSelection),
+            col(palette, ColorToken::OnSelection),
+            col(palette, ColorToken::OnSelection),
+        )
     } else {
-        col(palette, ColorToken::Text)
+        (
+            col(palette, ColorToken::Text),
+            col(palette, ColorToken::TextMuted),
+            col(palette, ColorToken::TextMuted),
+        )
     };
-    let secondary = if current {
-        col(palette, ColorToken::OnSelection)
-    } else {
-        col(palette, ColorToken::TextMuted)
-    };
-
-    let mut content: Vec<Element<'a, FrameMessage>> = vec![icon_element(
-        assets,
-        place_icon(place.kind),
-        f32::from(metrics::SIDEBAR_ICON),
-        primary,
-    )];
-
-    let mut name = text(place.primary.clone())
-        .size(px(state, TextSize::Md))
-        .color(primary);
-    if current {
-        name = name.font(BOLD);
-    }
-    content.push(name.into());
-
+    let icon_size = f32::from(metrics::SIDEBAR_ICON);
+    let mut content: Vec<Element<'a, FrameMessage>> = vec![
+        container(icon_element(
+            assets,
+            place_icon(place.kind),
+            icon_size,
+            icon_tone,
+        ))
+        .center(Length::Fixed(icon_size))
+        .into(),
+        text(place.primary.clone())
+            .size(px(state, TextSize::Sm))
+            .color(primary)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .width(Length::Fill)
+            .into(),
+    ];
     if let Some(secondary_label) = &place.secondary {
         content.push(
             text(secondary_label.clone())
                 .size(px(state, TextSize::Xs))
                 .color(secondary)
+                .wrapping(iced::widget::text::Wrapping::None)
                 .into(),
         );
     }
-
     button(
-        row(content)
-            .spacing(space(SpaceToken::Sm))
-            .align_y(Alignment::Center),
+        container(
+            row(content)
+                .spacing(space(SpaceToken::Sm))
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill)
+        .clip(true),
     )
     .width(Length::Fill)
     .height(Length::Fixed(f32::from(row_height_px(
         state.settings.density,
     ))))
-    .padding(Padding::from([0.0, space(SpaceToken::Xs)]))
+    .padding(Padding::from([
+        0.0,
+        f32::from(metrics::SIDEBAR_ROW_PADDING),
+    ]))
     .style(theme::sidebar_row(palette, current))
     .on_press(FrameMessage::PlacePressed { index })
     .into()
 }
-
 fn place_icon(kind: PlaceKind) -> IconName {
     match kind {
         PlaceKind::Home => IconName::Home,
@@ -958,6 +1136,8 @@ fn place_icon(kind: PlaceKind) -> IconName {
     }
 }
 
+/// The sidebar's edge. Dragging it resizes the sidebar, and dragging it far
+/// enough left collapses it to the icon rail (see `sidebar_snap_point`).
 fn divider_view<'a>(dragging: bool, palette: Palette) -> Element<'a, FrameMessage> {
     mouse_area(
         container(
@@ -972,191 +1152,113 @@ fn divider_view<'a>(dragging: bool, palette: Palette) -> Element<'a, FrameMessag
     .interaction(mouse::Interaction::ResizingHorizontally)
     .into()
 }
-
+/// The status bar: muted text only, no icons, chips or dividers.
+///
+/// Left: how many items the folder shows and, when something is selected, how
+/// many and how large. Right: only what needs attention while it is
+/// happening: a running operation, plugin issues, or a folder that is not
+/// updating. The height is fixed, so a changing selection never moves the bar.
 fn status_view<'a>(
     state: &'a FrameState,
-    assets: &'a Assets,
+    _assets: &'a Assets,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
     let size = px(state, TextSize::Sm);
     let muted = col(palette, ColorToken::TextMuted);
-    let mut right: Vec<Element<'a, FrameMessage>> = Vec::new();
+    let warning = col(palette, ColorToken::Warning);
+
+    let mut bar: Vec<Element<'a, FrameMessage>> = Vec::new();
+    if state.pane.location.is_some() {
+        bar.push(
+            text(status::listing_text(
+                &state.pane.listing,
+                !state.pane.filter.is_empty(),
+            ))
+            .size(size)
+            .color(muted)
+            .into(),
+        );
+    }
+    if let Some(selection) =
+        status::selection_text(&state.pane.selection, state.pane.folder_size.as_ref())
+    {
+        bar.push(text(selection).size(size).color(muted).into());
+    }
+    bar.push(Space::new().width(Length::Fill).into());
 
     if let Some(operation) = &state.operation {
-        right.push(
+        bar.push(
             text(status::operation_text(operation, state.queued_operations))
                 .size(size)
                 .color(muted)
                 .into(),
         );
-        right.push(
+        bar.push(
             progress_bar(0.0..=100.0, operation_progress(operation))
                 .length(Length::Fixed(80.0))
                 .girth(Length::Fixed(4.0))
                 .style(theme::progress(palette))
                 .into(),
         );
-        right.push(
+        bar.push(
             container(
-                button(icon_element(
-                    assets,
-                    IconName::Close,
-                    f32::from(metrics::STATUS_ICON),
-                    muted,
-                ))
-                .padding(Padding::from(2))
-                .style(theme::toolbar_button(palette, false))
-                .on_press(FrameMessage::CancelOperation),
+                button(text("Cancel").size(size).color(muted))
+                    .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+                    .style(theme::toolbar_button(palette, false))
+                    .on_press(FrameMessage::CancelOperation),
             )
             .id(widget::Id::new(CANCEL_OPERATION_ID))
             .into(),
         );
     }
-
     if let Some(note) = &state.status_note {
-        right.push(text(note.text.clone()).size(size).color(muted).into());
+        bar.push(text(note.text.clone()).size(size).color(muted).into());
     }
 
     if let Some(scrape) = &state.scrape
         && let Some(text_value) = status::scrape_text(scrape)
     {
-        right.push(text(text_value).size(size).color(muted).into());
+        bar.push(text(text_value).size(size).color(muted).into());
     }
 
     if let Some(issues) = status::issues_text(state.plugin_issues) {
-        right.push(
-            button(
-                text(issues)
-                    .size(size)
-                    .color(col(palette, ColorToken::Warning)),
-            )
-            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-            .style(theme::issues_badge(palette))
-            .on_press(FrameMessage::OpenDiagnostics)
-            .into(),
+        bar.push(
+            button(text(issues).size(size).color(warning))
+                .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+                .style(theme::issues_badge(palette))
+                .on_press(FrameMessage::OpenDiagnostics)
+                .into(),
         );
     }
-
-    if let Some((label, reason)) = status::watch_indicator(&state.pane.watch) {
-        if matches!(state.pane.watch, WatchState::Live) {
-            right.push(status_dot(col(palette, ColorToken::Success)));
-            right.push(text(label).size(size).color(muted).into());
-        } else {
-            let item = row![
-                icon_element(
-                    assets,
-                    IconName::Warning,
-                    f32::from(metrics::STATUS_ICON),
-                    col(palette, ColorToken::Warning),
-                ),
-                text(label).size(size).color(muted),
-            ]
-            .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::Center);
-
-            right.push(match reason {
-                Some(reason) => tooltip(item, text(reason).size(size), tooltip::Position::Top)
-                    .gap(space(SpaceToken::Xs))
-                    .padding(space(SpaceToken::Xs))
-                    .style(theme::tooltip(palette))
-                    .into(),
-                None => item.into(),
-            });
-        }
+    // "Live" is the normal case and says nothing; only the failure shows.
+    if let Some((label, reason)) = status::watch_indicator(&state.pane.watch)
+        && !matches!(state.pane.watch, WatchState::Live)
+    {
+        let item = text(label).size(size).color(warning);
+        bar.push(match reason {
+            Some(reason) => tooltip(item, text(reason).size(size), tooltip::Position::Top)
+                .gap(space(SpaceToken::Xs))
+                .padding(space(SpaceToken::Xs))
+                .style(theme::tooltip(palette))
+                .delay(crate::frame::metrics::TOOLTIP_DELAY)
+                .into(),
+            None => item.into(),
+        });
     }
-
-    let mut bar: Vec<Element<'a, FrameMessage>> = vec![
-        text(status::left_text(
-            &state.pane.listing,
-            &state.pane.selection,
-        ))
-        .size(size)
-        .color(muted)
-        .into(),
-    ];
-    if !right.is_empty() {
-        bar.push(Space::new().width(Length::Fill).into());
-        bar.extend(right);
-    }
-
-    let content = container(
-        row(bar)
-            .spacing(space(SpaceToken::Sm))
-            .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
-            .height(Length::Fixed(f32::from(
-                metrics::STATUS_BAR_HEIGHT.saturating_sub(1),
-            )))
-            .align_y(Alignment::Center),
-    );
 
     container(
-        column![
-            rule::horizontal(1.0).style(theme::separator(palette)),
-            content,
-        ]
-        .width(Length::Fill),
+        row(bar)
+            .spacing(space(SpaceToken::Lg))
+            .padding(Padding::from([0.0, space(SpaceToken::Md)]))
+            .height(Length::Fixed(f32::from(metrics::STATUS_BAR_HEIGHT)))
+            .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .style(theme::status_bar(palette, window_corner(state)))
     .into()
 }
-
-fn status_dot<'a>(color: Color) -> Element<'a, FrameMessage> {
-    container(
-        Space::new()
-            .width(Length::Fixed(8.0))
-            .height(Length::Fixed(8.0)),
-    )
-    .style(move |_| ContainerStyle {
-        background: Some(Background::Color(color)),
-        border: Border {
-            radius: 4.0.into(),
-            ..Border::default()
-        },
-        ..ContainerStyle::default()
-    })
-    .into()
-}
-
 fn operation_progress(operation: &OperationStatus) -> f32 {
     status::operation_percentage(operation).map_or(0.0, |percentage| percentage as f32)
-}
-
-fn popover_view<'a>(
-    state: &'a FrameState,
-    assets: &'a Assets,
-    palette: Palette,
-) -> Element<'a, FrameMessage> {
-    let card = match state.popover {
-        Some(Popover::Settings) => settings_card(state, assets, palette),
-        Some(Popover::ViewSwitcher) => view_switcher_card(state, assets, palette),
-        None => return Space::new().into(),
-    };
-
-    let dismiss = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-        .on_press(FrameMessage::ClosePopover);
-
-    // Presses on the card's own background must be consumed here; otherwise
-    // they fall through to the dismiss layer underneath and close the card.
-    let card: Element<'a, FrameMessage> =
-        mouse_area(card).on_press(FrameMessage::ConsumePress).into();
-
-    let anchored = container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::End)
-        .align_y(Alignment::Start)
-        .padding(Padding {
-            top: f32::from(metrics::TOOLBAR_HEIGHT) + space(SpaceToken::Xs),
-            right: space(SpaceToken::Sm),
-            bottom: 0.0,
-            left: 0.0,
-        });
-
-    stack(vec![dismiss.into(), anchored.into()])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }
 
 fn settings_card<'a>(

@@ -3,7 +3,8 @@
 use view_model::format::{count, group_digits, size};
 
 use crate::frame::state::{
-    ListingSummary, OperationLabel, OperationStatus, ScrapeStatus, SelectionSummary, WatchState,
+    FolderSize, ListingSummary, OperationLabel, OperationStatus, ScrapeStatus, SelectionSummary,
+    WatchState,
 };
 
 /// The left-hand status text: item count and selection details.
@@ -47,6 +48,59 @@ pub fn open_with_text(entry_name: &str, display: &str) -> String {
     format!("Opening {entry_name} in {display}")
 }
 
+const DOT: &str = " \u{2022} ";
+
+/// How many items the folder shows; while a filter is on, how many of the
+/// folder's visible-by-rule entries match it.
+pub fn listing_text(listing: &ListingSummary, filtering: bool) -> String {
+    if filtering {
+        let candidates = listing.total.saturating_sub(listing.hidden);
+        format!(
+            "{} of {} match",
+            group_digits(listing.item_count),
+            group_digits(candidates)
+        )
+    } else {
+        count(listing.item_count, "item")
+    }
+}
+
+/// The selection: how many items and their total size.
+///
+/// Files are summed at once. Folders are measured in the background, so
+/// while that runs the size reads "calculating", a walk cut short reads
+/// "at least …", and the figure is the files plus everything inside the
+/// folders.
+pub fn selection_text(
+    selection: &SelectionSummary,
+    folder_size: Option<&FolderSize>,
+) -> Option<String> {
+    if selection.count == 0 {
+        return None;
+    }
+    let mut text = format!("{} selected", count(selection.count, "item"));
+    let size_text = if selection.folders == 0 {
+        (selection.files > 0).then(|| size(selection.file_bytes))
+    } else {
+        match folder_size {
+            None => None,
+            Some(FolderSize::Measuring(bytes)) => Some(if *bytes == 0 && selection.files == 0 {
+                "calculating\u{2026}".to_owned()
+            } else {
+                format!("{}\u{2026}", size(selection.file_bytes + bytes))
+            }),
+            Some(FolderSize::Done(bytes)) => Some(size(selection.file_bytes + bytes)),
+            Some(FolderSize::AtLeast(bytes)) => {
+                Some(format!("at least {}", size(selection.file_bytes + bytes)))
+            }
+        }
+    };
+    if let Some(size_text) = size_text {
+        text.push_str(DOT);
+        text.push_str(&size_text);
+    }
+    Some(text)
+}
 /// The running-operation text.
 pub fn operation_text(operation: &OperationStatus, queued: u32) -> String {
     let verb = match operation.kind {
@@ -115,7 +169,10 @@ mod tests {
 
     #[test]
     fn left_text_without_a_selection() {
-        let listing = ListingSummary { item_count: 42 };
+        let listing = ListingSummary {
+            item_count: 42,
+            ..Default::default()
+        };
         let selection = SelectionSummary::default();
 
         assert_eq!(left_text(&listing, &selection), "42 items");
@@ -123,7 +180,10 @@ mod tests {
 
     #[test]
     fn left_text_with_files_and_folders() {
-        let listing = ListingSummary { item_count: 42 };
+        let listing = ListingSummary {
+            item_count: 42,
+            ..Default::default()
+        };
         let selection = SelectionSummary {
             count: 3,
             files: 2,
@@ -139,7 +199,10 @@ mod tests {
 
     #[test]
     fn left_text_with_files_only_or_folders_only() {
-        let listing = ListingSummary { item_count: 1 };
+        let listing = ListingSummary {
+            item_count: 1,
+            ..Default::default()
+        };
         let files = SelectionSummary {
             count: 1,
             files: 1,

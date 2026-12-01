@@ -288,26 +288,16 @@ impl App {
         }
     }
 
-    /// The application style: a clear background so the frame's rounded corners
-    /// show through, and an opaque one when maximised.
+    /// The application style: the theme's own background.
     ///
-    /// A maximised window has square corners (`window_corner`), so clearing
-    /// clear gains nothing there and only lets the desktop show through if a
-    /// present lands before the frame is drawn, which is what made a maximised
-    /// window flicker transparent. Clearing the theme background instead shows
-    /// the window colour in that moment.
+    /// The window is opaque, so this is only what shows for a moment before
+    /// the first frame is drawn.
     fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
-        let background_color = if self.state.frame.window_maximized {
-            theme.palette().background
-        } else {
-            iced::Color::TRANSPARENT
-        };
         iced::theme::Style {
-            background_color,
+            background_color: theme.palette().background,
             text_color: theme.palette().text,
         }
     }
-
     /// The window theme, from the display settings and the platform mode.
     fn theme(&self) -> iced::Theme {
         let mode = self
@@ -437,8 +427,11 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
         min_size: Some(view_host::frame::metrics::MIN_WINDOW.into()),
         // Morph draws its own title bar; see iew_host::frame::ui.
         decorations: false,
-        // The rounded frame needs the corners outside it to show the desktop.
-        transparent: true,
+        // Opaque on purpose. A transparent surface let the desktop show
+        // through the whole window once it was maximised, so the rounded
+        // corners come from Windows instead (`window_platform_specific`).
+        transparent: false,
+        platform_specific: window_platform_specific(),
         ..Default::default()
     })
     .exit_on_close_request(false)
@@ -452,4 +445,20 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
         runtime.shutdown_timeout(crate::update::teardown::Budget::default().runtime);
     }
     outcome
+}
+
+/// Windows 11 rounds the corners of an undecorated window when asked, and
+/// squares them again when it is maximised. Other platforms keep the default.
+fn window_platform_specific() -> iced::window::settings::PlatformSpecific {
+    #[cfg(windows)]
+    {
+        iced::window::settings::PlatformSpecific {
+            corner_preference: iced::window::settings::platform::CornerPreference::Round,
+            ..Default::default()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Default::default()
+    }
 }

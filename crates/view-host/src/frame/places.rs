@@ -8,18 +8,40 @@ pub use crate::frame::state::{Place, PlaceKind};
 
 impl Place {
     /// Builds a place from its parts.
+    ///
+    /// Every drive reads the same way: its label (or a generic name by kind
+    /// when it has none) as the name, and the drive id such as `C:` as the
+    /// muted detail. The engine passes the path as `display_name` when a
+    /// volume has no label, so that case gets the fallback name.
     pub fn from_parts(kind: PlaceKind, path: LocationPath, display_name: &str) -> Self {
-        let primary = match kind {
-            PlaceKind::Home => "Home".to_owned(),
-            _ if path.segments.is_empty() => path.root.clone(),
-            _ => display_name.to_owned(),
-        };
-        let secondary = if display_name != primary && display_name != path.display_string() {
-            Some(display_name.to_owned())
+        if kind == PlaceKind::Home {
+            return Self {
+                kind,
+                path,
+                primary: "Home".to_owned(),
+                secondary: None,
+            };
+        }
+        if !path.segments.is_empty() {
+            return Self {
+                kind,
+                primary: display_name.to_owned(),
+                path,
+                secondary: None,
+            };
+        }
+        let label = display_name.trim();
+        let unlabelled = label.is_empty()
+            || label == path.display_string()
+            || label == path.root
+            || label.trim_end_matches(['\\', '/']) == path.root.trim_end_matches(['\\', '/']);
+        let primary = if unlabelled {
+            fallback_name(kind).to_owned()
         } else {
-            None
+            label.to_owned()
         };
-
+        let id = path.root.trim_end_matches('\\').to_owned();
+        let secondary = (!id.is_empty()).then_some(id);
         Self {
             kind,
             path,
@@ -27,7 +49,6 @@ impl Place {
             secondary,
         }
     }
-
     /// Builds a place from an engine root.
     pub fn from_root(root: &Root, style: PathStyle) -> Self {
         Self::from_parts(
@@ -38,6 +59,16 @@ impl Place {
     }
 }
 
+/// The name of a volume that has no label, as Windows Explorer words it.
+fn fallback_name(kind: PlaceKind) -> &'static str {
+    match kind {
+        PlaceKind::Home => "Home",
+        PlaceKind::Filesystem => "File System",
+        PlaceKind::Drive => "Local Disk",
+        PlaceKind::Removable => "Removable Disk",
+        PlaceKind::Network => "Network Drive",
+    }
+}
 /// The PLACES and DEVICES section indices, preserving engine order.
 pub fn sections(places: &[Place]) -> (Vec<usize>, Vec<usize>) {
     let mut homes = Vec::new();
@@ -100,36 +131,36 @@ mod tests {
                 PlaceKind::Filesystem,
                 location(PathStyle::Unix, "/", &[]),
                 "/",
-                "/",
-                None,
+                "File System",
+                Some("/"),
             ),
             (
                 PlaceKind::Drive,
                 location(PathStyle::Windows, "C:", &[]),
                 "Data",
-                "C:",
-                Some("Data"),
+                "Data",
+                Some("C:"),
             ),
             (
                 PlaceKind::Drive,
                 location(PathStyle::Windows, "E:", &[]),
                 "E:\\",
-                "E:",
-                None,
+                "Local Disk",
+                Some("E:"),
             ),
             (
                 PlaceKind::Removable,
                 location(PathStyle::Windows, "F:", &[]),
                 "USB",
-                "F:",
-                Some("USB"),
+                "USB",
+                Some("F:"),
             ),
             (
                 PlaceKind::Network,
                 location(PathStyle::Windows, "Z:", &[]),
                 "Z:\\",
-                "Z:",
-                None,
+                "Network Drive",
+                Some("Z:"),
             ),
         ];
 

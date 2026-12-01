@@ -4,6 +4,7 @@ pub mod assistant;
 pub mod breadcrumbs;
 pub mod diagnostics;
 pub mod dialog;
+pub mod dropdown;
 pub mod keymap;
 pub mod message;
 pub mod metrics;

@@ -9,7 +9,7 @@ pub const CAPTION_BUTTON_WIDTH: u16 = 46;
 /// Path-bar height in logical pixels.
 pub const PATH_BAR_HEIGHT: u16 = 42;
 /// Status-bar height in logical pixels.
-pub const STATUS_BAR_HEIGHT: u16 = 28;
+pub const STATUS_BAR_HEIGHT: u16 = 32;
 /// Minimum window size in logical pixels.
 pub const MIN_WINDOW: (f32, f32) = (900.0, 560.0);
 /// Default window size in logical pixels.
@@ -43,6 +43,11 @@ pub const CRUMB_ICON: u16 = 16;
 pub const CRUMB_ICON_GAP: u16 = 6;
 /// Breadcrumb separator icon size.
 pub const CRUMB_SEPARATOR_ICON: u16 = 12;
+/// Horizontal padding inside a sidebar row; section headers use it too, so
+/// their text lines up with the row icons.
+pub const SIDEBAR_ROW_PADDING: u16 = 8;
+/// Vertical gap between sidebar rows.
+pub const SIDEBAR_ROW_GAP: u16 = 2;
 /// Sidebar icon size.
 pub const SIDEBAR_ICON: u16 = 16;
 /// Status-bar icon size.
@@ -55,11 +60,17 @@ pub const TOOLBAR_SEPARATOR_WIDTH: u16 = 1;
 pub const TOOLBAR_SEPARATOR_HEIGHT: u16 = 16;
 /// Toolbar group separator margin on each side.
 pub const TOOLBAR_SEPARATOR_MARGIN: u16 = 6;
+/// How long the pointer must rest on a control before its tooltip shows.
+/// Long enough that tooltips stay out of the way while moving around and
+/// only appear when someone stops to wonder what a control does.
+pub const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 /// Focus ring width.
 pub const FOCUS_RING: u16 = 2;
 /// Minimum sidebar width.
 pub const SIDEBAR_MIN: u16 = 160;
 /// Maximum sidebar width.
 pub const SIDEBAR_MAX: u16 = 360;
+/// Collapsed sidebar width: the icon rail.
+pub const SIDEBAR_COLLAPSED: u16 = 64;
 /// Default sidebar width.
 pub const SIDEBAR_DEFAULT: u16 = 220;

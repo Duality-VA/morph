@@ -181,10 +181,16 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.sidebar_dragging = true;
             Vec::new()
         }
+        // Dragging the divider past the snap point collapses the sidebar to
+        // its rail; dragging back out expands it. The stored width only
+        // changes while expanded, so expanding restores the last width.
         FrameMessage::CursorMoved { x } => {
             if state.sidebar_dragging {
-                state.settings.sidebar_width =
-                    sidebar_width_for_cursor(x, state.settings.sidebar_width);
+                state.sidebar_collapsed = x < sidebar_snap_point();
+                if !state.sidebar_collapsed {
+                    state.settings.sidebar_width =
+                        sidebar_width_for_cursor(x, state.settings.sidebar_width);
+                }
             }
             Vec::new()
         }
@@ -380,15 +386,24 @@ fn reduce_toolbar(state: &mut FrameState, control: ToolbarControl) -> Vec<Effect
         ToolbarControl::Paste => action(state, ToolbarControl::Paste, HostRequest::Paste),
         ToolbarControl::Rename => action(state, ToolbarControl::Rename, HostRequest::Rename),
         ToolbarControl::Delete => action(state, ToolbarControl::Delete, HostRequest::Trash),
+        // Pressing the control of the open menu closes it, as a menu button does.
         ToolbarControl::ViewSwitcher => {
-            state.popover = Some(Popover::ViewSwitcher);
+            state.popover = toggle_popover(state.popover, Popover::ViewSwitcher);
             Vec::new()
         }
         ToolbarControl::ShowHidden => toggle_hidden(state),
         ToolbarControl::Settings => {
-            state.popover = Some(Popover::Settings);
+            state.popover = toggle_popover(state.popover, Popover::Settings);
             Vec::new()
         }
+    }
+}
+
+fn toggle_popover(open: Option<Popover>, pressed: Popover) -> Option<Popover> {
+    if open == Some(pressed) {
+        None
+    } else {
+        Some(pressed)
     }
 }
 
@@ -488,6 +503,15 @@ fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
         }
         EscapeAction::Nothing => Vec::new(),
     }
+}
+
+/// The divider position below which the sidebar collapses: halfway between
+/// the rail and the narrowest expanded sidebar, so the snap goes to whichever
+/// width the pointer is nearer.
+pub fn sidebar_snap_point() -> f32 {
+    (f32::from(crate::frame::metrics::SIDEBAR_COLLAPSED)
+        + f32::from(crate::frame::metrics::SIDEBAR_MIN))
+        / 2.0
 }
 
 /// Whether search text should be treated as an address rather than a filter.
@@ -689,6 +713,7 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
             state.pane.path_edit = None;
             state.pane.search = None;
             state.pane.selection = SelectionSummary::default();
+            state.pane.folder_size = None;
         }
         HostUpdate::PathRejected { reason } => {
             if let Some(edit) = state.pane.path_edit.as_mut() {
@@ -701,6 +726,7 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
         }
         HostUpdate::Listing(listing) => state.pane.listing = listing,
         HostUpdate::Selection(selection) => state.pane.selection = selection,
+        HostUpdate::FolderSize(size) => state.pane.folder_size = size,
         HostUpdate::Views(views) => state.pane.views = views,
         HostUpdate::Watch(watch) => state.pane.watch = watch,
         HostUpdate::Clipboard(clipboard) => state.clipboard = clipboard,
@@ -1805,7 +1831,10 @@ mod tests {
         let mut state = state();
         reduce(
             &mut state,
-            FrameMessage::Host(HostUpdate::Listing(ListingSummary { item_count: 7 })),
+            FrameMessage::Host(HostUpdate::Listing(ListingSummary {
+                item_count: 7,
+                ..Default::default()
+            })),
         );
         assert_eq!(state.pane.listing.item_count, 7);
 
