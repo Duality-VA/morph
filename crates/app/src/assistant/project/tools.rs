@@ -1028,7 +1028,7 @@ async fn ensure_saved_dir(
         .map_err(|error| error.to_string())
 }
 
-async fn folder_files(vfs: &Arc<dyn Vfs>, dir: &VfsPath) -> Vec<(String, Vec<u8>)> {
+pub(crate) async fn folder_files(vfs: &Arc<dyn Vfs>, dir: &VfsPath) -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
     for name in ["plugin.toml", "init.lua", "README.md"] {
         let path = match dir.join(name) {

@@ -26,6 +26,7 @@ scrape = {
 <!-- limit: view.max_fields -->16
 <!-- limit: scrape.entry_ms -->20
 <!-- limit: scrape.max_entries -->5000
+<!-- limit: scrape.max_entries -->5000
 
 A folder entry can be scraped too: `wants` receives it like any entry, and `run`
 can page its children with `fs.list`.

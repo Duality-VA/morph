@@ -9,6 +9,7 @@ pub mod draft_io;
 pub mod events;
 pub mod hash;
 pub mod manifest;
+pub mod save;
 pub mod starters;
 pub mod store;
 pub mod tools;
