@@ -52,12 +52,38 @@ pub struct LocationEntries {
 use crate::view::{OfferedView, ViewAddress, ViewInfo};
 use view_model::value::FieldSet;
 
+/// What one Preview_Worker needs from the open Location_Session.
+#[derive(Clone)]
+pub(crate) struct PreviewInputs {
+    pub(crate) session: LocationSessionId,
+    pub(crate) location: LocationSnapshot,
+    pub(crate) sample: Vec<EntryRecord>,
+    pub(crate) snapshot: Box<DataSnapshot>,
+    pub(crate) entries: Vec<(SessionId, EntryRecord)>,
+}
+
 /// What a Caller call reported about the open Location_Session.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum LocationEvent {
     /// Every registered view has a score; the choice below is current.
     ViewChosen(crate::view::ViewChoice),
+    /// A Draft_Plugin finished loading (Requirement 12.1).
+    DraftLoaded {
+        /// The plugin whose draft loaded.
+        plugin: PluginId,
+        /// Its views, or why the load failed.
+        result: Result<Vec<ViewInfo>, RuntimeError>,
+        /// The draft's diagnostics.
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// A Preview_Worker finished (Requirement 12.7).
+    PreviewDone {
+        /// The job's ticket.
+        ticket: crate::preview::PreviewTicket,
+        /// What the job produced.
+        outcome: crate::preview::PreviewOutcome,
+    },
     /// A View_Instance produced a ViewNode.
     Rendered(RenderedView),
     /// A View_Instance failed.
@@ -808,6 +834,14 @@ impl Runtime {
         if self.take_addition(&response.plugin, response.seq) {
             return self.report_plugin_added(response);
         }
+        if response.slot == crate::protocol::Slot::Draft
+            && self.take_draft_addition(&response.plugin, response.seq)
+        {
+            return self.report_draft_loaded(response);
+        }
+        if response.slot == crate::protocol::Slot::Preview {
+            return self.handle_preview_response(response);
+        }
 
         let Some(session_id) = self.location.session.as_ref().map(|session| session.id) else {
             return Vec::new();
@@ -1007,6 +1041,48 @@ impl Runtime {
         events
     }
 
+    /// The inputs a Preview_Worker needs, when a Location_Session is open.
+    pub(crate) fn preview_inputs(&self) -> Option<PreviewInputs> {
+        let session = self.location.session.as_ref()?;
+        let snapshot = session.snapshot(&self.location.filters, &self.location.selection);
+        let mut entries: Vec<(SessionId, EntryRecord)> = session
+            .visible_records(&self.location.filters)
+            .into_iter()
+            .take(crate::limits::DEFINITION_MAX_NODES)
+            .collect();
+        if entries.is_empty() {
+            entries = Vec::new();
+        }
+        Some(PreviewInputs {
+            session: session.id,
+            location: session.location(),
+            sample: session.sample.clone(),
+            snapshot: Box::new(snapshot),
+            entries,
+        })
+    }
+
+    /// Reports one Draft_Plugin's load result and rescores the open Location.
+    fn report_draft_loaded(&mut self, response: &Response) -> Vec<LocationEvent> {
+        let plugin = response.plugin.clone();
+        let result = match &response.result {
+            Ok(Reply::Loaded) => Ok(self.plugin_views(&plugin)),
+            Ok(_) => Err(protocol(
+                &plugin,
+                "the draft Load request answered with an unexpected reply",
+            )),
+            Err(error) => Err(error.clone()),
+        };
+        let diagnostics = self.diagnostics(&plugin).unwrap_or_default();
+        let mut events = vec![LocationEvent::DraftLoaded {
+            plugin: plugin.clone(),
+            result,
+            diagnostics,
+        }];
+        events.extend(self.rescore_plugin(&plugin));
+        events
+    }
+
     fn start_scoring(&mut self) -> Vec<LocationEvent> {
         let Some(session) = self.location.session.as_ref() else {
             return Vec::new();
@@ -1029,7 +1105,7 @@ impl Runtime {
         let mut pending = BTreeSet::new();
         for plugin in plugins {
             if matches!(self.status(&plugin), LoadStatus::Loaded)
-                && let Ok(seq) = self.send(&plugin, Request::Matches(request.clone()))
+                && let Ok(seq) = self.send_routed(&plugin, Request::Matches(request.clone()))
             {
                 self.location.matches.insert(plugin.clone(), seq);
                 pending.insert(plugin);
@@ -1072,7 +1148,7 @@ impl Runtime {
         let mut expected = false;
         if has_views
             && matches!(self.status(plugin), LoadStatus::Loaded)
-            && let Ok(seq) = self.send(plugin, Request::Matches(request))
+            && let Ok(seq) = self.send_routed(plugin, Request::Matches(request))
         {
             self.location.matches.insert(plugin.clone(), seq);
             if self
@@ -1475,7 +1551,7 @@ impl Runtime {
             location: session.location(),
             sample: session.sample.clone(),
         };
-        if let Ok(seq) = self.send(&plugin, Request::Init(request)) {
+        if let Ok(seq) = self.send_routed(&plugin, Request::Init(request)) {
             self.pending.insert(
                 (plugin, seq),
                 Pending {
@@ -1499,7 +1575,7 @@ impl Runtime {
         }
         let id = instance.id;
         let plugin = instance.address.plugin().clone();
-        let seq = match self.send(&plugin, Request::Render(RenderRequest { instance: id })) {
+        let seq = match self.send_routed(&plugin, Request::Render(RenderRequest { instance: id })) {
             Ok(seq) => seq,
             Err(_) => return Vec::new(),
         };
@@ -1900,7 +1976,7 @@ impl Runtime {
             consecutive_failures,
             runs_left,
         };
-        if let Ok(seq) = self.send(&plugin, Request::Scrape(batch)) {
+        if let Ok(seq) = self.send_routed(&plugin, Request::Scrape(batch)) {
             self.pending.insert(
                 (plugin, seq),
                 Pending {

@@ -176,7 +176,7 @@ pub(crate) fn choose(
         .iter()
         .filter_map(|info| {
             let score = scores.get(&info.address).copied().unwrap_or(0.0);
-            (score > 0.0).then(|| OfferedView {
+            (score > 0.0 || info.draft).then(|| OfferedView {
                 address: info.address.clone(),
                 score,
             })
@@ -243,6 +243,7 @@ mod tests {
             address,
             title: "T".to_owned(),
             icon: view_model::icon::IconName::Views,
+            draft: false,
         }
     }
 

@@ -101,6 +101,8 @@ pub struct ViewInfo {
     pub title: String,
     /// The host icon name.
     pub icon: view_model::icon::IconName,
+    /// Whether this view belongs to the Draft_Plugin.
+    pub draft: bool,
 }
 
 /// One View that scored above zero for the open Location_Session.

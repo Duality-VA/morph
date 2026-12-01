@@ -380,6 +380,7 @@ fn validate_view(
             address,
             title,
             icon,
+            draft: false,
         },
         matches,
         init,

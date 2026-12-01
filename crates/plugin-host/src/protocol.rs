@@ -20,7 +20,7 @@ use crate::session::LocationSessionId;
 use crate::view::ViewAddress;
 
 /// A strictly increasing per-plugin request number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Seq(u64);
 
 impl Seq {

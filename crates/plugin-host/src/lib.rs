@@ -37,6 +37,7 @@ pub mod limits;
 pub mod location;
 pub mod manifest;
 mod model;
+pub mod preview;
 mod projection;
 pub mod protocol;
 pub mod runtime;

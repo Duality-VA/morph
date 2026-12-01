@@ -3,7 +3,7 @@
 //! Why this file exists: callers need one owned handle that starts, tracks, reloads and shuts down every plugin.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -198,7 +198,7 @@ pub(crate) struct Shared {
     pub(crate) status_changed: Condvar,
     /// The current worker generation per plugin. A worker whose generation is
     /// older than this one must not write status or views.
-    pub(crate) generations: Mutex<BTreeMap<PluginId, u64>>,
+    pub(crate) generations: Mutex<BTreeMap<crate::protocol::PluginKey, u64>>,
     pub(crate) diagnostics: Arc<Mutex<DiagnosticStore>>,
     pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
     pub(crate) views: Mutex<BTreeMap<PluginId, Vec<crate::view::ViewInfo>>>,
@@ -314,15 +314,24 @@ pub(crate) fn duplicate_decision(
     }
 }
 
-struct Worker {
-    sender: Sender<Message>,
-    join: Option<JoinHandle<()>>,
+pub(crate) struct Worker {
+    pub(crate) sender: Sender<Message>,
+    pub(crate) join: Option<JoinHandle<()>>,
+}
+
+/// One project's Draft_Plugin, loaded beside its Saved_Plugin (OD-1).
+struct DraftSlot {
+    worker: Worker,
+    /// The Saved_Plugin's views, restored when the draft unloads.
+    saved_views: Vec<ViewInfo>,
+    /// The Saved_Plugin's status, restored when the draft unloads.
+    saved_status: LoadStatus,
 }
 
 /// A replaced worker that received `Shutdown` and was not awaited yet.
-struct RetiredWorker {
-    plugin: PluginId,
-    join: JoinHandle<()>,
+pub(crate) struct RetiredWorker {
+    pub(crate) plugin: PluginId,
+    pub(crate) join: JoinHandle<()>,
 }
 
 /// The plugin runtime: one worker per loaded plugin.
@@ -331,13 +340,27 @@ pub struct Runtime {
     plugins: Vec<PluginMeta>,
     workers: BTreeMap<PluginId, Worker>,
     /// Workers replaced at runtime, retained so shutdown can join them.
-    retired: Vec<RetiredWorker>,
+    pub(crate) retired: Vec<RetiredWorker>,
     /// The configuration this runtime started with, reused for added plugins.
-    config: RuntimeConfig,
-    responses: UnboundedSender<Response>,
-    seqs: BTreeMap<crate::protocol::PluginKey, u64>,
+    pub(crate) config: RuntimeConfig,
+    pub(crate) responses: UnboundedSender<Response>,
+    pub(crate) seqs: BTreeMap<crate::protocol::PluginKey, u64>,
     /// The outstanding `Load` Sequence_Number of each runtime-added plugin.
     additions: BTreeMap<PluginId, Seq>,
+    /// The Draft_Plugin of each open project, beside its Saved_Plugin.
+    drafts: BTreeMap<PluginId, DraftSlot>,
+    /// The outstanding draft `Load` Sequence_Number of each plugin.
+    draft_additions: BTreeMap<PluginId, Seq>,
+    /// The Preview_Workers running or queued.
+    pub(crate) previews: BTreeMap<crate::preview::PreviewTicket, crate::preview::PreviewRun>,
+    /// Preview jobs waiting for the one running worker.
+    pub(crate) preview_queue: VecDeque<(
+        crate::preview::PreviewTicket,
+        PreparedPlugin,
+        crate::preview::PreviewJob,
+    )>,
+    /// The next preview ticket.
+    pub(crate) next_preview: u64,
     /// The highest sequence number that belongs to a retired generation.
     ///
     /// Any response at or below this watermark was issued to a worker that is
@@ -419,7 +442,7 @@ impl Runtime {
                 .generations
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.clone(), 0);
+                .insert((id.clone(), crate::protocol::Slot::Saved), 0);
             let test = meta.test;
             match worker::spawn(
                 id.clone(),
@@ -443,7 +466,12 @@ impl Runtime {
                     );
                 }
                 Err(error) => {
-                    mark_failed(&shared, &id, format!("cannot spawn the worker: {error}"));
+                    mark_failed(
+                        &shared,
+                        &id,
+                        crate::protocol::Slot::Saved,
+                        format!("cannot spawn the worker: {error}"),
+                    );
                 }
             }
         }
@@ -457,6 +485,11 @@ impl Runtime {
             responses,
             seqs,
             additions: BTreeMap::new(),
+            drafts: BTreeMap::new(),
+            draft_additions: BTreeMap::new(),
+            previews: BTreeMap::new(),
+            preview_queue: VecDeque::new(),
+            next_preview: 0,
             stale: BTreeMap::new(),
             instances: crate::instance::InstanceIds::default(),
             pending: BTreeMap::new(),
@@ -468,7 +501,12 @@ impl Runtime {
         let ids: Vec<PluginId> = runtime.workers.keys().cloned().collect();
         for id in ids {
             if let Err(error) = runtime.send(&id, Request::Load) {
-                mark_failed(&runtime.shared, &id, error.to_string());
+                mark_failed(
+                    &runtime.shared,
+                    &id,
+                    crate::protocol::Slot::Saved,
+                    error.to_string(),
+                );
             }
         }
         runtime.wait_until_loaded();
@@ -505,7 +543,7 @@ impl Runtime {
             }
             DuplicateDecision::Replace => {
                 self.retire(&id);
-                self.bump_generation(&id);
+                self.bump_generation(&id, crate::protocol::Slot::Saved);
             }
             DuplicateDecision::Accept => {}
         }
@@ -534,7 +572,7 @@ impl Runtime {
                 .generations
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.clone(), 0);
+                .insert((id.clone(), crate::protocol::Slot::Saved), 0);
         }
         self.register_diagnostics(&id, &plugin.warnings);
 
@@ -546,7 +584,7 @@ impl Runtime {
         let dir = meta.dir.clone();
         let entry = meta.manifest.entry().to_owned();
         let test = meta.test;
-        let generation = self.generation(&id);
+        let generation = self.generation(&id, crate::protocol::Slot::Saved);
 
         self.set_status(&id, LoadStatus::Loading);
         let (sender, join) = match worker::spawn(
@@ -566,6 +604,7 @@ impl Runtime {
                 mark_failed(
                     &self.shared,
                     &id,
+                    crate::protocol::Slot::Saved,
                     format!("cannot spawn the worker: {error}"),
                 );
                 return Err(protocol(&id, format!("cannot spawn the worker: {error}")));
@@ -601,7 +640,7 @@ impl Runtime {
             return Err(protocol(&id, "a bundled plugin cannot be replaced"));
         }
         self.retire(&id);
-        self.bump_generation(&id);
+        self.bump_generation(&id, crate::protocol::Slot::Saved);
         let test = test_config(&self.config, &id);
         {
             let meta = &mut self.plugins[index];
@@ -615,7 +654,7 @@ impl Runtime {
         let dir = meta.dir.clone();
         let entry = meta.manifest.entry().to_owned();
         let test = meta.test;
-        let generation = self.generation(&id);
+        let generation = self.generation(&id, crate::protocol::Slot::Saved);
         self.set_status(&id, LoadStatus::Loading);
         let (sender, join) = match worker::spawn(
             id.clone(),
@@ -634,6 +673,7 @@ impl Runtime {
                 mark_failed(
                     &self.shared,
                     &id,
+                    crate::protocol::Slot::Saved,
                     format!("cannot spawn the worker: {error}"),
                 );
                 return Err(protocol(&id, format!("cannot spawn the worker: {error}")));
@@ -651,8 +691,174 @@ impl Runtime {
         Ok(seq)
     }
 
-    /// Stops and unregisters a User or Runtime plugin (Requirement 12.5).
+    /// Loads `plugin` as the Draft_Plugin of its id (Requirement 12.1).
     ///
+    /// Replaces an earlier draft of the same id. The call performs no
+    /// filesystem work: `plugin` was prepared off this thread. The load result
+    /// arrives as `LocationEvent::DraftLoaded`.
+    pub fn load_draft(&mut self, plugin: PreparedPlugin) -> Result<Seq, RuntimeError> {
+        let id = plugin.manifest.id().clone();
+        let saved_status = self.status(&id);
+        let saved_views = if let Some(slot) = self.drafts.remove(&id) {
+            let views = slot.saved_views.clone();
+            self.retire_draft(&id, slot.worker);
+            views
+        } else {
+            self.shared
+                .views
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        let test = test_config(&self.config, &id);
+        self.shared
+            .generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((id.clone(), crate::protocol::Slot::Draft))
+            .or_insert(0);
+        let generation = self.generation(&id, crate::protocol::Slot::Draft);
+        let dir = plugin.dir.clone();
+        let entry = plugin.manifest.entry().to_owned();
+
+        self.shared
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), LoadStatus::Loading);
+        self.shared.status_changed.notify_all();
+
+        let (sender, join) = match worker::spawn(
+            id.clone(),
+            dir,
+            entry,
+            Arc::clone(&self.shared),
+            self.responses.clone(),
+            SpawnOptions {
+                test,
+                generation,
+                slot: crate::protocol::Slot::Draft,
+            },
+        ) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                mark_failed(
+                    &self.shared,
+                    &id,
+                    crate::protocol::Slot::Draft,
+                    format!("cannot spawn the draft worker: {error}"),
+                );
+                return Err(protocol(
+                    &id,
+                    format!("cannot spawn the draft worker: {error}"),
+                ));
+            }
+        };
+        self.drafts.insert(
+            id.clone(),
+            DraftSlot {
+                worker: Worker {
+                    sender,
+                    join: Some(join),
+                },
+                saved_views,
+                saved_status,
+            },
+        );
+        self.seqs
+            .entry((id.clone(), crate::protocol::Slot::Draft))
+            .or_insert(1_000_000_000);
+        let seq = self.send_slot(&id, crate::protocol::Slot::Draft, Request::Load)?;
+        self.draft_additions.insert(id, seq);
+        Ok(seq)
+    }
+
+    /// Stops the draft worker of `plugin` and restores the saved views.
+    pub fn unload_draft(&mut self, plugin: &PluginId) -> Result<Vec<LocationEvent>, RuntimeError> {
+        let Some(slot) = self.drafts.remove(plugin) else {
+            return Ok(Vec::new());
+        };
+        self.retire_draft(plugin, slot.worker);
+        {
+            let mut views = self
+                .shared
+                .views
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if slot.saved_views.is_empty() {
+                views.remove(plugin);
+            } else {
+                views.insert(plugin.clone(), slot.saved_views);
+            }
+        }
+        let mut statuses = self
+            .shared
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.plugins.iter().any(|meta| meta.manifest.id() == plugin) {
+            statuses.insert(plugin.clone(), slot.saved_status);
+        } else {
+            statuses.remove(plugin);
+        }
+        drop(statuses);
+        self.shared.status_changed.notify_all();
+        Ok(self.rescore_plugin(plugin))
+    }
+
+    /// Stops a draft worker and bumps its generation.
+    fn retire_draft(&mut self, plugin: &PluginId, mut worker: Worker) {
+        let counter = self
+            .seqs
+            .entry((plugin.clone(), crate::protocol::Slot::Draft))
+            .or_insert(1_000_000_000);
+        *counter += 1;
+        let seq = Seq::new(*counter);
+        let _ = worker.sender.send(Message::Request(Envelope {
+            seq,
+            request: Request::Shutdown,
+        }));
+        self.stale
+            .insert((plugin.clone(), crate::protocol::Slot::Draft), seq.get());
+        if let Some(join) = worker.join.take() {
+            self.retired.push(RetiredWorker {
+                plugin: plugin.clone(),
+                join,
+            });
+        }
+        self.pending.retain(|(owner, _), _| owner != plugin);
+        self.location.matches.remove(plugin);
+        self.draft_additions.remove(plugin);
+    }
+
+    /// Sends one request to the slot that currently draws `plugin`.
+    pub(crate) fn send_routed(
+        &mut self,
+        plugin: &PluginId,
+        request: Request,
+    ) -> Result<Seq, RuntimeError> {
+        let slot = if self.drafts.contains_key(plugin) {
+            crate::protocol::Slot::Draft
+        } else {
+            crate::protocol::Slot::Saved
+        };
+        self.send_slot(plugin, slot, request)
+    }
+
+    /// Takes the draft Load sequence number, when `seq` is it.
+    pub(crate) fn take_draft_addition(&mut self, plugin: &PluginId, seq: Seq) -> bool {
+        if self.draft_additions.get(plugin) == Some(&seq) {
+            self.draft_additions.remove(plugin);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Stops and unregisters a User or Runtime plugin (Requirement 12.5).    ///
     /// Refuses a Bundled plugin. The returned events carry the updated offered
     /// list, with the plugin.md §8 step 3 fallback when the active view
     /// disappears.
@@ -668,7 +874,7 @@ impl Runtime {
             return Err(protocol(plugin, "a bundled plugin cannot be removed"));
         }
         self.retire(plugin);
-        self.bump_generation(plugin);
+        self.bump_generation(plugin, crate::protocol::Slot::Saved);
         self.plugins.remove(index);
         self.shared
             .status
@@ -745,24 +951,24 @@ impl Runtime {
         self.additions.remove(plugin);
     }
 
-    fn generation(&self, plugin: &PluginId) -> u64 {
+    fn generation(&self, plugin: &PluginId, slot: crate::protocol::Slot) -> u64 {
         self.shared
             .generations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(plugin)
+            .get(&(plugin.clone(), slot))
             .copied()
             .unwrap_or(0)
     }
 
     /// Moves a replaced plugin's worker to the next generation.
-    pub(crate) fn bump_generation(&self, plugin: &PluginId) -> u64 {
+    pub(crate) fn bump_generation(&self, plugin: &PluginId, slot: crate::protocol::Slot) -> u64 {
         let mut generations = self
             .shared
             .generations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let generation = generations.entry(plugin.clone()).or_insert(0);
+        let generation = generations.entry((plugin.clone(), slot)).or_insert(0);
         *generation += 1;
         *generation
     }
@@ -851,13 +1057,18 @@ impl Runtime {
         slot: crate::protocol::Slot,
         request: Request,
     ) -> Result<Seq, RuntimeError> {
-        let Some(worker) = self.workers.get(plugin) else {
+        let worker = if slot == crate::protocol::Slot::Draft {
+            self.drafts.get(plugin).map(|slot| &slot.worker)
+        } else {
+            self.workers.get(plugin)
+        };
+        let Some(worker) = worker else {
             return Err(protocol(plugin, "unknown plugin"));
         };
         if worker.join.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err(protocol(plugin, "worker is not running"));
         }
-        if self.status(plugin) == LoadStatus::Stopped {
+        if slot == crate::protocol::Slot::Saved && self.status(plugin) == LoadStatus::Stopped {
             return Err(protocol(plugin, "worker has stopped"));
         }
 
@@ -956,6 +1167,7 @@ impl Runtime {
         let active = self
             .workers
             .values()
+            .chain(self.drafts.values().map(|slot| &slot.worker))
             .filter(|worker| worker.join.as_ref().is_some_and(|join| !join.is_finished()))
             .count();
         let retired = self
@@ -1151,7 +1363,7 @@ impl Runtime {
             );
         }
 
-        let generation = self.generation(plugin);
+        let generation = self.generation(plugin, crate::protocol::Slot::Saved);
         let (sender, join) = worker::spawn(
             plugin.clone(),
             dir,
@@ -1209,6 +1421,20 @@ impl Runtime {
                 &mut live_workers,
             );
         }
+        for (id, slot) in std::mem::take(&mut self.drafts) {
+            let Some(join) = slot.worker.join else {
+                continue;
+            };
+            join_with_deadline(
+                &self.shared,
+                &id,
+                join,
+                started,
+                deadline,
+                &mut joins,
+                &mut live_workers,
+            );
+        }
         for worker in std::mem::take(&mut self.retired) {
             join_with_deadline(
                 &self.shared,
@@ -1243,6 +1469,25 @@ impl Runtime {
                 .or_insert(0);
             *counter += 1;
             let _ = worker.sender.send(Message::Request(Envelope {
+                seq: Seq::new(*counter),
+                request: Request::Shutdown,
+            }));
+        }
+        for (id, slot) in &self.drafts {
+            if slot
+                .worker
+                .join
+                .as_ref()
+                .is_some_and(JoinHandle::is_finished)
+            {
+                continue;
+            }
+            let counter = self
+                .seqs
+                .entry((id.clone(), crate::protocol::Slot::Draft))
+                .or_insert(1_000_000_000);
+            *counter += 1;
+            let _ = slot.worker.sender.send(Message::Request(Envelope {
                 seq: Seq::new(*counter),
                 request: Request::Shutdown,
             }));
@@ -1305,7 +1550,8 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        let active = self.workers.values().any(|worker| worker.join.is_some());
+        let active = self.workers.values().any(|worker| worker.join.is_some())
+            || self.drafts.values().any(|slot| slot.worker.join.is_some());
         if active || !self.retired.is_empty() {
             let _ = self.shutdown_inner();
         }
@@ -1356,7 +1602,7 @@ fn join_with_deadline(
     }
 }
 
-fn test_config(config: &RuntimeConfig, plugin: &PluginId) -> TestConfig {
+pub(crate) fn test_config(config: &RuntimeConfig, plugin: &PluginId) -> TestConfig {
     #[cfg(feature = "test-hooks")]
     {
         TestConfig {
@@ -1395,8 +1641,15 @@ pub(crate) fn clear_views(shared: &Shared, plugin: &PluginId) {
         .retain(|address, _| address.plugin() != plugin);
 }
 
-pub(crate) fn mark_failed(shared: &Shared, plugin: &PluginId, reason: String) {
-    clear_views(shared, plugin);
+pub(crate) fn mark_failed(
+    shared: &Shared,
+    plugin: &PluginId,
+    slot: crate::protocol::Slot,
+    reason: String,
+) {
+    if slot == crate::protocol::Slot::Saved {
+        clear_views(shared, plugin);
+    }
     let mut statuses = shared.status.lock().unwrap_or_else(PoisonError::into_inner);
     statuses.insert(
         plugin.clone(),
@@ -1559,14 +1812,29 @@ fn scrub_separator(text: &str, separator: char) -> String {
         if !starts {
             continue;
         }
-        out.push_str(&text[copy_from..index]);
-        out.push_str("<path>");
+        // Only a path with a further separator is an absolute filesystem path;
+        // `/x` inside a message is the model's own text, not a native path.
         let mut end = index + character.len_utf8();
-        while let Some((next_index, next)) = chars.peek().copied() {
+        let mut has_more = false;
+        let mut lookahead = text[end..].char_indices();
+        for (offset, next) in lookahead.by_ref() {
             if next.is_whitespace() || ")]\"',;".contains(next) {
                 break;
             }
-            end = next_index + next.len_utf8();
+            if next == separator {
+                has_more = true;
+            }
+            end = index + character.len_utf8() + offset + next.len_utf8();
+        }
+        if !has_more {
+            continue;
+        }
+        out.push_str(&text[copy_from..index]);
+        out.push_str("<path>");
+        while let Some((next_index, _)) = chars.peek().copied() {
+            if next_index >= end {
+                break;
+            }
             chars.next();
         }
         copy_from = end;

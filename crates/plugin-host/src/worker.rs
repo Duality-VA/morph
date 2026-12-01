@@ -78,6 +78,8 @@ struct WorkerState {
     /// The generation this worker belongs to; an older generation must not
     /// write shared status or views.
     generation: u64,
+    /// The slot whose status and views this worker writes.
+    slot: crate::protocol::Slot,
 }
 
 /// The limits for `phase`, with the test-only wall-clock widening applied.
@@ -169,11 +171,13 @@ fn run(
     options: SpawnOptions,
 ) {
     let generation = options.generation;
+    let slot = options.slot;
     let test = options.test;
     let _guard = ExitGuard {
         plugin: plugin.clone(),
         shared: Arc::clone(&shared),
         generation,
+        slot,
     };
 
     #[cfg(feature = "test-hooks")]
@@ -203,6 +207,7 @@ fn run(
         test_hooks: test.hooks,
         wall_clock_scale: test.wall_clock_scale.unwrap_or(1),
         generation,
+        slot,
     };
     let mut queue: VecDeque<Queued> = VecDeque::new();
     let mut arrival = 0_u64;
@@ -385,8 +390,8 @@ fn run(
                     seq,
                     result: Err(error),
                 });
-                if is_current(&shared, &plugin, state.generation) {
-                    mark_failed(&shared, &plugin, message);
+                if is_current(&shared, &plugin, state.slot, state.generation) {
+                    mark_failed(&shared, &plugin, state.slot, message);
                 }
                 state.plugin_table = None;
                 if let Some(lua) = state.lua.take() {
@@ -741,7 +746,13 @@ fn handle(
             state.plugin_table = None;
             state.views.clear();
             state.lua = None;
-            set_status(shared, plugin, state.generation, LoadStatus::Stopped);
+            set_status(
+                shared,
+                plugin,
+                state.slot,
+                state.generation,
+                LoadStatus::Stopped,
+            );
             Ok(Reply::Stopped)
         }
     }
@@ -1804,7 +1815,7 @@ fn load_fresh(
     shared: &Arc<Shared>,
 ) -> Result<(), RuntimeError> {
     let generation = state.generation;
-    set_status(shared, plugin, generation, LoadStatus::Loading);
+    set_status(shared, plugin, state.slot, generation, LoadStatus::Loading);
 
     let context = SandboxContext {
         plugin: plugin.clone(),
@@ -1826,7 +1837,7 @@ fn load_fresh(
                 plugin: plugin.clone(),
                 message: error.to_string(),
             };
-            fail(shared, plugin, generation, &runtime_error, None);
+            fail(shared, plugin, state.slot, generation, &runtime_error, None);
             return Err(runtime_error);
         }
     };
@@ -1836,6 +1847,7 @@ fn load_fresh(
         set_status(
             shared,
             plugin,
+            state.slot,
             generation,
             LoadStatus::Failed {
                 reason: error.to_string(),
@@ -1859,7 +1871,7 @@ fn load_fresh(
                 plugin: plugin.clone(),
                 message: error.to_string(),
             };
-            fail(shared, plugin, generation, &runtime_error, None);
+            fail(shared, plugin, state.slot, generation, &runtime_error, None);
             return Err(runtime_error);
         }
     };
@@ -1874,7 +1886,7 @@ fn load_fresh(
             let validated = match contract::validate(&lua, plugin, &table, &shared.diagnostics) {
                 Ok(validated) => validated,
                 Err(error) => {
-                    fail(shared, plugin, generation, &error, None);
+                    fail(shared, plugin, state.slot, generation, &error, None);
                     return Err(error);
                 }
             };
@@ -1885,18 +1897,22 @@ fn load_fresh(
                         plugin: plugin.clone(),
                         message: error.to_string(),
                     };
-                    fail(shared, plugin, generation, &runtime_error, None);
+                    fail(shared, plugin, state.slot, generation, &runtime_error, None);
                     return Err(runtime_error);
                 }
             };
             state.plugin_table = Some(key);
             state.views = validated.slots;
-            if is_current(shared, plugin, generation) {
+            if is_current(shared, plugin, state.slot, generation) {
+                let mut infos = validated.infos;
+                for info in &mut infos {
+                    info.draft = state.slot == crate::protocol::Slot::Draft;
+                }
                 shared
                     .views
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(plugin.clone(), validated.infos);
+                    .insert(plugin.clone(), infos);
                 {
                     let mut updatable = shared
                         .updatable
@@ -1915,13 +1931,20 @@ fn load_fresh(
                 }
             }
             state.lua = Some(lua);
-            set_status(shared, plugin, generation, LoadStatus::Loaded);
+            set_status(shared, plugin, state.slot, generation, LoadStatus::Loaded);
             Ok(())
         }
         Err(error) => {
             let traceback = traceback_of(&error);
             let runtime_error = classify_load(error, tripped, plugin);
-            fail(shared, plugin, generation, &runtime_error, traceback);
+            fail(
+                shared,
+                plugin,
+                state.slot,
+                generation,
+                &runtime_error,
+                traceback,
+            );
             Err(runtime_error)
         }
     }
@@ -1955,11 +1978,12 @@ fn classify_load(
 fn fail(
     shared: &Arc<Shared>,
     plugin: &PluginId,
+    slot: crate::protocol::Slot,
     generation: u64,
     error: &RuntimeError,
     traceback: Option<String>,
 ) {
-    if !is_current(shared, plugin, generation) {
+    if !is_current(shared, plugin, slot, generation) {
         return;
     }
     let diagnostic = Diagnostic::for_plugin(
@@ -1977,6 +2001,7 @@ fn fail(
     set_status(
         shared,
         plugin,
+        slot,
         generation,
         LoadStatus::Failed {
             reason: error.to_string(),
@@ -1991,11 +2016,19 @@ fn traceback_of(error: &mlua::Error) -> Option<String> {
     }
 }
 
-fn set_status(shared: &Shared, plugin: &PluginId, generation: u64, status: LoadStatus) {
-    if !is_current(shared, plugin, generation) {
+fn set_status(
+    shared: &Shared,
+    plugin: &PluginId,
+    slot: crate::protocol::Slot,
+    generation: u64,
+    status: LoadStatus,
+) {
+    if !is_current(shared, plugin, slot, generation) {
         return;
     }
-    if matches!(status, LoadStatus::Failed { .. } | LoadStatus::Stopped) {
+    if slot == crate::protocol::Slot::Saved
+        && matches!(status, LoadStatus::Failed { .. } | LoadStatus::Stopped)
+    {
         clear_views(shared, plugin);
     }
     let mut statuses = shared
@@ -2007,16 +2040,21 @@ fn set_status(shared: &Shared, plugin: &PluginId, generation: u64, status: LoadS
     shared.status_changed.notify_all();
 }
 
-/// Whether `generation` is still the current one for `plugin`.
+/// Whether `generation` is still the current one for `plugin`'s `slot`.
 ///
 /// A worker that was replaced keeps running until it observes `Shutdown`; it
 /// must not overwrite the replacement's status or views in the meantime.
-fn is_current(shared: &Shared, plugin: &PluginId, generation: u64) -> bool {
+fn is_current(
+    shared: &Shared,
+    plugin: &PluginId,
+    slot: crate::protocol::Slot,
+    generation: u64,
+) -> bool {
     shared
         .generations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(plugin)
+        .get(&(plugin.clone(), slot))
         .copied()
         .unwrap_or(0)
         == generation
@@ -2026,11 +2064,12 @@ struct ExitGuard {
     plugin: PluginId,
     shared: Arc<Shared>,
     generation: u64,
+    slot: crate::protocol::Slot,
 }
 
 impl Drop for ExitGuard {
     fn drop(&mut self) {
-        if !is_current(&self.shared, &self.plugin, self.generation) {
+        if !is_current(&self.shared, &self.plugin, self.slot, self.generation) {
             return;
         }
         let reason = {

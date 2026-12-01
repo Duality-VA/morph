@@ -1,0 +1,221 @@
+//! The Draft_Plugin slot shadows its Saved_Plugin (Requirement 12.2, 12.3).
+
+use std::path::{Path, PathBuf};
+
+use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, ProviderId, VfsPath};
+use plugin_host::{LocationEvent, Responses, Runtime, RuntimeConfig, ViewAddress, ViewChoice};
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/add")
+}
+
+fn copy_plugin(source: &Path, destination: &Path) {
+    std::fs::create_dir_all(destination).expect("create plugin directory");
+    for file in ["plugin.toml", "init.lua"] {
+        std::fs::copy(source.join(file), destination.join(file)).expect("copy fixture file");
+    }
+}
+
+fn draft_plugin(directory: &Path) {
+    copy_plugin(&fixtures().join("scored"), directory);
+    std::fs::write(
+        directory.join("init.lua"),
+        r#"
+return {
+    views = {
+        {
+            id = "cards",
+            title = "Cards",
+            matches = function(ctx) return 0 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.column { children = { ui.text { text = "draft" } } }
+            end,
+        },
+    },
+}
+"#,
+    )
+    .expect("write the draft entry");
+}
+
+fn location() -> VfsPath {
+    VfsPath::new(
+        ProviderId::new("test"),
+        std::env::temp_dir().join("morph-draft-tests"),
+    )
+    .expect("absolute fixture path")
+}
+
+fn page() -> DirectoryPage {
+    DirectoryPage {
+        path: location(),
+        entries: vec![Entry {
+            id: EntryId::new("a.md"),
+            path: VfsPath::new(
+                ProviderId::new("test"),
+                std::env::temp_dir().join("morph-draft-tests/a.md"),
+            )
+            .expect("absolute"),
+            display_name: "a.md".to_owned(),
+            kind: EntryKind::File,
+            size: Some(3),
+            modified_at: None,
+            created_at: None,
+            accessed_at: None,
+            readonly: false,
+            hidden: false,
+            symlink_target: None,
+        }],
+        next_cursor: None,
+    }
+}
+
+fn next_response(responses: &mut Responses) -> plugin_host::Response {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Ok(response) = responses.try_recv() {
+            return response;
+        }
+        assert!(std::time::Instant::now() < deadline, "no response");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn wait_draft_loaded(runtime: &mut Runtime, responses: &mut Responses) -> Vec<ViewAddress> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let response = next_response(responses);
+        for event in runtime.observe(&response) {
+            if let LocationEvent::DraftLoaded { result, .. } = event {
+                match result {
+                    Ok(infos) => {
+                        return infos.into_iter().map(|info| info.address).collect();
+                    }
+                    Err(error) => panic!("the draft did not load: {error}"),
+                }
+            }
+        }
+    }
+    panic!("the draft load did not answer");
+}
+
+fn start(saved_root: &Path) -> (Runtime, Responses) {
+    Runtime::start(RuntimeConfig {
+        plugin_roots: vec![saved_root.to_path_buf()],
+        ..RuntimeConfig::default()
+    })
+}
+
+#[test]
+fn draft_shadows_saved_views_and_unload_restores_them() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let saved_root = temp.path().join("plugins");
+    copy_plugin(&fixtures().join("scored"), &saved_root.join("scored"));
+    let draft_dir = temp.path().join("draft").join("scored");
+    draft_plugin(&draft_dir);
+
+    let (mut runtime, mut responses) = start(&saved_root);
+    let plugin_id = runtime
+        .plugins()
+        .into_iter()
+        .find(|info| info.id.as_str() == "scored")
+        .expect("the saved plugin")
+        .id;
+    let saved: Vec<String> = runtime
+        .views()
+        .into_iter()
+        .map(|view| view.address.as_str().to_owned())
+        .collect();
+    assert_eq!(saved, vec!["scored.grid".to_owned()]);
+
+    let prepared = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
+    runtime.load_draft(prepared).expect("the draft starts");
+    let draft_views = wait_draft_loaded(&mut runtime, &mut responses);
+    assert_eq!(
+        draft_views
+            .iter()
+            .map(|address| address.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        vec!["scored.cards".to_owned()]
+    );
+    assert!(
+        runtime
+            .views()
+            .iter()
+            .all(|view| view.address.as_str() != "scored.grid"),
+        "the saved view is shadowed"
+    );
+    assert!(
+        runtime.views().iter().all(|view| view.draft),
+        "the draft views carry the draft mark"
+    );
+
+    runtime.unload_draft(&plugin_id).expect("the draft unloads");
+    assert_eq!(
+        runtime
+            .views()
+            .into_iter()
+            .map(|view| view.address.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        vec!["scored.grid".to_owned()],
+        "the saved view is offered again"
+    );
+    assert!(runtime.views().iter().all(|view| !view.draft));
+}
+
+#[test]
+fn draft_views_are_offered_with_zero_score() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let saved_root = temp.path().join("plugins");
+    copy_plugin(&fixtures().join("scored"), &saved_root.join("scored"));
+    let draft_dir = temp.path().join("draft").join("scored");
+    draft_plugin(&draft_dir);
+
+    let (mut runtime, mut responses) = start(&saved_root);
+    runtime.open_location(location());
+    let _ = runtime.add_page(page()).expect("page");
+    // Wait for the saved choice.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut chosen = None;
+    while std::time::Instant::now() < deadline && chosen.is_none() {
+        let response = next_response(&mut responses);
+        for event in runtime.observe(&response) {
+            if let LocationEvent::ViewChosen(choice) = event {
+                chosen = Some(choice);
+            }
+        }
+    }
+    let saved: ViewChoice = chosen.expect("the saved view was chosen");
+
+    let prepared = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
+    runtime.load_draft(prepared).expect("the draft starts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let response = next_response(&mut responses);
+        for event in runtime.observe(&response) {
+            if let LocationEvent::ViewChosen(choice) = event
+                && choice
+                    .offered
+                    .iter()
+                    .any(|view| view.address.as_str() == "scored.cards")
+            {
+                let cards = choice
+                    .offered
+                    .iter()
+                    .find(|view| view.address.as_str() == "scored.cards")
+                    .expect("the draft view is offered");
+                assert_eq!(cards.score, 0.0, "a zero score is kept for display");
+                return;
+            }
+        }
+    }
+    panic!(
+        "the draft view was never offered; saved offered {:?}",
+        saved
+            .offered
+            .iter()
+            .map(|view| view.address.as_str())
+            .collect::<Vec<_>>()
+    );
+}
