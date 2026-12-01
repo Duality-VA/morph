@@ -123,11 +123,10 @@ pub fn view_with_secret<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .padding(Padding::from(reg))
-    .style(region_panel(
-        palette,
-        ColorToken::Background,
-        state.focus == FocusRegion::ViewArea && !state.assistant.has_focus(),
-    ));
+    // No focus ring: clicking a file already shows a selection, and a blue
+    // frame around the whole area is noise. The padding stays so the layout
+    // does not shift.
+    .style(panel(palette, ColorToken::Background));
 
     let notifications: Option<Element<'a, M>> = if state.notifications.is_empty() {
         None
@@ -201,26 +200,6 @@ pub(crate) fn space(space: SpaceToken) -> f32 {
 fn panel(palette: Palette, token: ColorToken) -> impl Fn(&Theme) -> ContainerStyle {
     move |_| ContainerStyle {
         background: Some(Background::Color(col(palette, token))),
-        ..ContainerStyle::default()
-    }
-}
-
-fn region_panel(
-    palette: Palette,
-    fill: ColorToken,
-    focused: bool,
-) -> impl Fn(&Theme) -> ContainerStyle {
-    move |_| ContainerStyle {
-        background: Some(Background::Color(col(palette, fill))),
-        border: if focused {
-            Border {
-                color: col(palette, ColorToken::Accent),
-                width: f32::from(metrics::FOCUS_RING),
-                radius: f32::from(radius_px(Radius::Sm)).into(),
-            }
-        } else {
-            Border::default()
-        },
         ..ContainerStyle::default()
     }
 }
@@ -539,12 +518,19 @@ fn path_bar_view<'a>(
     available_width: f32,
 ) -> Element<'a, FrameMessage> {
     let text_size = px(state, TextSize::Sm);
+    // A text input sizes itself from its text and padding, so the vertical
+    // padding is what brings both fields to FIELD_HEIGHT, matching the crumbs.
+    // The 2 px is the field's 1 px border on each side.
+    let field_padding = Padding::from([
+        ((f32::from(metrics::FIELD_HEIGHT) - text_size * 1.3 - 2.0) / 2.0).max(0.0),
+        space(SpaceToken::Sm),
+    ]);
     let path_content: Element<'a, FrameMessage> = if let Some(edit) = &state.pane.path_edit {
         let input = text_input("", &edit.text)
             .id(widget::Id::new(PATH_EDITOR_ID))
             .on_input(FrameMessage::PathEditChanged)
             .on_submit(FrameMessage::PathEditSubmitted)
-            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+            .padding(field_padding)
             .style(theme::text_field(palette, edit.error.is_some()))
             .width(Length::Fill)
             .size(text_size);
@@ -559,47 +545,58 @@ fn path_bar_view<'a>(
             );
         }
         row(children)
+            .width(Length::Fill)
             .spacing(space(SpaceToken::Xs))
             .align_y(Alignment::Center)
+            .into()
+    } else if let Some(search) = &state.pane.search {
+        // Ctrl+F: the same bar becomes the search field. FILTER_ID keeps the
+        // keyboard rules that treat it as a text field.
+        text_input("Search this folder, or type a path", search)
+            .id(widget::Id::new(FILTER_ID))
+            .on_input(FrameMessage::FilterChanged)
+            .on_submit(FrameMessage::SearchSubmitted)
+            .padding(field_padding)
+            .style(theme::text_field(palette, false))
+            .width(Length::Fill)
+            .size(text_size)
             .into()
     } else {
         crumb_row(state, assets, palette, text_size, available_width)
     };
 
-    let blank = mouse_area(
+    // A field takes the bar's whole width. Behind the breadcrumbs a spacer
+    // fills the rest, so a press beside them opens the address editor.
+    let editing = state.pane.path_edit.is_some() || state.pane.search.is_some();
+    let path_row = if editing {
+        row![path_content]
+    } else {
         row![path_content, Space::new().width(Length::Fill)]
+    };
+    let blank = mouse_area(
+        path_row
+            .width(Length::Fill)
             .height(Length::Fill)
             .align_y(Alignment::Center),
     )
     .on_press(FrameMessage::PathBarBlankPressed);
 
-    let filter = container(
-        text_input("Filter…", &state.pane.filter)
-            .id(widget::Id::new(FILTER_ID))
-            .on_input(FrameMessage::FilterChanged)
-            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
-            .style(theme::text_field(palette, false))
-            .width(Length::Fill)
-            .size(text_size),
-    )
-    .width(Length::Fixed(f32::from(metrics::FILTER_WIDTH)))
-    .height(Length::Fixed(f32::from(metrics::FIELD_HEIGHT)))
-    .align_y(Alignment::Center);
-
     container(
-        row![blank, filter]
+        row![blank]
             .width(Length::Fill)
-            .spacing(space(SpaceToken::Sm))
-            .padding(space(SpaceToken::Xs))
+            // Same side inset as the toolbar, so the first crumb lines up
+            // with the Back button above it.
+            .padding(Padding::from([
+                space(SpaceToken::Xs),
+                space(SpaceToken::Sm),
+            ]))
             .height(Length::Fixed(f32::from(metrics::PATH_BAR_HEIGHT)))
             .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .style(region_panel(
-        palette,
-        ColorToken::Surface,
-        state.focus == FocusRegion::PathBar,
-    ))
+    // No focus ring around the bar: the path editor and the filter show their
+    // own focus, and a frame around both reads as a box.
+    .style(panel(palette, ColorToken::Surface))
     .into()
 }
 
@@ -619,11 +616,7 @@ fn crumb_row<'a>(
         .iter()
         .map(|crumb| estimate_crumb_width(crumb, text_size as u16))
         .collect::<Vec<_>>();
-    let available = (available_width
-        - 2.0 * space(SpaceToken::Xs)
-        - f32::from(metrics::FILTER_WIDTH)
-        - space(SpaceToken::Sm))
-    .max(160.0);
+    let available = (available_width - 2.0 * space(SpaceToken::Sm)).max(160.0);
     let collapsed = collapse(
         &widths,
         available,
@@ -655,7 +648,7 @@ fn crumb_row<'a>(
                 if separator_needed {
                     children.push(crumb_separator(assets, palette));
                 }
-                children.push(ellipsis_menu(&hidden, text_size));
+                children.push(ellipsis_menu(&hidden, palette, text_size));
                 separator_needed = true;
             }
             continue;
@@ -673,9 +666,11 @@ fn crumb_row<'a>(
             index + 1 == crumbs.len(),
         ));
     }
+    // Crumbs carry their own padding, so a small gap keeps the chevrons tight.
+    const CRUMB_GAP: f32 = 2.0;
 
     row(children)
-        .spacing(space(SpaceToken::Xs))
+        .spacing(CRUMB_GAP)
         .align_y(Alignment::Center)
         .into()
 }
@@ -692,36 +687,43 @@ fn crumb_button<'a>(
         content.push(icon_element(
             assets,
             icon,
-            f32::from(metrics::PATH_BAR_ICON),
+            f32::from(metrics::CRUMB_ICON),
             col(palette, ColorToken::TextMuted),
         ));
     }
 
-    let mut label = text(crumb.label.clone())
-        .size(text_size)
-        .color(col(palette, ColorToken::Text));
+    // No explicit colour: the label inherits the crumb style's text colour,
+    // which is muted for ancestors and brightens on hover.
+    let mut label = text(crumb.label.clone()).size(text_size);
     if last {
         label = label.font(BOLD);
     }
     content.push(label.into());
 
     button(
-        row(content)
-            .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::Center),
+        container(
+            row(content)
+                .spacing(space(SpaceToken::Xs))
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
     )
-    .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-    .style(theme::crumb(palette))
+    .height(Length::Fixed(f32::from(metrics::CRUMB_HEIGHT)))
+    .padding(Padding::from([0.0, f32::from(metrics::CRUMB_PADDING)]))
+    .style(theme::crumb(palette, last))
     .on_press(FrameMessage::CrumbPressed { depth: crumb.depth })
     .into()
 }
 
 fn crumb_separator<'a>(assets: &'a Assets, palette: Palette) -> Element<'a, FrameMessage> {
+    // Dimmer than the muted labels so the path reads as words, not arrows.
+    let mut ink = col(palette, ColorToken::TextMuted);
+    ink.a *= 0.6;
     icon_element(
         assets,
         IconName::ChevronRight,
         f32::from(metrics::CRUMB_SEPARATOR_ICON),
-        col(palette, ColorToken::TextMuted),
+        ink,
     )
 }
 
@@ -753,13 +755,34 @@ impl HiddenCrumb {
     }
 }
 
-fn ellipsis_menu<'a>(hidden: &[HiddenCrumb], text_size: f32) -> Element<'a, FrameMessage> {
+fn ellipsis_menu<'a>(
+    hidden: &[HiddenCrumb],
+    palette: Palette,
+    text_size: f32,
+) -> Element<'a, FrameMessage> {
+    // Vertical padding brings the pick list to the crumb height, so the `…`
+    // lines up with its neighbours.
+    let vertical = ((f32::from(metrics::CRUMB_HEIGHT) - text_size * 1.3) / 2.0).max(0.0);
     pick_list(hidden.to_vec(), None::<HiddenCrumb>, |crumb| {
         crumb.message()
     })
     .placeholder("…")
-    .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+    .handle(pick_list::Handle::None)
+    .padding(Padding::from([vertical, f32::from(metrics::CRUMB_PADDING)]))
     .text_size(text_size)
+    .style(theme::crumb_menu(palette))
+    .menu_style(move |_| iced::overlay::menu::Style {
+        background: Background::Color(col(palette, ColorToken::Surface)),
+        border: Border {
+            color: col(palette, ColorToken::Border),
+            width: 1.0,
+            radius: f32::from(radius_px(Radius::Md)).into(),
+        },
+        text_color: col(palette, ColorToken::Text),
+        selected_text_color: col(palette, ColorToken::Text),
+        selected_background: Background::Color(col(palette, ColorToken::SurfaceAlt)),
+        shadow: iced::Shadow::default(),
+    })
     .into()
 }
 
@@ -824,11 +847,8 @@ fn sidebar_view<'a>(
         .width(Length::Fixed(f32::from(state.settings.sidebar_width.px())))
         .height(Length::Fill)
         .padding(Padding::from(f32::from(metrics::FOCUS_RING)))
-        .style(region_panel(
-            palette,
-            ColorToken::Surface,
-            state.focus == FocusRegion::Sidebar,
-        ))
+        // No focus ring: the current place is already highlighted.
+        .style(panel(palette, ColorToken::Surface))
         .into()
 }
 
@@ -1370,6 +1390,12 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
     } else {
         Subscription::none()
     };
+    // Only while editing, so ordinary clicks cost nothing.
+    let presses = if state.pane.path_edit.is_some() || state.pane.search.is_some() {
+        event::listen_with(press_event)
+    } else {
+        Subscription::none()
+    };
     let theme = iced::system::theme_changes()
         .map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)));
     // A running Turn animates its indicator, so it ticks faster than the
@@ -1382,7 +1408,21 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
         Subscription::none()
     };
 
-    Subscription::batch([keys, mouse, theme, notifications])
+    Subscription::batch([keys, mouse, presses, theme, notifications])
+}
+
+fn press_event(
+    event: Event,
+    _status: event::Status,
+    _window: iced::window::Id,
+) -> Option<FrameMessage> {
+    match event {
+        Event::Mouse(mouse::Event::ButtonPressed(_)) => Some(FrameMessage::PointerPressed),
+        Event::Mouse(mouse::Event::CursorMoved { position }) => Some(FrameMessage::PointerMoved {
+            y: position.y.clamp(0.0, f32::from(u16::MAX)) as u16,
+        }),
+        _ => None,
+    }
 }
 
 /// The initial platform-theme query. An application runs this at boot and maps
@@ -1504,6 +1544,13 @@ pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
             Effect::SnapTranscript => Some(iced::widget::operation::snap_to_end::<FrameMessage>(
                 widget::Id::new(crate::frame::assistant::ui::TRANSCRIPT_ID),
             )),
+            // Only one of the two fields exists at a time, so either answers.
+            Effect::QueryPathEditorFocus => Some(
+                iced::widget::operation::is_focused(widget::Id::new(PATH_EDITOR_ID)).then(|path| {
+                    iced::widget::operation::is_focused(widget::Id::new(FILTER_ID))
+                        .map(move |search| FrameMessage::PathEditorFocus(path || search))
+                }),
+            ),
             Effect::QueryTextFocus { chord, path_editor } => {
                 let filter = iced::widget::operation::is_focused(widget::Id::new(FILTER_ID));
                 Some(filter.then(move |filter_focused| {

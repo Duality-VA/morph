@@ -6,6 +6,7 @@ use crate::frame::message::{
     Effect, FieldSlot, FrameMessage, HostRequest, HostUpdate, NavKind, NavTarget,
     NotificationMessage,
 };
+use crate::frame::metrics;
 use crate::frame::settings::sidebar_width_for_cursor;
 use crate::frame::state::{
     FocusRegion, FrameState, PathEdit, Popover, SelectionSummary, StatusNote,
@@ -41,7 +42,7 @@ pub fn resolve_escape(state: &FrameState) -> EscapeAction {
         EscapeAction::CloseDiagnostics
     } else if state.pane.path_edit.is_some() {
         EscapeAction::CancelPathEdit
-    } else if !state.pane.filter.is_empty() {
+    } else if !state.pane.filter.is_empty() || state.pane.search.is_some() {
         EscapeAction::ClearFilter
     } else if state.pane.selection.count > 0 {
         EscapeAction::ClearSelection
@@ -64,7 +65,7 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.focus = FocusRegion::PathBar;
             // Pressing beside the editor while it is open must not discard the
             // text being typed by re-entering edit mode.
-            if state.pane.path_edit.is_some() {
+            if state.pane.path_edit.is_some() || state.pane.search.is_some() {
                 Vec::new()
             } else {
                 enter_path_edit(state)
@@ -72,26 +73,43 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         }
         FrameMessage::PathEditChanged(text) => {
             state.focus = FocusRegion::PathBar;
-            if let Some(edit) = state.pane.path_edit.as_mut() {
-                edit.text = text;
-                edit.error = None;
-            }
-            Vec::new()
+            let Some(edit) = state.pane.path_edit.as_mut() else {
+                return Vec::new();
+            };
+            edit.text = text.clone();
+            edit.error = None;
+            // The bar is multi-purpose: typed words filter the listing, and a
+            // typed address does not.
+            bar_filter_effects(state, &text)
         }
         FrameMessage::PathEditSubmitted => {
             let Some(edit) = state.pane.path_edit.as_ref() else {
                 return Vec::new();
             };
             let text = edit.text.clone();
+            if !text.trim().is_empty() && !looks_like_path(&text) {
+                // Words are not an address: keep them as the search query so the
+                // active filter stays on screen instead of vanishing with the bar.
+                state.pane.path_edit = None;
+                state.pane.search = Some(text);
+                return Vec::new();
+            }
+            // An empty or blank address is still submitted, so the bar can say
+            // "Enter a path" and keep what was typed.
             vec![Effect::Request(HostRequest::Navigate(NavTarget::Typed(
                 text,
             )))]
         }
         FrameMessage::FilterChanged(text) => {
+            if state.pane.search.is_some() {
+                return search_changed(state, text);
+            }
+            // A direct filter (the host or a test) without the search field.
             state.focus = FocusRegion::PathBar;
             state.pane.filter = text.clone();
             vec![Effect::Request(HostRequest::FilterChanged(text))]
         }
+        FrameMessage::SearchSubmitted => search_submitted(state),
         FrameMessage::PlacePressed { index } => {
             state.focus = FocusRegion::Sidebar;
             vec![Effect::Request(HostRequest::Navigate(NavTarget::Place {
@@ -103,6 +121,37 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         FrameMessage::WindowMaximized(maximized) => {
             state.window_maximized = maximized;
             Vec::new()
+        }
+        // Iced has no blur event, so a press anywhere asks whether the editor
+        // kept focus; the press has already moved focus by the time the
+        // query runs.
+        FrameMessage::PointerMoved { y } => {
+            state.pointer_y = Some(y);
+            Vec::new()
+        }
+        // A press anywhere ends the bar unless it landed on the bar itself.
+        //
+        // The frame cannot ask iced whether the field kept focus: a text input
+        // stays focused until another widget takes focus, and a press on a
+        // plain area takes focus from nobody. So the strip the bar occupies
+        // decides it instead.
+        FrameMessage::PointerPressed => {
+            if bar_open(state) && !press_inside_bar(state) {
+                close_bar(state)
+            } else {
+                Vec::new()
+            }
+        }
+        // Losing focus puts the breadcrumbs back, whichever bar was showing:
+        // the address editor, or the Ctrl+F search field even with text in it.
+        // The filter goes too, because with the input gone nothing on screen
+        // would explain a filtered listing.
+        FrameMessage::PathEditorFocus(focused) => {
+            if focused {
+                Vec::new()
+            } else {
+                close_bar(state)
+            }
         }
         FrameMessage::RegionPressed(region) => {
             state.focus = region;
@@ -174,10 +223,7 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         FrameMessage::RetryPlugin(plugin) => {
             vec![Effect::Request(HostRequest::RetryPlugin(plugin))]
         }
-        FrameMessage::ClearFilter => {
-            state.pane.filter.clear();
-            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
-        }
+        FrameMessage::ClearFilter => clear_search(state),
         FrameMessage::Dialog(message) => reduce_dialog(state, message),
         FrameMessage::Notification(message) => {
             match message {
@@ -389,10 +435,7 @@ fn apply_command(state: &mut FrameState, command: FrameCommand) -> Vec<Effect> {
         FrameCommand::Up => navigate(state, ToolbarControl::Up, NavTarget::Up),
         FrameCommand::Refresh => action(state, ToolbarControl::Refresh, HostRequest::Refresh),
         FrameCommand::EditPath => enter_path_edit(state),
-        FrameCommand::FocusFilter => {
-            state.focus = FocusRegion::PathBar;
-            vec![Effect::FocusField(FieldSlot::Filter)]
-        }
+        FrameCommand::FocusFilter => enter_search(state),
         FrameCommand::ToggleHidden => toggle_hidden(state),
         FrameCommand::SelectAll => vec![Effect::Request(HostRequest::SelectAll)],
         FrameCommand::Copy => action(state, ToolbarControl::Copy, HostRequest::Copy),
@@ -436,12 +479,10 @@ fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
         }
         EscapeAction::CancelPathEdit => {
             state.pane.path_edit = None;
-            Vec::new()
+            // Typed words were filtering; Escape puts the listing back.
+            clear_filter(state)
         }
-        EscapeAction::ClearFilter => {
-            state.pane.filter.clear();
-            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
-        }
+        EscapeAction::ClearFilter => clear_search(state),
         EscapeAction::ClearSelection => {
             vec![Effect::Request(HostRequest::ClearSelection)]
         }
@@ -449,21 +490,144 @@ fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
     }
 }
 
+/// Whether search text should be treated as an address rather than a filter.
+///
+/// File names do not contain separators, so any separator, a leading `~`, or
+/// a drive prefix such as `C:` means the user is typing a location.
+pub fn looks_like_path(text: &str) -> bool {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    text.starts_with('~')
+        || text.contains('/')
+        || text.contains('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
+/// Ctrl+F: an empty, focused search field in place of the breadcrumbs.
+fn enter_search(state: &mut FrameState) -> Vec<Effect> {
+    state.focus = FocusRegion::PathBar;
+    state.pane.path_edit = None;
+    state.pane.search = Some(String::new());
+    let mut effects = vec![Effect::FocusField(FieldSlot::Filter)];
+    if !state.pane.filter.is_empty() {
+        state.pane.filter.clear();
+        effects.push(Effect::Request(HostRequest::FilterChanged(String::new())));
+    }
+    effects
+}
+
+/// Leaves search mode and drops the filter.
+fn clear_search(state: &mut FrameState) -> Vec<Effect> {
+    state.pane.search = None;
+    state.pane.filter.clear();
+    vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+}
+
+/// New search text: a path waits for Enter, anything else filters live.
+fn search_changed(state: &mut FrameState, text: String) -> Vec<Effect> {
+    state.focus = FocusRegion::PathBar;
+    state.pane.search = Some(text.clone());
+    bar_filter_effects(state, &text)
+}
+
+/// Applies the name filter the address bar's text stands for, when it changed.
+///
+/// One input, two readings: words filter the listing and an address (see
+/// [`looks_like_path`]) filters nothing, so editing a path does not blank the
+/// listing while it is typed.
+fn bar_filter_effects(state: &mut FrameState, text: &str) -> Vec<Effect> {
+    let trimmed = text.trim();
+    // Blank text is not a search for nothing: it is the colour of an empty bar.
+    let filter = if trimmed.is_empty() || looks_like_path(trimmed) {
+        String::new()
+    } else {
+        trimmed.to_owned()
+    };
+    if filter == state.pane.filter {
+        return Vec::new();
+    }
+    state.pane.filter = filter.clone();
+    vec![Effect::Request(HostRequest::FilterChanged(filter))]
+}
+
+/// Whether one of the bar's inputs is showing.
+fn bar_open(state: &FrameState) -> bool {
+    state.pane.path_edit.is_some() || state.pane.search.is_some()
+}
+
+/// Whether the pointer was last seen over the path bar's strip.
+///
+/// Without a position yet (a press before any movement) the bar is assumed to
+/// be the target, so a first click in the field still places the caret.
+fn press_inside_bar(state: &FrameState) -> bool {
+    let top = metrics::TITLE_BAR_HEIGHT + metrics::TOOLBAR_HEIGHT;
+    let bottom = top + metrics::PATH_BAR_HEIGHT;
+    match state.pointer_y {
+        None => true,
+        Some(y) => (top..bottom).contains(&y),
+    }
+}
+
+/// Puts the breadcrumbs back and drops the filter the bar was applying.
+fn close_bar(state: &mut FrameState) -> Vec<Effect> {
+    let editing = state.pane.path_edit.take().is_some();
+    let searching = state.pane.search.take().is_some();
+    if editing || searching {
+        clear_filter(state)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Drops the filter, asking the host only when one was active.
+fn clear_filter(state: &mut FrameState) -> Vec<Effect> {
+    if state.pane.filter.is_empty() {
+        return Vec::new();
+    }
+    state.pane.filter.clear();
+    vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+}
+
+/// Enter in search mode: a path is handed to the address editor and opened,
+/// so a rejected path shows its error there as a typed address would.
+fn search_submitted(state: &mut FrameState) -> Vec<Effect> {
+    let Some(text) = state.pane.search.clone() else {
+        return Vec::new();
+    };
+    if !looks_like_path(&text) {
+        return Vec::new();
+    }
+    state.pane.search = None;
+    state.pane.path_edit = Some(PathEdit {
+        text: text.clone(),
+        error: None,
+    });
+    vec![
+        Effect::FocusField(FieldSlot::PathEditor),
+        Effect::Request(HostRequest::Navigate(NavTarget::Typed(text))),
+    ]
+}
+
 fn enter_path_edit(state: &mut FrameState) -> Vec<Effect> {
     let Some(location) = state.pane.location.as_ref() else {
         return Vec::new();
     };
 
+    let text = location.path.display_string();
     state.focus = FocusRegion::PathBar;
-    state.pane.path_edit = Some(PathEdit {
-        text: location.path.display_string(),
-        error: None,
-    });
+    state.pane.path_edit = Some(PathEdit { text, error: None });
 
-    vec![
+    let mut effects = vec![
         Effect::FocusField(FieldSlot::PathEditor),
         Effect::SelectAllInField(FieldSlot::PathEditor),
-    ]
+    ];
+    // The address replaces the search field, so a filter left behind would
+    // be active with nothing on screen showing it.
+    if state.pane.search.take().is_some() && !state.pane.filter.is_empty() {
+        state.pane.filter.clear();
+        effects.push(Effect::Request(HostRequest::FilterChanged(String::new())));
+    }
+    effects
 }
 
 fn toggle_hidden(state: &mut FrameState) -> Vec<Effect> {
@@ -523,6 +687,7 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
             state.pane.location = Some(location);
             state.pane.filter.clear();
             state.pane.path_edit = None;
+            state.pane.search = None;
             state.pane.selection = SelectionSummary::default();
         }
         HostUpdate::PathRejected { reason } => {
@@ -635,6 +800,88 @@ mod tests {
             assert!(reduce(&mut state, FrameMessage::Window(action)).is_empty());
             assert_eq!(state, before);
         }
+    }
+
+    #[test]
+    fn a_press_outside_the_bar_puts_the_breadcrumbs_back() {
+        let mut state = state();
+        state.pane.path_edit = Some(PathEdit {
+            text: "/tmp".to_owned(),
+            error: None,
+        });
+        // Somewhere in the view area, far below the bar's strip.
+        state.pointer_y = Some(400);
+
+        assert!(reduce(&mut state, FrameMessage::PointerPressed).is_empty());
+        assert!(state.pane.path_edit.is_none());
+    }
+
+    #[test]
+    fn a_press_on_the_bar_keeps_it_open() {
+        let mut state = state();
+        state.pane.path_edit = Some(PathEdit {
+            text: "/tmp".to_owned(),
+            error: None,
+        });
+        let middle =
+            metrics::TITLE_BAR_HEIGHT + metrics::TOOLBAR_HEIGHT + metrics::PATH_BAR_HEIGHT / 2;
+        state.pointer_y = Some(middle);
+
+        assert!(reduce(&mut state, FrameMessage::PointerPressed).is_empty());
+        assert!(
+            state.pane.path_edit.is_some(),
+            "a click in the field edits it"
+        );
+    }
+
+    #[test]
+    fn the_pointer_position_is_remembered() {
+        let mut state = state();
+        assert!(reduce(&mut state, FrameMessage::PointerMoved { y: 123 }).is_empty());
+        assert_eq!(state.pointer_y, Some(123));
+    }
+
+    #[test]
+    fn losing_focus_closes_the_path_editor_and_keeping_it_does_not() {
+        let mut state = state();
+        state.pane.path_edit = Some(PathEdit {
+            text: "/tmp".to_owned(),
+            error: None,
+        });
+        assert!(reduce(&mut state, FrameMessage::PathEditorFocus(true)).is_empty());
+        assert!(state.pane.path_edit.is_some());
+        assert!(reduce(&mut state, FrameMessage::PathEditorFocus(false)).is_empty());
+        assert!(state.pane.path_edit.is_none());
+    }
+
+    #[test]
+    fn losing_focus_returns_to_the_breadcrumbs_from_search_too() {
+        let mut state = state();
+        state.pane.search = Some("Doc".to_owned());
+        state.pane.filter = "Doc".to_owned();
+
+        let effects = reduce(&mut state, FrameMessage::PathEditorFocus(false));
+
+        assert!(
+            state.pane.search.is_none(),
+            "the bar shows breadcrumbs again"
+        );
+        assert!(state.pane.filter.is_empty(), "the filter went with it");
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        );
+    }
+
+    #[test]
+    fn a_press_with_the_breadcrumbs_showing_asks_nothing() {
+        let mut state = state();
+        state.pane.filter = "Doc".to_owned();
+        state.pane.search = None;
+        state.pane.path_edit = None;
+
+        assert!(reduce(&mut state, FrameMessage::PathEditorFocus(false)).is_empty());
+        assert_eq!(state.pane.filter, "Doc", "a stale filter is not cleared");
     }
 
     #[test]
@@ -952,6 +1199,80 @@ mod tests {
             }),
         );
         assert!(state.pane.path_edit.is_none());
+    }
+
+    #[test]
+    fn typing_words_in_the_address_bar_filters_and_a_path_does_not() {
+        let mut state = state();
+        state.pane.location = Some(location(&["home", "ana"]));
+        reduce(&mut state, FrameMessage::PathBarBlankPressed);
+
+        let effects = reduce(&mut state, FrameMessage::PathEditChanged("Doc".to_owned()));
+        assert_eq!(state.pane.filter, "Doc");
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::FilterChanged(
+                "Doc".to_owned()
+            ))]
+        );
+
+        // An address is not a name, so the filter it replaced goes away.
+        reduce(&mut state, FrameMessage::PathEditChanged("/tmp".to_owned()));
+        assert!(state.pane.filter.is_empty());
+
+        // The same text twice asks the host once.
+        reduce(&mut state, FrameMessage::PathEditChanged("/tmp".to_owned()));
+        let effects = reduce(&mut state, FrameMessage::PathEditChanged("/tmp".to_owned()));
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn enter_on_words_keeps_the_filter_and_leaves_the_query_on_screen() {
+        let mut state = state();
+        state.pane.location = Some(location(&["home", "ana"]));
+        reduce(&mut state, FrameMessage::PathBarBlankPressed);
+        reduce(&mut state, FrameMessage::PathEditChanged("Doc".to_owned()));
+
+        let effects = reduce(&mut state, FrameMessage::PathEditSubmitted);
+
+        assert!(effects.is_empty(), "words are not navigated to");
+        assert!(state.pane.path_edit.is_none());
+        assert_eq!(state.pane.search.as_deref(), Some("Doc"));
+        assert_eq!(state.pane.filter, "Doc");
+    }
+
+    #[test]
+    fn leaving_the_address_bar_drops_the_filter_it_was_applying() {
+        let mut state = state();
+        state.pane.location = Some(location(&["home", "ana"]));
+        reduce(&mut state, FrameMessage::PathBarBlankPressed);
+        reduce(&mut state, FrameMessage::PathEditChanged("Doc".to_owned()));
+
+        let effects = reduce(&mut state, FrameMessage::PathEditorFocus(false));
+
+        assert!(state.pane.path_edit.is_none());
+        assert!(state.pane.filter.is_empty());
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        );
+    }
+
+    #[test]
+    fn escape_while_editing_a_filter_clears_it() {
+        let mut state = state();
+        state.pane.location = Some(location(&["home", "ana"]));
+        reduce(&mut state, FrameMessage::PathBarBlankPressed);
+        reduce(&mut state, FrameMessage::PathEditChanged("Doc".to_owned()));
+
+        let effects = apply_escape(&mut state);
+
+        assert!(state.pane.path_edit.is_none());
+        assert!(state.pane.filter.is_empty());
+        assert_eq!(
+            effects,
+            vec![Effect::Request(HostRequest::FilterChanged(String::new()))]
+        );
     }
 
     #[test]

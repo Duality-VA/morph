@@ -33,6 +33,18 @@ pub enum FrameMessage {
     },
     /// The blank part of the path bar was pressed.
     PathBarBlankPressed,
+    /// A mouse button was pressed anywhere while the path editor was open.
+    PointerPressed,
+    /// The pointer moved while a path bar was open.
+    PointerMoved {
+        /// The pointer's vertical position, in whole logical pixels.
+        y: u16,
+    },
+    /// Whether the path bar's field (address or search) still has focus after
+    /// a pointer press.
+    PathEditorFocus(bool),
+    /// Enter was pressed in the search field.
+    SearchSubmitted,
     /// The path editor's text changed.
     PathEditChanged(String),
     /// The path editor was submitted.
@@ -314,6 +326,9 @@ pub enum Effect {
     BlurFields,
     /// Scroll the assistant transcript to its newest item.
     SnapTranscript,
+    /// Ask whether the path editor still has focus; the answer arrives as
+    /// [`FrameMessage::PathEditorFocus`].
+    QueryPathEditorFocus,
     /// Query whether a text field is focused.
     QueryTextFocus {
         /// The chord that triggered the query.

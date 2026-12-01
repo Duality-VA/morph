@@ -163,7 +163,9 @@ fn opening_the_panel_changes_no_toolbar_path_sidebar_or_status_geometry() {
     let mut closed_ui = simulator(&closed, &assets, (1200.0, 760.0));
     let mut open_ui = simulator(&open, &assets, (1200.0, 760.0));
 
-    for selector in ["Home", "Filter…", "New folder", "1 item"] {
+    // The filter box is gone: Ctrl+F turns the breadcrumb bar itself into the
+    // search field, so `Home` is what covers the path bar here.
+    for selector in ["Home", "New folder", "1 item"] {
         let closed_bounds = closed_ui
             .find(selector)
             .unwrap_or_else(|_| panic!("{selector} in the closed frame"))

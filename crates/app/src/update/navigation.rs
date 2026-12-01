@@ -5,6 +5,8 @@
 //! frame's copy is driven by the `Navigated` Host_Update, so the Shell never
 //! calls its methods.
 
+use std::borrow::Cow;
+
 use engine_core::{EngineError, EntryKind, ProviderId, Root, RootKind, VfsPath};
 use view_host::frame::notify::NotificationSpec;
 use view_host::{
@@ -106,6 +108,8 @@ fn typed(state: &mut AppState, text: &str) -> Vec<Command> {
         return rejected(state, "Enter a path");
     }
 
+    let text = drive_root(text);
+    let text = text.as_ref();
     let provider = ProviderId::new(crate::engine::PROVIDER_ID);
     let resolved = if std::path::Path::new(text).is_absolute() {
         VfsPath::new(provider, text)
@@ -120,6 +124,24 @@ fn typed(state: &mut AppState, text: &str) -> Vec<Command> {
             intent: StatIntent::TypedPath,
         }],
         Err(error) => rejected(state, rejection(&error)),
+    }
+}
+
+/// `C:` on its own is how a person names a drive, so it is read as that drive's
+/// root.
+///
+/// The path model refuses drive-relative text on purpose: `C:foo` means "wherever
+/// drive C last was", which is process state and not a location. A bare prefix
+/// names no such relative place, so adding the separator says what was meant
+/// instead of failing as an invalid path.
+fn drive_root(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let bare_drive =
+        cfg!(windows) && bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if bare_drive {
+        Cow::Owned(format!("{text}\\"))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -383,5 +405,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_drive_letter_is_stat_ed_as_its_root() {
+        let mut state = shell();
+
+        let commands = typed(&mut state, "C:");
+
+        let Some(Command::Stat { path, .. }) = commands.into_iter().next() else {
+            panic!(
+                "a bare drive is stat-ed, not rejected: {:?}",
+                rejection(&state)
+            );
+        };
+        assert_eq!(path.as_path(), std::path::Path::new("C:\\"));
+        assert_eq!(rejection(&state), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_lowercase_drive_letter_is_the_same_root() {
+        let mut state = shell();
+
+        let commands = typed(&mut state, " d: ");
+
+        let Some(Command::Stat { path, .. }) = commands.into_iter().next() else {
+            panic!(
+                "a bare drive is stat-ed, not rejected: {:?}",
+                rejection(&state)
+            );
+        };
+        assert_eq!(path.as_path(), std::path::Path::new("d:\\"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_relative_text_is_still_refused() {
+        let mut state = shell();
+
+        let commands = typed(&mut state, "C:foo");
+
+        assert!(commands.is_empty());
+        assert_eq!(rejection(&state).as_deref(), Some("This path is not valid"));
     }
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+<<<<<<< HEAD
 # Safe inotify, eventfd and poll bindings for watching. Linux only, so the
 # crate still builds as an empty library elsewhere. Every dependency is Linux
 # only for the same reason: on another host nothing in this crate uses one, and
@@ -12,6 +13,14 @@ rust-version.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 engine-core.workspace = true
 engine-fs-local.workspace = true
+# The whole crate is `#![cfg(target_os = "linux")]`, so every dependency is
+# declared for Linux only: elsewhere the manifest would list dependencies no
+# compiled code refers to, and `cargo` reports them as unused.
+[target.'cfg(target_os = "linux")'.dependencies]
+engine-core.workspace = true
+engine-fs-local.workspace = true
+# Safe inotify, eventfd and poll bindings for watching. Linux only, so the
+# crate still builds as an empty library elsewhere.
 rustix.workspace = true
 # The freedesktop.org Trash, through the same crate Windows uses.
 trash.workspace = true

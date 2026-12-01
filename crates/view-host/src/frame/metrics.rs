@@ -7,7 +7,7 @@ pub const TITLE_BAR_HEIGHT: u16 = 36;
 /// Width of one caption button (minimise, maximise, close).
 pub const CAPTION_BUTTON_WIDTH: u16 = 46;
 /// Path-bar height in logical pixels.
-pub const PATH_BAR_HEIGHT: u16 = 36;
+pub const PATH_BAR_HEIGHT: u16 = 42;
 /// Status-bar height in logical pixels.
 pub const STATUS_BAR_HEIGHT: u16 = 28;
 /// Minimum window size in logical pixels.
@@ -21,7 +21,7 @@ pub const TOOLBAR_LABEL_HEIGHT: u16 = 32;
 /// Filter field width.
 pub const FILTER_WIDTH: u16 = 200;
 /// Text-field height.
-pub const FIELD_HEIGHT: u16 = 28;
+pub const FIELD_HEIGHT: u16 = 32;
 /// Divider hit area.
 pub const DIVIDER_HIT: u16 = 6;
 /// Divider line width.
@@ -32,6 +32,12 @@ pub const SECTION_HEADER_HEIGHT: u16 = 24;
 pub const TOOLBAR_ICON: u16 = 18;
 /// Path-bar icon size.
 pub const PATH_BAR_ICON: u16 = 16;
+/// Breadcrumb height; every crumb and the `…` menu share it.
+pub const CRUMB_HEIGHT: u16 = FIELD_HEIGHT;
+/// Horizontal padding inside one breadcrumb.
+pub const CRUMB_PADDING: u16 = 6;
+/// Home and drive icon size inside a breadcrumb.
+pub const CRUMB_ICON: u16 = 14;
 /// Breadcrumb separator icon size.
 pub const CRUMB_SEPARATOR_ICON: u16 = 12;
 /// Sidebar icon size.

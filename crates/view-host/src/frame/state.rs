@@ -67,6 +67,8 @@ pub struct FrameState {
     pub assistant: PanelState,
     /// Whether the window is maximised, so the title bar shows the right glyph.
     pub window_maximized: bool,
+    /// The pointer's last known vertical position, while a bar is open.
+    pub pointer_y: Option<u16>,
 }
 
 impl FrameState {
@@ -92,6 +94,7 @@ impl FrameState {
             diagnostics: DiagnosticsPanel::default(),
             assistant: PanelState::default(),
             window_maximized: false,
+            pointer_y: None,
         }
     }
 
@@ -118,6 +121,13 @@ pub struct PaneState {
     pub filter: String,
     /// The path editor, when editing.
     pub path_edit: Option<PathEdit>,
+    /// The path bar's search mode (Ctrl+F), when on.
+    ///
+    /// The bar shows one field instead of the breadcrumbs. Text that looks like
+    /// a path is held here and navigates on Enter; any other text is the
+    /// filter. The mode stays on while unfocused if there is text, so an
+    /// active filter is always visible.
+    pub search: Option<String>,
     /// The watch state.
     pub watch: WatchState,
 }

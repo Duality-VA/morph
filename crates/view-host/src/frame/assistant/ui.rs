@@ -695,7 +695,8 @@ fn setup_crumbs<'a>(
         items.push(match message {
             Some(message) if !is_current => button(label_text)
                 .padding(Padding::from([0.0, 2.0]))
-                .style(theme::crumb(palette))
+                // Full-strength text, as before: these setup crumbs are not the path bar.
+                .style(theme::crumb(palette, true))
                 .on_press(FrameMessage::Assistant(message))
                 .into(),
             _ => label_text.into(),

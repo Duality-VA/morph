@@ -3,7 +3,7 @@
 use iced::border::{self, Border};
 use iced::theme::Palette as IcedPalette;
 use iced::widget::rule::{self, FillMode};
-use iced::widget::{button, container, progress_bar, text_input};
+use iced::widget::{button, container, pick_list, progress_bar, text_input};
 use iced::{Background, Color, Shadow, Theme, Vector};
 use view_model::node::ButtonStyle;
 use view_model::palette::{Palette, ThemeMode};
@@ -135,27 +135,52 @@ pub fn sidebar_row(
 }
 
 /// The style of a breadcrumb button.
-pub fn crumb(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+///
+/// Ancestors are muted and brighten on hover; the current folder is always
+/// full-strength text. The label takes its colour from this style, so hover
+/// recolours it without the caller tracking state.
+pub fn crumb(palette: Palette, current: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let (fill, text) = match status {
-            button::Status::Active => (None, palette.get(ColorToken::Text)),
-            button::Status::Hovered => (
-                Some(palette.get(ColorToken::SurfaceAlt)),
-                palette.get(ColorToken::Text),
-            ),
-            button::Status::Pressed => (
-                Some(palette.get(ColorToken::Border)),
-                palette.get(ColorToken::Text),
-            ),
-            button::Status::Disabled => (None, palette.get(ColorToken::TextMuted)),
+            button::Status::Active if current => (None, ColorToken::Text),
+            button::Status::Active => (None, ColorToken::TextMuted),
+            button::Status::Hovered => (Some(ColorToken::SurfaceAlt), ColorToken::Text),
+            button::Status::Pressed => (Some(ColorToken::Border), ColorToken::Text),
+            button::Status::Disabled => (None, ColorToken::TextMuted),
         };
-
         button::Style {
-            background: fill.map(|rgb| background(color(rgb))),
-            text_color: color(text),
-            border: Border::default(),
+            background: fill.map(|token| background(color(palette.get(token)))),
+            text_color: color(palette.get(text)),
+            border: rounded(Color::TRANSPARENT, 0.0, Radius::Sm),
             shadow: Shadow::default(),
             snap: true,
+        }
+    }
+}
+
+/// The style of the collapsed-breadcrumb `…` menu: drawn like a crumb, with
+/// no box or arrow, so it reads as one more step in the path.
+pub fn crumb_menu(palette: Palette) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |_theme, status| {
+        let fill = match status {
+            pick_list::Status::Active => None,
+            pick_list::Status::Hovered | pick_list::Status::Opened { .. } => {
+                Some(ColorToken::SurfaceAlt)
+            }
+        };
+        let text = color(palette.get(if fill.is_some() {
+            ColorToken::Text
+        } else {
+            ColorToken::TextMuted
+        }));
+        pick_list::Style {
+            text_color: text,
+            placeholder_color: text,
+            handle_color: text,
+            background: fill.map_or(Background::Color(Color::TRANSPARENT), |token| {
+                background(color(palette.get(token)))
+            }),
+            border: rounded(Color::TRANSPARENT, 0.0, Radius::Sm),
         }
     }
 }
@@ -170,16 +195,18 @@ pub fn text_field(
         let border_color = if error {
             palette.get(ColorToken::Danger)
         } else if focused {
-            palette.get(ColorToken::Accent)
-        } else {
+            // Quiet focus: a neutral tone, no accent colour.
             palette.get(ColorToken::TextMuted)
+        } else {
+            palette.get(ColorToken::Border)
         };
 
         text_input::Style {
             background: background(color(palette.get(ColorToken::Background))),
             border: rounded(
                 color(border_color),
-                if focused { 2.0 } else { 1.0 },
+                // One width in every state, so focusing never shifts the text.
+                1.0,
                 Radius::Sm,
             ),
             icon: color(palette.get(ColorToken::TextMuted)),

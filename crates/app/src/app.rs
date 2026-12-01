@@ -288,10 +288,22 @@ impl App {
         }
     }
 
-    /// The application style: a clear background so the frame's rounded corners show through.
+    /// The application style: a clear background so the frame's rounded corners
+    /// show through, and an opaque one when maximised.
+    ///
+    /// A maximised window has square corners (`window_corner`), so clearing
+    /// clear gains nothing there and only lets the desktop show through if a
+    /// present lands before the frame is drawn, which is what made a maximised
+    /// window flicker transparent. Clearing the theme background instead shows
+    /// the window colour in that moment.
     fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
+        let background_color = if self.state.frame.window_maximized {
+            theme.palette().background
+        } else {
+            iced::Color::TRANSPARENT
+        };
         iced::theme::Style {
-            background_color: iced::Color::TRANSPARENT,
+            background_color,
             text_color: theme.palette().text,
         }
     }
