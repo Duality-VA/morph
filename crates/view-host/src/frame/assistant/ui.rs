@@ -113,22 +113,13 @@ pub(crate) fn toolbar_control<'a>(
     }
 
     let labelled = mode == LabelMode::IconAndLabel;
-    let mut button = iced::widget::button(
-        row(content)
-            .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(f32::from(metrics::TOOLBAR_LABEL_HEIGHT)))
-    .style(theme::toolbar_button(palette, active))
-    .on_press(FrameMessage::Assistant(PanelMessage::Toggle));
-
-    button = if labelled {
-        button.padding(Padding::from([0.0, space(SpaceToken::Xs)]))
-    } else {
-        button
-            .width(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
-            .padding(Padding::from(0))
-    };
+    let button = crate::frame::ui::toolbar_button(
+        content,
+        labelled,
+        palette,
+        active,
+        Some(FrameMessage::Assistant(PanelMessage::Toggle)),
+    );
 
     iced::widget::tooltip(
         button,

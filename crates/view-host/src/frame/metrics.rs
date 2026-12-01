@@ -43,9 +43,9 @@ pub const POPOVER_ICON: u16 = 16;
 /// Toolbar group separator width.
 pub const TOOLBAR_SEPARATOR_WIDTH: u16 = 1;
 /// Toolbar group separator height.
-pub const TOOLBAR_SEPARATOR_HEIGHT: u16 = 20;
+pub const TOOLBAR_SEPARATOR_HEIGHT: u16 = 16;
 /// Toolbar group separator margin on each side.
-pub const TOOLBAR_SEPARATOR_MARGIN: u16 = 8;
+pub const TOOLBAR_SEPARATOR_MARGIN: u16 = 6;
 /// Focus ring width.
 pub const FOCUS_RING: u16 = 2;
 /// Minimum sidebar width.

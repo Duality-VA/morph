@@ -81,7 +81,8 @@ pub fn toolbar_button(
         button::Style {
             background: fill.map(|rgb| background(color(rgb))),
             text_color: text,
-            border: Border::default(),
+            // Rounded so hover and pressed fills read as soft pills, not tiles.
+            border: rounded(Color::TRANSPARENT, 0.0, Radius::Md),
             shadow: Shadow::default(),
             snap: true,
         }

@@ -238,7 +238,12 @@ fn the_toolbar_assistant_control_is_pressed_while_open() {
     let control = ui.find("Assistant").expect("the toolbar control");
     let bounds = control.bounds();
     assert!(
-        bounds.y < f32::from(view_host::frame::metrics::TOOLBAR_HEIGHT),
+        // The toolbar sits directly under the custom title bar.
+        bounds.y
+            < f32::from(
+                view_host::frame::metrics::TITLE_BAR_HEIGHT
+                    + view_host::frame::metrics::TOOLBAR_HEIGHT
+            ),
         "the first Assistant text is the toolbar control, at {bounds:?}"
     );
 }

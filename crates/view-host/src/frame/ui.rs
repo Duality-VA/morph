@@ -413,6 +413,43 @@ fn toolbar_view<'a>(
     .into()
 }
 
+/// One toolbar button, shared by every control including the Assistant toggle.
+///
+/// Every button is the same height and centres its content on both axes. An
+/// Iced button places its content at the top-left of its padding box, so
+/// without the centring container an icon sits high in a fixed-size button.
+pub(crate) fn toolbar_button<'a>(
+    content: Vec<Element<'a, FrameMessage>>,
+    labelled: bool,
+    palette: Palette,
+    active: bool,
+    on_press: Option<FrameMessage>,
+) -> Element<'a, FrameMessage> {
+    let inner = container(
+        row(content)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center),
+    )
+    .center_y(Length::Fill);
+    let inner = if labelled {
+        inner.padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+    } else {
+        inner.center_x(Length::Fill)
+    };
+    let button = button(inner)
+        .height(Length::Fixed(f32::from(metrics::TOOLBAR_LABEL_HEIGHT)))
+        .padding(Padding::from(0))
+        .style(theme::toolbar_button(palette, active))
+        .on_press_maybe(on_press);
+    if labelled {
+        button.into()
+    } else {
+        button
+            .width(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
+            .into()
+    }
+}
+
 fn toolbar_separator<'a>(palette: Palette) -> Element<'a, FrameMessage> {
     container(
         rule::vertical(f32::from(metrics::TOOLBAR_SEPARATOR_WIDTH))
@@ -460,32 +497,29 @@ fn toolbar_control<'a>(
                 .into(),
         );
         if control == ToolbarControl::ViewSwitcher {
+            // Muted so the chevron reads as a hint, not as a second label.
+            let chevron = if active {
+                color
+            } else {
+                col(palette, ColorToken::TextMuted)
+            };
             content.push(icon_element(
                 assets,
                 IconName::ChevronDown,
                 f32::from(metrics::CRUMB_SEPARATOR_ICON),
-                color,
+                chevron,
             ));
         }
     }
 
     let labelled = mode == LabelMode::IconAndLabel && control.label().is_some();
-    let mut button = button(
-        row(content)
-            .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(f32::from(metrics::TOOLBAR_LABEL_HEIGHT)))
-    .style(theme::toolbar_button(palette, active))
-    .on_press_maybe(enabled.then_some(FrameMessage::Toolbar(control)));
-
-    button = if labelled {
-        button.padding(Padding::from([0.0, space(SpaceToken::Xs)]))
-    } else {
-        button
-            .width(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
-            .padding(Padding::from(0))
-    };
+    let button = toolbar_button(
+        content,
+        labelled,
+        palette,
+        active,
+        enabled.then_some(FrameMessage::Toolbar(control)),
+    );
 
     tooltip(
         button,
