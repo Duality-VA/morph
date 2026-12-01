@@ -1253,13 +1253,15 @@ pub fn turn_context(state: &AppState) -> Option<TurnContext> {
         .take(50)
         .map(|(_, entry)| entry.display_name.clone())
         .collect();
-    Some(context_for(
+    let mut context = context_for(
         scope,
         display_path,
         state.frame.assistant.chat.mode(),
         state.filters.show_hidden,
         selected_names,
-    ))
+    );
+    context.project = state.assistant.project.session.clone();
+    Some(context)
 }
 
 /// The exact context snapshot, with at most fifty selected names.

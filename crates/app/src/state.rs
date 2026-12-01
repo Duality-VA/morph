@@ -334,6 +334,8 @@ pub struct AssistantState {
     pub memory: crate::assistant::memory::Memory,
     /// The conversation `memory` belongs to; a different one starts it afresh.
     pub memory_conversation: Option<view_model::assistant::ConversationId>,
+    /// The open Plugin_Project and the records read at start.
+    pub project: crate::assistant::project::ProjectState,
 }
 
 /// The one value the `Update_Function` owns.
@@ -438,7 +440,10 @@ impl AppState {
         let now = Instant::now();
         Self {
             frame: FrameState::new(view_host::DisplaySettings::default()),
-            assistant: AssistantState::default(),
+            assistant: AssistantState {
+                project: crate::assistant::project::ProjectState::new(&config_dir),
+                ..AssistantState::default()
+            },
             view_area: ViewArea::new(now),
             template: None,
             location: None,
