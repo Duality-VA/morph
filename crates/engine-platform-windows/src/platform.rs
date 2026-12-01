@@ -277,7 +277,7 @@ impl PlatformFs for WindowsPlatform {
         ops::remove_dir(path)
     }
 
-    /// The Recycle Bin, through [`crate::trash`]: a removable volume or a network
+    /// The Recycle Bin, through `crate::trash`: a removable volume or a network
     /// share is refused with `Unsupported`, and the shell is handed the plain
     /// spelling of the path.
     fn trash(&self, path: &Path) -> PlatformResult<()> {

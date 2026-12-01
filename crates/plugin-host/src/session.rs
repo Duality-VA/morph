@@ -14,6 +14,8 @@ const MAX_CURSORS: usize = 1_024;
 pub struct LocationSessionId(u64);
 
 impl LocationSessionId {
+    /// Only the tests and the `test-hooks` printers mint an id directly; the
+    /// Runtime owns the counter.
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn new(value: u64) -> Self {
         Self(value)
@@ -28,7 +30,7 @@ impl LocationSessionId {
 /// A host-issued id as seen by plugins and templates.
 ///
 /// Wrapping a string does not make it valid: the Runtime checks every id it
-/// receives against the open Location_Session's [`IdTable`].
+/// receives against the open Location_Session's `IdTable`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(String);
 

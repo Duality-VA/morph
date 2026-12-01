@@ -103,9 +103,9 @@ pub trait Vfs: Send + Sync {
     ///
     /// - `parent` and its provider must be in scope for this provider;
     /// - `name` must satisfy the platform's filename rules, unchecked with
-    ///   [`EngineError::InvalidName`];
+    ///   [`crate::EngineError::InvalidName`];
     /// - `bytes` must be at most 1 MiB, otherwise
-    ///   [`EngineError::TooLarge`].
+    ///   [`crate::EngineError::TooLarge`].
     ///
     /// No link is ever followed: a link at the target name is an existing
     /// entry in [`WriteMode::CreateNew`] and a refusal in

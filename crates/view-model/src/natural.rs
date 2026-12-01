@@ -1,6 +1,6 @@
 //! Natural, case-insensitive name order (`view.md` §6.1, D11).
 //!
-//! Names are compared as a sequence of [`Natural_Token`]s: maximal runs of ASCII
+//! Names are compared as a sequence of natural tokens: maximal runs of ASCII
 //! digits, or one character that is not an ASCII digit. Digit runs compare by numeric
 //! value without parsing them into an integer; other characters compare after
 //! per-character Unicode lowercasing. A digit run sorts before a non-digit character,

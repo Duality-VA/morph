@@ -37,7 +37,7 @@
 //!
 //! # Invariants
 //!
-//! - `unsafe` is permitted in [`volumes`], [`ffi_ops`], and [`recycle_policy`]
+//! - `unsafe` is permitted in `volumes`, `ffi_ops`, and `recycle_policy`
 //!   only: Win32 drive enumeration has no `std` equivalent, and neither has a
 //!   non-replacing rename (`MoveFileExW`), setting the hidden attribute on an
 //!   existing entry (`SetFileAttributesW`), or reading the registry policy

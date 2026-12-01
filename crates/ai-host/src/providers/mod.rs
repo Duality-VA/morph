@@ -2,7 +2,7 @@
 //!
 //! `rig` is the only module allowed to name a Rig crate. Everything this
 //! module exports is a Morph type, so no Rig name reaches the crate's public
-//! API. The [`DispatchPolicy`] seam is crate-private: task 14.14 replaces the
+//! API. The `DispatchPolicy` seam is crate-private: task 14.14 replaces the
 //! current refuse-everything policy with the Permission_Gate, without changing
 //! the adapter.
 

@@ -96,6 +96,11 @@
 //! To see it end to end, run
 //! `cargo run -p engine-platform-linux --example ls -- /some/directory`.
 
+// Off Linux this crate compiles to nothing, so the links in these docs name
+// items that are not there. They resolve where the crate is built, which is
+// also the only place the dependencies that define them are declared. This
+// comes before the crate-level `cfg`, which strips every attribute after it.
+#![cfg_attr(not(target_os = "linux"), allow(rustdoc::broken_intra_doc_links))]
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

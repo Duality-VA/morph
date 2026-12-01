@@ -1,7 +1,7 @@
 //! Reading a Lua value through a trait, so conversion runs with or without Lua.
 //!
 //! Two adapters exist: [`MluaSource`] over a real `mlua::Value`, which uses raw
-//! table access only, and [`OwnedSource`], an owned tree the property tests and
+//! table access only, and `OwnedSource`, an owned tree the property tests and
 //! the test printer build without a Lua state.
 
 use std::borrow::Cow;
@@ -137,7 +137,8 @@ impl Source for MluaSource {
     }
 }
 
-/// The value stored in one [`OwnedSource`] node.
+/// The value stored in one `OwnedSource` node.
+#[cfg(any(test, feature = "test-hooks"))]
 #[derive(Clone, Debug)]
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) enum OwnedValue {
@@ -165,6 +166,10 @@ pub(crate) struct OwnedNode {
 }
 
 /// A [`Source`] over an owned tree.
+///
+/// Test support: the property tests build definitions with it, and `cargo doc`
+/// does not see it because it is only compiled for tests.
+#[cfg(any(test, feature = "test-hooks"))]
 #[derive(Clone)]
 #[cfg(any(test, feature = "test-hooks"))]
 pub struct OwnedSource(Rc<OwnedNode>);
