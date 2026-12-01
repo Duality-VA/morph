@@ -31,6 +31,7 @@ pub enum LoadOutcome {
 }
 
 /// Every message the `Update_Function` accepts.
+#[allow(clippy::large_enum_variant)]
 pub enum Msg {
     /// A message from the frame, already produced by the UI layer.
     Frame(FrameMessage),
@@ -69,6 +70,15 @@ pub enum Msg {
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<Vec<ai_host::PlanOutcome>>,
     },
+    /// One project Tool the gated Turn asks the Shell to run.
+    AssistantProjectCall {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The typed project call.
+        call: ai_host::ProjectCall,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
+    },
     /// The outcome of an asynchronous Command.
     Reply(Reply),
     /// An Iced lifecycle event.
@@ -86,6 +96,7 @@ pub enum Lifecycle {
 }
 
 /// The outcome of an asynchronous Command.
+#[allow(clippy::large_enum_variant)]
 pub enum Reply {
     /// The Places the engine can start browsing from (Requirements 2.2, 6.1).
     Roots(Result<Vec<Root>>),
@@ -269,6 +280,17 @@ pub enum Reply {
     },
     /// The inline code spans that resolve inside the scope.
     AssistantLinksResolved(Vec<String>),
+    /// One project Tool's IO finished.
+    AssistantProjectIoDone {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The typed request that ran.
+        call: ai_host::ProjectCall,
+        /// What the IO produced.
+        outcome: crate::assistant::project::tools::IoOutcome,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
+    },
     /// The History list the Chat_Store loaded.
     AssistantHistory(Vec<view_host::frame::assistant::HistoryRow>),
     /// A History mutation ended.

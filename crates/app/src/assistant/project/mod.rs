@@ -11,11 +11,12 @@ pub mod hash;
 pub mod manifest;
 pub mod starters;
 pub mod store;
+pub mod tools;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ai_host::{ProjectSession, ToolResult};
+use ai_host::ProjectSession;
 use engine_core::{ProviderId, Vfs, VfsPath};
 use view_model::assistant::StepId;
 use view_model::project::ProjectStatus;
@@ -37,6 +38,43 @@ pub struct ProjectState {
     pub waiting: Vec<WaitingReport>,
     /// The view the Location showed before the project opened.
     pub previous_view: Option<plugin_host::ViewAddress>,
+    /// Preview jobs the Shell started and the replies they answer.
+    pub previews: BTreeMap<plugin_host::preview::PreviewTicket, PendingPreview>,
+}
+
+/// One preview job whose reply waits on `PreviewDone`.
+#[derive(Debug)]
+pub struct PendingPreview {
+    /// The plugin the job belongs to.
+    pub plugin: String,
+    /// What the job is for.
+    pub kind: PendingKind,
+    /// The reply the Turn waits on, except for an Edit_Report, which answers
+    /// the waiting reports instead.
+    pub reply: Option<tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>>,
+}
+
+/// Why a preview job ran.
+#[derive(Debug)]
+pub enum PendingKind {
+    /// An Edit_Report waiting for the reload.
+    Edit {
+        /// The reload revision.
+        revision: u64,
+    },
+    /// A Save validating the draft before its card.
+    Save {
+        /// What the card lists.
+        summary: ai_host::WriteSummary,
+        /// The token an approval carries.
+        token: ai_host::WriteToken,
+    },
+    /// `validate_plugin`.
+    Validate,
+    /// `preview_render`.
+    Render,
+    /// `test_scraper`.
+    Scrape,
 }
 
 impl ProjectState {
@@ -54,6 +92,7 @@ impl ProjectState {
             revision: 0,
             waiting: Vec::new(),
             previous_view: None,
+            previews: BTreeMap::new(),
         }
     }
 }
@@ -71,6 +110,7 @@ impl Default for ProjectState {
             revision: 0,
             waiting: Vec::new(),
             previous_view: None,
+            previews: BTreeMap::new(),
         }
     }
 }
@@ -84,8 +124,10 @@ pub struct WaitingReport {
     pub revision: u64,
     /// The change line, such as `patched views/table.lua: 1 edit`.
     pub change: String,
+    /// The prepared Draft this edit produced, for the preview.
+    pub prepared: plugin_host::PreparedPlugin,
     /// The reply the bridge waits on.
-    pub reply: tokio::sync::oneshot::Sender<ToolResult>,
+    pub reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
 }
 
 fn vfs_path(path: &std::path::Path) -> VfsPath {

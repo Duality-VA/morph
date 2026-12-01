@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ai_host::agent::{Platform, TurnContext, TurnEnd, TurnEvent};
-use ai_host::{AssistantEvent, ChatStore, ConnectionSecret, Redactor};
+use ai_host::{
+    AssistantEvent, ChatStore, ConnectionSecret, DiagnosticDto, ProjectCall, ProjectOutcome,
+    ProjectRequest, Redactor, ToolResult,
+};
 use view_host::frame::assistant::{
     self, KeyOutcome, PanelEffect, PanelMessage, PanelScreen, SetupState, TurnEnd as PanelTurnEnd,
 };
@@ -265,6 +268,13 @@ pub fn message(state: &mut AppState, message: crate::message::Msg) -> Vec<Comman
         }
         Msg::AssistantPlanRequest { plan, reply, .. } => {
             vec![Command::AssistantRunPlan { plan, reply }]
+        }
+        Msg::AssistantProjectCall { turn, call, reply } => {
+            if state.assistant.turn != Some(turn) {
+                let _ = reply.send(failed_outcome(call.step, "the turn is no longer running"));
+                return Vec::new();
+            }
+            project_call(state, call, reply)
         }
         _ => Vec::new(),
     }
@@ -1009,6 +1019,12 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         Reply::AssistantLinksResolved(texts) => {
             panel(state, PanelMessage::FileLinksResolved(texts))
         }
+        Reply::AssistantProjectIoDone {
+            turn,
+            call,
+            outcome,
+            reply,
+        } => project_io_done(state, turn, call, outcome, reply),
         Reply::AssistantHistory(rows) => panel(state, PanelMessage::HistoryChanged(rows)),
         Reply::AssistantHistoryChanged { result } => match result {
             Ok(rows) => panel(state, PanelMessage::HistoryChanged(rows)),
@@ -1262,6 +1278,866 @@ pub fn turn_context(state: &AppState) -> Option<TurnContext> {
     );
     context.project = state.assistant.project.session.clone();
     Some(context)
+}
+
+fn ok_outcome(step: view_model::assistant::StepId, content: String) -> ProjectOutcome {
+    ProjectOutcome::Result(ToolResult {
+        id: step,
+        content,
+        is_error: false,
+        content_bytes: 0,
+        path: None,
+    })
+}
+
+fn failed_outcome(
+    step: view_model::assistant::StepId,
+    message: impl Into<String>,
+) -> ProjectOutcome {
+    ProjectOutcome::Result(ToolResult {
+        id: step,
+        content: message.into(),
+        is_error: true,
+        content_bytes: 0,
+        path: None,
+    })
+}
+
+/// Answers the project Tools that need no IO, or forwards the rest.
+fn project_call(
+    state: &mut AppState,
+    call: ProjectCall,
+    reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
+) -> Vec<Command> {
+    match &call.request {
+        ProjectRequest::ListPlugins => {
+            let text = list_plugins_text(state);
+            let _ = reply.send(ok_outcome(call.step, text));
+            Vec::new()
+        }
+        ProjectRequest::Diagnostics => {
+            let text = diagnostics_for_open(state);
+            let _ = reply.send(ok_outcome(call.step, text));
+            Vec::new()
+        }
+        ProjectRequest::SampleData(args) => {
+            let rows = sample_rows(state, args.n.get() as usize);
+            let text = crate::assistant::project::tools::sample_text(&rows);
+            let _ = reply.send(ok_outcome(call.step, text));
+            Vec::new()
+        }
+        request => {
+            let Some(scope) = current_scope(state) else {
+                let _ = reply.send(failed_outcome(call.step, "no folder is open"));
+                return Vec::new();
+            };
+            let source_dir = source_dir_for(state, request);
+            let Some(turn) = state.assistant.turn else {
+                let _ = reply.send(failed_outcome(call.step, "no turn is running"));
+                return Vec::new();
+            };
+            vec![Command::AssistantProjectIo {
+                turn,
+                call,
+                session: state.assistant.project.session.clone(),
+                scope,
+                source_dir,
+                reply,
+            }]
+        }
+    }
+}
+
+fn source_dir_for(state: &AppState, request: &ProjectRequest) -> Option<std::path::PathBuf> {
+    let id = match request {
+        ProjectRequest::Open(args) => args.id.as_str(),
+        ProjectRequest::Fork(args) => args.source.as_str(),
+        _ => return None,
+    };
+    state.plugin.as_ref().and_then(|runtime| {
+        runtime
+            .plugins()
+            .into_iter()
+            .find(|info| info.id.as_str() == id)
+            .map(|info| info.dir)
+    })
+}
+
+fn plugin_origin(
+    state: &AppState,
+    info: &plugin_host::PluginInfo,
+) -> view_model::project::PluginOrigin {
+    use plugin_host::PluginSource;
+    use view_model::project::PluginOrigin;
+    match info.source {
+        PluginSource::Bundled => PluginOrigin::Bundled,
+        PluginSource::User | PluginSource::Runtime => {
+            if state
+                .assistant
+                .project
+                .records
+                .contains_key(info.id.as_str())
+            {
+                PluginOrigin::Generated
+            } else {
+                PluginOrigin::Yours
+            }
+        }
+    }
+}
+
+fn plugin_load(status: &plugin_host::LoadStatus) -> view_model::project::PluginLoad {
+    use plugin_host::LoadStatus;
+    use view_model::project::PluginLoad;
+    match status {
+        LoadStatus::Loaded => PluginLoad::Loaded,
+        LoadStatus::Failed { .. } | LoadStatus::Stopped => PluginLoad::Failed,
+        LoadStatus::Loading => PluginLoad::Loading,
+    }
+}
+
+fn list_plugins_text(state: &AppState) -> String {
+    let Some(runtime) = state.plugin.as_ref() else {
+        return "the Plugin_Runtime is not running".to_owned();
+    };
+    let views = runtime.views();
+    let rows: Vec<ai_host::tools::project::report::PluginLine> = runtime
+        .plugins()
+        .into_iter()
+        .map(|info| {
+            let titles: Vec<(String, String)> = views
+                .iter()
+                .filter(|view| view.address.plugin().as_str() == info.id.as_str())
+                .map(|view| (view.address.view().as_str().to_owned(), view.title.clone()))
+                .collect();
+            let has_draft = state
+                .assistant
+                .project
+                .session
+                .open
+                .as_ref()
+                .is_some_and(|open| open.plugin.as_str() == info.id.as_str());
+            crate::assistant::project::tools::plugin_line(
+                info.id.as_str(),
+                info.manifest.name(),
+                plugin_origin(state, &info),
+                plugin_load(&info.status),
+                titles,
+                has_draft,
+            )
+        })
+        .collect();
+    ai_host::tools::project::report::list_plugins_text(&rows)
+}
+
+fn diagnostics_for_open(state: &AppState) -> String {
+    let Some(open) = state.assistant.project.session.open.as_ref() else {
+        return "no plugin project is open".to_owned();
+    };
+    let Some(runtime) = state.plugin.as_ref() else {
+        return "the Plugin_Runtime is not running".to_owned();
+    };
+    let plugin = runtime
+        .plugins()
+        .into_iter()
+        .find(|info| info.id.as_str() == open.plugin.as_str())
+        .map(|info| info.id);
+    let Some(plugin) = plugin else {
+        return "the open plugin is not registered".to_owned();
+    };
+    let mut diagnostics = runtime.diagnostics(&plugin).unwrap_or_default();
+    diagnostics.reverse();
+    diagnostics.truncate(20);
+    let dtos: Vec<DiagnosticDto> = diagnostics.iter().map(dto_of).collect();
+    if dtos.is_empty() {
+        "no diagnostics".to_owned()
+    } else {
+        crate::assistant::project::tools::diagnostics_text(&dtos)
+    }
+}
+
+fn dto_of(diagnostic: &plugin_host::Diagnostic) -> DiagnosticDto {
+    DiagnosticDto {
+        severity: match diagnostic.severity {
+            plugin_host::Severity::Info => "info",
+            plugin_host::Severity::Warning => "warning",
+            plugin_host::Severity::Error => "error",
+        }
+        .to_owned(),
+        file: diagnostic.file.clone(),
+        line: diagnostic.line,
+        phase: diagnostic
+            .phase
+            .map(|phase| phase.to_string())
+            .unwrap_or_else(|| "unknown".to_owned()),
+        message: diagnostic.message.clone(),
+    }
+}
+
+fn sample_rows(state: &AppState, limit: usize) -> Vec<ai_host::tools::project::report::SampleRow> {
+    use view_model::format::{self, FixedOffset};
+    state
+        .store
+        .entries()
+        .iter()
+        .take(limit)
+        .map(|entry| ai_host::tools::project::report::SampleRow {
+            name: entry.name.clone(),
+            kind: match entry.kind {
+                engine_core::dto::EntryKind::Directory => "folder",
+                engine_core::dto::EntryKind::Symlink => "link",
+                _ => "file",
+            }
+            .to_owned(),
+            ext: entry.ext.clone(),
+            size: entry.size.unwrap_or(0),
+            modified: entry
+                .modified
+                .map(|time| format::date(time, &FixedOffset::UTC)),
+            child_count: None,
+            fields: Vec::new(),
+        })
+        .collect()
+}
+
+fn project_io_done(
+    state: &mut AppState,
+    turn: TurnId,
+    call: ProjectCall,
+    outcome: crate::assistant::project::tools::IoOutcome,
+    reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
+) -> Vec<Command> {
+    use crate::assistant::project::tools::IoOutcome;
+    if state.assistant.turn != Some(turn) {
+        let _ = reply.send(failed_outcome(call.step, "the turn is no longer running"));
+        return Vec::new();
+    }
+    match outcome {
+        IoOutcome::Text {
+            content,
+            is_error,
+            content_bytes,
+            path,
+        } => {
+            let _ = reply.send(ProjectOutcome::Result(ToolResult {
+                id: call.step,
+                content,
+                is_error,
+                content_bytes,
+                path,
+            }));
+            Vec::new()
+        }
+        IoOutcome::Failed(message) => {
+            let _ = reply.send(failed_outcome(call.step, message));
+            Vec::new()
+        }
+        IoOutcome::Opened {
+            message,
+            prepared,
+            origin,
+            starter,
+            forked_from,
+        } => apply_opened(
+            state,
+            call.step,
+            message,
+            prepared,
+            origin,
+            starter,
+            forked_from,
+            reply,
+        ),
+        IoOutcome::Closed { message } => {
+            state.assistant.project.session.open = None;
+            state.assistant.project.status = None;
+            push_event(
+                state,
+                crate::assistant::project::events::discarded(
+                    crate::assistant::project::events::now_ms(),
+                ),
+            );
+            let _ = reply.send(ProjectOutcome::Closed {
+                result: ToolResult {
+                    id: call.step,
+                    content: message,
+                    is_error: false,
+                    content_bytes: 0,
+                    path: None,
+                },
+            });
+            Vec::new()
+        }
+        IoOutcome::Edited {
+            change,
+            added,
+            removed,
+            diff,
+            prepared,
+        } => apply_edit(state, call, reply, change, added, removed, diff, prepared),
+        IoOutcome::SaveSummary {
+            summary,
+            token,
+            prepared,
+        } => start_validate(state, call, reply, summary, token, prepared),
+        IoOutcome::DeleteSummary { summary, token } => {
+            let _ = reply.send(ProjectOutcome::NeedsApproval { summary, token });
+            Vec::new()
+        }
+        IoOutcome::Saved { message, prepared } => {
+            apply_saved(state, message, prepared);
+            let _ = reply.send(ok_outcome(call.step, "Saved.".to_owned()));
+            Vec::new()
+        }
+        IoOutcome::Deleted { message } => {
+            let _ = reply.send(ok_outcome(call.step, message));
+            Vec::new()
+        }
+        IoOutcome::Preview { prepared, kind } => {
+            start_tool_preview(state, call.step, reply, prepared, kind)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_opened(
+    state: &mut AppState,
+    step: view_model::assistant::StepId,
+    message: String,
+    prepared: plugin_host::PreparedPlugin,
+    origin: view_model::project::PluginOrigin,
+    starter: String,
+    forked_from: Option<String>,
+    reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
+) -> Vec<Command> {
+    let id = prepared.manifest.id().as_str().to_owned();
+    let Some(plugin) = ai_host::tools::project::paths::PluginIdArg::new(&id).ok() else {
+        let _ = reply.send(failed_outcome(step, "invalid plugin id"));
+        return Vec::new();
+    };
+    let Some(draft_dir) = vfs_path(&prepared.dir) else {
+        let _ = reply.send(failed_outcome(step, "the draft folder is not available"));
+        return Vec::new();
+    };
+    let conversation = state.frame.assistant.chat.conversation.id;
+    let project = ai_host::OpenProject {
+        plugin: plugin.clone(),
+        origin,
+        draft_dir,
+        conversation,
+    };
+    state.assistant.project.session.open = Some(project.clone());
+    state.assistant.project.status = Some(view_model::project::ProjectStatus::Draft);
+    state.assistant.project.records.insert(
+        id.clone(),
+        crate::assistant::project::ProjectRecord {
+            version: crate::assistant::project::store::STORE_VERSION,
+            plugin: id.clone(),
+            origin: match origin {
+                view_model::project::PluginOrigin::Generated => "generated",
+                _ => "yours",
+            }
+            .to_owned(),
+            forked_from,
+            conversation: format!("{conversation:?}"),
+            saved_hash: None,
+            starter,
+        },
+    );
+    if let Some(runtime) = state.plugin.as_mut()
+        && let Err(error) = runtime.load_draft(prepared)
+    {
+        let _ = reply.send(failed_outcome(step, error.to_string()));
+        return Vec::new();
+    }
+    let _ = reply.send(ProjectOutcome::Opened {
+        result: ToolResult {
+            id: step,
+            content: message,
+            is_error: false,
+            content_bytes: 0,
+            path: None,
+        },
+        project,
+    });
+    Vec::new()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_edit(
+    state: &mut AppState,
+    call: ProjectCall,
+    reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
+    change: String,
+    added: usize,
+    removed: usize,
+    diff: Option<String>,
+    prepared: plugin_host::PreparedPlugin,
+) -> Vec<Command> {
+    state.assistant.project.revision += 1;
+    let revision = state.assistant.project.revision;
+    push_event(
+        state,
+        crate::assistant::project::events::edited(
+            view_model::project::ProjectEventKind::Edited,
+            &change,
+            None,
+            added,
+            removed,
+            diff.as_deref(),
+            crate::assistant::project::events::now_ms(),
+        ),
+    );
+    if let Some(runtime) = state.plugin.as_mut()
+        && let Err(error) = runtime.load_draft(prepared.clone())
+    {
+        let _ = reply.send(failed_outcome(call.step, error.to_string()));
+        return Vec::new();
+    }
+    if !call.batch.last {
+        let _ = reply.send(ok_outcome(
+            call.step,
+            "applied; see the report of the last edit".to_owned(),
+        ));
+        return Vec::new();
+    }
+    state
+        .assistant
+        .project
+        .waiting
+        .push(crate::assistant::project::WaitingReport {
+            step: call.step,
+            revision,
+            change,
+            prepared,
+            reply,
+        });
+    Vec::new()
+}
+
+fn start_validate(
+    state: &mut AppState,
+    call: ProjectCall,
+    reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
+    summary: ai_host::WriteSummary,
+    token: ai_host::WriteToken,
+    prepared: plugin_host::PreparedPlugin,
+) -> Vec<Command> {
+    let files: Vec<(String, String)> = Vec::new();
+    let job = plugin_host::preview::PreviewJob::Validate { files };
+    start_preview(
+        state,
+        call.step,
+        Some(reply),
+        prepared,
+        job,
+        crate::assistant::project::PendingKind::Save { summary, token },
+    )
+}
+
+fn start_tool_preview(
+    state: &mut AppState,
+    step: view_model::assistant::StepId,
+    reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
+    prepared: plugin_host::PreparedPlugin,
+    kind: crate::assistant::project::tools::PreviewKind,
+) -> Vec<Command> {
+    use crate::assistant::project::PendingKind;
+    use crate::assistant::project::tools::PreviewKind as Kind;
+    let plugin = prepared.manifest.id().as_str().to_owned();
+    let (job, pending) = match kind {
+        Kind::Validate { files } => (
+            plugin_host::preview::PreviewJob::Validate { files },
+            PendingKind::Validate,
+        ),
+        Kind::Render { view_id } => {
+            let view = view_for(state, &plugin, view_id.as_deref());
+            let Some(view) = view else {
+                let _ = reply.send(failed_outcome(step, "the draft offers no view"));
+                return Vec::new();
+            };
+            (
+                plugin_host::preview::PreviewJob::Render { view },
+                PendingKind::Render,
+            )
+        }
+        Kind::Scrape { paths } => {
+            let entries = scraped_entries(state, &paths);
+            (
+                plugin_host::preview::PreviewJob::Scrape { entries },
+                PendingKind::Scrape,
+            )
+        }
+    };
+    start_preview(state, step, Some(reply), prepared, job, pending)
+}
+
+fn start_preview(
+    state: &mut AppState,
+    _step: view_model::assistant::StepId,
+    reply: Option<tokio::sync::oneshot::Sender<ProjectOutcome>>,
+    prepared: plugin_host::PreparedPlugin,
+    job: plugin_host::preview::PreviewJob,
+    kind: crate::assistant::project::PendingKind,
+) -> Vec<Command> {
+    let plugin = prepared.manifest.id().as_str().to_owned();
+    let Some(runtime) = state.plugin.as_mut() else {
+        if let Some(reply) = reply {
+            let _ = reply.send(failed_outcome(
+                view_model::assistant::StepId::from_bytes([0; 16]),
+                "the Plugin_Runtime is not running",
+            ));
+        }
+        return Vec::new();
+    };
+    match runtime.preview(prepared, job) {
+        Ok(ticket) => {
+            state.assistant.project.previews.insert(
+                ticket,
+                crate::assistant::project::PendingPreview {
+                    plugin,
+                    kind,
+                    reply,
+                },
+            );
+        }
+        Err(error) => {
+            if let Some(reply) = reply {
+                let _ = reply.send(failed_outcome(
+                    view_model::assistant::StepId::from_bytes([0; 16]),
+                    error.to_string(),
+                ));
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn view_for(state: &AppState, plugin: &str, view_id: Option<&str>) -> Option<plugin_host::ViewId> {
+    let runtime = state.plugin.as_ref()?;
+    let views = runtime.views();
+    let views: Vec<&plugin_host::ViewInfo> = views
+        .iter()
+        .filter(|view| view.address.plugin().as_str() == plugin)
+        .collect();
+    views
+        .iter()
+        .find(|view| view_id.is_some_and(|id| view.address.view().as_str() == id))
+        .or_else(|| views.first())
+        .map(|view| view.address.view().clone())
+}
+
+fn scraped_entries(state: &AppState, paths: &[String]) -> Vec<plugin_host::SessionId> {
+    let mut entries = Vec::new();
+    for path in paths {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        if let Some((id, _)) = state
+            .entries
+            .location
+            .iter()
+            .find(|(_, entry)| entry.display_name == name)
+        {
+            entries.push(id.clone());
+        }
+    }
+    entries
+}
+
+fn apply_saved(state: &mut AppState, message: String, prepared: plugin_host::PreparedPlugin) {
+    let id = prepared.manifest.id().clone();
+    if let Some(runtime) = state.plugin.as_mut() {
+        let known = runtime.plugins().into_iter().any(|info| info.id == id);
+        if known {
+            let _ = runtime.replace_plugin(prepared);
+        } else {
+            let _ = runtime.add_plugin(prepared);
+        }
+        let _ = runtime.unload_draft(&id);
+    }
+    state.assistant.project.status = Some(view_model::project::ProjectStatus::Saved);
+    if let Some(record) = state.assistant.project.records.get_mut(id.as_str()) {
+        record.saved_hash = None;
+    }
+    push_event(
+        state,
+        crate::assistant::project::events::saved(crate::assistant::project::events::now_ms()),
+    );
+    let _ = message;
+}
+
+fn push_event(state: &mut AppState, event: view_model::project::ProjectEvent) {
+    state
+        .frame
+        .assistant
+        .chat
+        .conversation
+        .timeline
+        .push(TimelineItem::Project(event));
+}
+
+fn vfs_path(path: &std::path::Path) -> Option<engine_core::VfsPath> {
+    engine_core::VfsPath::new(
+        engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
+        path,
+    )
+    .ok()
+}
+
+/// Handles `DraftLoaded` from the Plugin_Runtime.
+pub fn draft_loaded(
+    state: &mut AppState,
+    plugin: &str,
+    result: &Result<Vec<plugin_host::ViewInfo>, plugin_host::RuntimeError>,
+    diagnostics: &[plugin_host::Diagnostic],
+) -> Vec<Command> {
+    let waiting: Vec<usize> = state
+        .assistant
+        .project
+        .waiting
+        .iter()
+        .enumerate()
+        .filter(|(_, report)| report.prepared.manifest.id().as_str() == plugin)
+        .map(|(index, _)| index)
+        .collect();
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    if let Err(error) = result {
+        let text = format!(
+            "reload failed\n{error}\n{}",
+            crate::assistant::project::tools::diagnostics_text(
+                &diagnostics.iter().map(dto_of).collect::<Vec<_>>()
+            )
+        );
+        for index in waiting.into_iter().rev() {
+            let report = state.assistant.project.waiting.swap_remove(index);
+            let _ = report.reply.send(ProjectOutcome::Result(ToolResult {
+                id: report.step,
+                content: text.clone(),
+                is_error: true,
+                content_bytes: 0,
+                path: None,
+            }));
+        }
+        return Vec::new();
+    }
+    let Some(report) = state
+        .assistant
+        .project
+        .waiting
+        .iter()
+        .find(|report| report.prepared.manifest.id().as_str() == plugin)
+    else {
+        return Vec::new();
+    };
+    let prepared = report.prepared.clone();
+    let revision = report.revision;
+    let Some(view) = view_for(state, plugin, None) else {
+        return Vec::new();
+    };
+    start_preview(
+        state,
+        view_model::assistant::StepId::from_bytes([0; 16]),
+        None,
+        prepared,
+        plugin_host::preview::PreviewJob::Render { view },
+        crate::assistant::project::PendingKind::Edit { revision },
+    )
+}
+
+/// Handles one finished preview job.
+pub fn preview_done(
+    state: &mut AppState,
+    ticket: plugin_host::preview::PreviewTicket,
+    outcome: plugin_host::preview::PreviewOutcome,
+) -> Vec<Command> {
+    use crate::assistant::project::PendingKind;
+    use plugin_host::preview::PreviewOutcome;
+    let Some(pending) = state.assistant.project.previews.remove(&ticket) else {
+        return Vec::new();
+    };
+    match pending.kind {
+        PendingKind::Edit { revision } => {
+            let (diagnostics, preview) = match outcome {
+                PreviewOutcome::Rendered {
+                    node, diagnostics, ..
+                } => {
+                    let rows: Vec<view_host::template::store::StoreEntry> =
+                        state.store.entries().to_vec();
+                    let data = view_host::template::preview::summarize(
+                        &node,
+                        &rows,
+                        crate::assistant::project::events::now_ms(),
+                    );
+                    (diagnostics, Some(data))
+                }
+                PreviewOutcome::Failed { diagnostics, .. }
+                | PreviewOutcome::Validated { diagnostics } => (diagnostics, None),
+                PreviewOutcome::Scraped { diagnostics, .. } => (diagnostics, None),
+            };
+            let dtos: Vec<DiagnosticDto> = diagnostics.iter().map(dto_of).collect();
+            let errors = diagnostics
+                .iter()
+                .filter(|diagnostic| matches!(diagnostic.severity, plugin_host::Severity::Error))
+                .count();
+            let reports: Vec<_> = state
+                .assistant
+                .project
+                .waiting
+                .iter()
+                .enumerate()
+                .filter(|(_, report)| report.revision <= revision)
+                .map(|(index, _)| index)
+                .collect();
+            for (position, index) in reports.into_iter().enumerate().rev() {
+                let report = state.assistant.project.waiting.swap_remove(index);
+                let _ = position;
+                let rendered = crate::assistant::project::tools::render_report(
+                    &ai_host::tools::project::report::EditReport {
+                        change: report.change.clone(),
+                        outcome: if errors == 0 {
+                            "reloaded: 0 errors".to_owned()
+                        } else {
+                            format!("reloaded: {errors} errors")
+                        },
+                        diagnostics: dtos.clone(),
+                        preview: preview.clone(),
+                        scraper_note: None,
+                        repeat_note: None,
+                    },
+                );
+                let _ = report.reply.send(ProjectOutcome::Result(ToolResult {
+                    id: report.step,
+                    content: rendered,
+                    is_error: false,
+                    content_bytes: 0,
+                    path: None,
+                }));
+            }
+            Vec::new()
+        }
+        PendingKind::Save { summary, token } => {
+            let Some(reply) = pending.reply else {
+                return Vec::new();
+            };
+            let diagnostics = diagnostics_of(&outcome);
+            let errors: Vec<String> = diagnostics
+                .iter()
+                .filter(|diagnostic| matches!(diagnostic.severity, plugin_host::Severity::Error))
+                .map(dto_of)
+                .map(|dto| crate::assistant::project::tools::diagnostics_text(&[dto]))
+                .collect();
+            if errors.is_empty() {
+                let _ = reply.send(ProjectOutcome::NeedsApproval { summary, token });
+            } else {
+                let _ = reply.send(failed_outcome(
+                    view_model::assistant::StepId::from_bytes([0; 16]),
+                    errors.join("\n"),
+                ));
+            }
+            Vec::new()
+        }
+        PendingKind::Validate => {
+            let Some(reply) = pending.reply else {
+                return Vec::new();
+            };
+            let diagnostics = diagnostics_of(&outcome);
+            let text = if diagnostics.is_empty() {
+                "ok".to_owned()
+            } else {
+                crate::assistant::project::tools::diagnostics_text(
+                    &diagnostics.iter().map(dto_of).collect::<Vec<_>>(),
+                )
+            };
+            let _ = reply.send(ok_outcome(
+                view_model::assistant::StepId::from_bytes([0; 16]),
+                text,
+            ));
+            Vec::new()
+        }
+        PendingKind::Render => {
+            let Some(reply) = pending.reply else {
+                return Vec::new();
+            };
+            let text = match outcome {
+                PreviewOutcome::Rendered {
+                    score,
+                    node,
+                    shown,
+                    cut_at,
+                    diagnostics,
+                } => {
+                    let rows: Vec<view_host::template::store::StoreEntry> =
+                        state.store.entries().to_vec();
+                    let mut data = view_host::template::preview::summarize(
+                        &node,
+                        &rows,
+                        crate::assistant::project::events::now_ms(),
+                    );
+                    data.score = score;
+                    data.shown = shown;
+                    if cut_at.is_some() {
+                        data.cut_note = Some("rendered the first 5,000 entries".to_owned());
+                    }
+                    let _ = diagnostics;
+                    ai_host::tools::project::report::preview_text(&data)
+                }
+                other => crate::assistant::project::tools::diagnostics_text(
+                    &diagnostics_of(&other)
+                        .iter()
+                        .map(dto_of)
+                        .collect::<Vec<_>>(),
+                ),
+            };
+            let _ = reply.send(ok_outcome(
+                view_model::assistant::StepId::from_bytes([0; 16]),
+                text,
+            ));
+            Vec::new()
+        }
+        PendingKind::Scrape => {
+            let Some(reply) = pending.reply else {
+                return Vec::new();
+            };
+            let text = match outcome {
+                PreviewOutcome::Scraped { entries, .. } => {
+                    let probes: Vec<ai_host::tools::project::report::ScrapeProbe> = entries
+                        .into_iter()
+                        .map(|probe| ai_host::tools::project::report::ScrapeProbe {
+                            path: format!("{:?}", probe.id),
+                            wants: probe.wants.unwrap_or(false),
+                            millis: probe.millis,
+                            fields: probe.fields,
+                            dropped: probe.dropped,
+                            diagnostics: probe.diagnostics.iter().map(dto_of).collect(),
+                        })
+                        .collect();
+                    crate::assistant::project::tools::scraper_text(&probes)
+                }
+                other => crate::assistant::project::tools::diagnostics_text(
+                    &diagnostics_of(&other)
+                        .iter()
+                        .map(dto_of)
+                        .collect::<Vec<_>>(),
+                ),
+            };
+            let _ = reply.send(ok_outcome(
+                view_model::assistant::StepId::from_bytes([0; 16]),
+                text,
+            ));
+            Vec::new()
+        }
+    }
+}
+
+fn diagnostics_of(outcome: &plugin_host::preview::PreviewOutcome) -> Vec<plugin_host::Diagnostic> {
+    use plugin_host::preview::PreviewOutcome;
+    match outcome {
+        PreviewOutcome::Validated { diagnostics }
+        | PreviewOutcome::Failed { diagnostics, .. }
+        | PreviewOutcome::Scraped { diagnostics, .. } => diagnostics.clone(),
+        PreviewOutcome::Rendered { diagnostics, .. } => diagnostics.clone(),
+    }
 }
 
 /// The exact context snapshot, with at most fifty selected names.

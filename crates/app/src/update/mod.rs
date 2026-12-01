@@ -75,6 +75,7 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
         Msg::AssistantEvent(event) => crate::assistant::update::event(state, event),
         Msg::AssistantToolRequest { .. }
         | Msg::AssistantApprovalRequest { .. }
+        | Msg::AssistantProjectCall { .. }
         | Msg::AssistantPlanRequest { .. } => crate::assistant::update::message(state, message),
         Msg::Response(response) => {
             let events = match state.plugin.as_mut() {
@@ -173,6 +174,7 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantChatSaved { .. }
         | Reply::AssistantFileLink { .. }
         | Reply::AssistantLinksResolved(_)
+        | Reply::AssistantProjectIoDone { .. }
         | Reply::AssistantHistory(_)
         | Reply::AssistantHistoryChanged { .. }
         | Reply::AssistantChatOpened(_)

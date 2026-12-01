@@ -284,6 +284,21 @@ pub enum Command {
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<Vec<ai_host::PlanOutcome>>,
     },
+    /// Run one project Tool's IO on the Async_Runtime.
+    AssistantProjectIo {
+        /// The Turn that asked.
+        turn: view_model::assistant::TurnId,
+        /// The typed project call.
+        call: ai_host::ProjectCall,
+        /// The project policy snapshot.
+        session: ai_host::ProjectSession,
+        /// The Turn's Scope_Folder, for `peek_*`.
+        scope: VfsPath,
+        /// The source plugin directory for `open_plugin` and `fork_plugin`.
+        source_dir: Option<PathBuf>,
+        /// The reply the Turn waits on.
+        reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
+    },
     /// Resolve this Turn's inline code spans against the Scope_Folder.
     AssistantResolveLinks {
         /// The Turn's Scope_Folder.
@@ -1105,6 +1120,29 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::AssistantChanged { paths: touched }));
                 let _ = reply.send(outcomes);
                 let _ = sink.send(Msg::Reply(Reply::AssistantServed));
+            });
+        }
+        Command::AssistantProjectIo {
+            turn,
+            call,
+            session,
+            scope,
+            source_dir,
+            reply,
+        } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let outcome = crate::assistant::project::tools::run_io(
+                    &vfs, &session, &scope, source_dir, &call,
+                )
+                .await;
+                let _ = sink.send(Msg::Reply(Reply::AssistantProjectIoDone {
+                    turn,
+                    call,
+                    outcome,
+                    reply,
+                }));
             });
         }
         Command::AssistantResolveLinks { scope, texts } => {

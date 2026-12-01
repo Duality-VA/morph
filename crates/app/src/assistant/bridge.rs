@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use ai_host::plan::{ApprovedPlan, PlanOutcome};
 use ai_host::{
-    ApprovalDecision, ApprovalRequest, ToolEnvironment, ToolRequest, ToolResult, TurnCancellation,
+    ApprovalDecision, ApprovalRequest, ProjectCall, ProjectOutcome, ToolEnvironment, ToolRequest,
+    ToolResult, TurnCancellation,
 };
 use async_trait::async_trait;
 use tokio::sync::mpsc::UnboundedSender;
@@ -76,6 +77,25 @@ impl ToolEnvironment for ShellEnvironment {
             return ApprovalDecision::Deny;
         }
         answer.await.unwrap_or(ApprovalDecision::Deny)
+    }
+
+    async fn project(&self, call: ProjectCall) -> ProjectOutcome {
+        let step = call.step;
+        let (reply, answer) = oneshot::channel();
+        if self
+            .sender
+            .send(Msg::AssistantProjectCall {
+                turn: self.turn,
+                call,
+                reply,
+            })
+            .is_err()
+        {
+            return ProjectOutcome::Result(self.failed(step, "the panel is no longer open"));
+        }
+        answer.await.unwrap_or_else(|_| {
+            ProjectOutcome::Result(self.failed(step, "the request was dropped"))
+        })
     }
 
     async fn run_plan(&self, plan: &ApprovedPlan) -> Vec<PlanOutcome> {
