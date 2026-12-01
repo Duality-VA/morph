@@ -635,6 +635,8 @@ pub struct ChatState {
     pub status: Option<String>,
     /// The timeline positions of the Step_Summaries the user expanded.
     pub expanded_summaries: BTreeSet<usize>,
+    /// The timeline positions of the Project_Event rows whose diff is open.
+    pub expanded_events: BTreeSet<usize>,
     /// Whether the running Turn's step list is expanded.
     pub live_expanded: bool,
     /// The expanded Step ids.
@@ -663,9 +665,6 @@ pub struct ChatState {
     pub error: Option<String>,
     /// The User_Plugin_Directory shown in the Plugin-mode banner.
     pub plugin_folder: Option<String>,
-    /// The plugin whose view is failing and which this Conversation installed,
-    /// when the repair control is offered (Requirement 24.15).
-    pub repair_offer: Option<String>,
     /// Inline code spans the Shell resolved to an existing path under the
     /// Turn's Scope_Folder; only these render as file links (Requirement 13.7).
     pub resolved_file_links: BTreeSet<String>,
@@ -692,6 +691,7 @@ impl Default for ChatState {
             running_turn: None,
             status: None,
             expanded_summaries: BTreeSet::new(),
+            expanded_events: BTreeSet::new(),
             live_expanded: false,
             expanded_steps: BTreeSet::new(),
             anim: 0,
@@ -706,7 +706,6 @@ impl Default for ChatState {
             error: None,
             resolved_file_links: BTreeSet::new(),
             plugin_folder: None,
-            repair_offer: None,
             catalogs: BTreeMap::new(),
         }
     }
@@ -756,6 +755,7 @@ impl ChatState {
         self.running_turn = None;
         self.status = None;
         self.expanded_summaries.clear();
+        self.expanded_events.clear();
         self.live_expanded = false;
         self.expanded_steps.clear();
         self.current_steps.clear();

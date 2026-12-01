@@ -10,6 +10,7 @@ pub(crate) mod cards;
 pub(crate) mod kit;
 pub mod markdown;
 pub mod message;
+pub(crate) mod project;
 pub mod reduce;
 pub(crate) mod screens;
 pub mod state;
@@ -17,7 +18,7 @@ pub(crate) mod timeline;
 pub(crate) mod ui;
 
 pub use markdown::{LinkTarget, file_link, is_openable_link, link_target};
-pub use message::PanelMessage;
+pub use message::{PanelMessage, ProjectMessage};
 pub use reduce::{KeyOutcome, PanelEffect, key, reduce, text_editing_focused};
 pub use state::{
     Catalog, ChatState, ComposerAction, ContextItem, EditorContent, GrantRow, HistoryRow,

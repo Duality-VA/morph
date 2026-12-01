@@ -26,7 +26,7 @@ use crate::frame::assistant::state::{
     Catalog, ChatState, ComposerAction, ContextItem, PanelFocus, PanelLayout, PanelPopover,
     PanelScreen, SetupState, SetupStep, matching_models, panel_layout,
 };
-use crate::frame::assistant::{cards, screens, timeline};
+use crate::frame::assistant::{cards, project, screens, timeline};
 use crate::frame::message::FrameMessage;
 use crate::frame::metrics;
 use crate::frame::state::FrameState;
@@ -890,7 +890,7 @@ fn chat_screen<'a>(
                         14.0,
                         col(palette, ColorToken::Accent)
                     ),
-                    text(format!("Plugin mode \u{b7} creates plugins in {folder}"))
+                    text(format!("Plugin mode \u{b7} saved plugins go to {folder}"))
                         .size(px(state, TextSize::Xs))
                         .color(col(palette, ColorToken::TextMuted)),
                 ]
@@ -900,40 +900,6 @@ fn chat_screen<'a>(
             .width(Length::Fill)
             .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
             .style(kit::wash_style(palette, ColorToken::Accent))
-            .into(),
-        );
-    }
-
-    // A failing view of a plugin this Conversation installed offers a repair
-    // turn (Requirement 24.15).
-    if let Some(plugin) = chat.repair_offer.clone() {
-        notices.push(
-            container(
-                row![
-                    icon_element(
-                        assets,
-                        IconName::Warning,
-                        14.0,
-                        col(palette, ColorToken::Warning)
-                    ),
-                    text(format!("The view from {plugin} failed."))
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Text))
-                        .width(Length::Fill),
-                    kit::text_button(
-                        state,
-                        palette,
-                        "Send diagnostics",
-                        Some(PanelMessage::SendDiagnostics(plugin)),
-                        Kind::Secondary,
-                    ),
-                ]
-                .spacing(space(SpaceToken::Sm))
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
-            .style(kit::wash_style(palette, ColorToken::Warning))
             .into(),
         );
     }
@@ -1022,7 +988,7 @@ fn empty_conversation<'a>(
         ),
         Mode::Plugin => (
             "Describe a view",
-            "The assistant writes a plugin for it and asks before installing anything.",
+            "The assistant edits a draft plugin and asks before saving it.",
         ),
     };
     container(
@@ -1306,16 +1272,9 @@ fn timeline_item<'a>(
         .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
         .style(kit::wash_style(palette, ColorToken::Warning))
         .into(),
-        // UI: task 1.47
-        TimelineItem::Project(event) => container(
-            text(&event.text)
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::TextMuted))
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
-        .into(),
+        TimelineItem::Project(event) => {
+            project::event_row(state, assets, palette, index, event, chat)
+        }
     }
 }
 

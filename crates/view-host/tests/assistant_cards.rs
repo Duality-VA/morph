@@ -369,14 +369,78 @@ fn a_held_enter_does_not_answer_twice() {
 }
 
 #[test]
-fn a_plugin_install_offers_only_approve_and_deny() {
-    let mut install = card(1);
-    install.title = "Install plugin photo-tags".to_owned();
-    assert_eq!(
-        install.options(),
-        vec![ApprovalDecision::Approve, ApprovalDecision::Deny]
-    );
+fn save_delete_and_discard_cards_offer_only_approve_and_deny() {
+    for title in [
+        "Save plugin photo-tags",
+        "Delete plugin photo-tags",
+        "Discard draft photo-tags",
+    ] {
+        let mut project = card(1);
+        project.title = title.to_owned();
+        assert_eq!(
+            project.options(),
+            vec![ApprovalDecision::Approve, ApprovalDecision::Deny],
+            "{title}"
+        );
+    }
     assert_eq!(card(1).options().len(), 4);
+}
+
+fn file_row(verb: &str, subject: &str, detail: Option<&str>) -> ApprovalRow {
+    ApprovalRow {
+        description: format!("{verb} {subject}"),
+        verb: Some(verb.to_owned()),
+        subject: Some(subject.to_owned()),
+        detail: detail.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_save_card_lists_the_folder_and_each_file_with_its_size() {
+    let assets = Assets::load().expect("assets");
+    let mut save = card(1);
+    save.title = "Save plugin photo-tags".to_owned();
+    save.rows = vec![
+        file_row("Save to", "/home/ana/plugins/photo-tags", None),
+        file_row("Add", "views/grid.lua", Some("812 bytes")),
+        file_row("Change", "init.lua", Some("1204 bytes")),
+        file_row("Remove", "views/old.lua", None),
+    ];
+    let mut state = connected_panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(save));
+
+    let mut ui = simulator(&state, &assets);
+    for text in [
+        "/home/ana/plugins/photo-tags",
+        "views/grid.lua",
+        "812 bytes",
+        "init.lua",
+        "1204 bytes",
+        "views/old.lua",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} in the Save card");
+    }
+    for label in ["Approve", "Deny"] {
+        assert!(ui.find(label).is_ok(), "{label} on the Save card");
+    }
+    assert!(ui.find("Approve for this session").is_err());
+}
+
+#[test]
+fn a_delete_card_names_the_folder_and_offers_two_answers() {
+    let assets = Assets::load().expect("assets");
+    let mut delete = card(1);
+    delete.title = "Delete plugin photo-tags".to_owned();
+    delete.rows = vec![file_row("Trash", "/home/ana/plugins/photo-tags", None)];
+    let mut state = connected_panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(delete));
+
+    let mut ui = simulator(&state, &assets);
+    assert!(ui.find("/home/ana/plugins/photo-tags").is_ok());
+    assert!(ui.find("Approve").is_ok());
+    assert!(ui.find("Deny").is_ok());
+    assert!(ui.find("Always for this folder").is_err());
 }
 
 #[test]
@@ -439,7 +503,7 @@ fn the_dock_is_shown_only_for_an_open_card_on_the_chat_screen() {
 }
 
 #[test]
-fn a_plan_dock_offers_four_answers_and_an_install_dock_two() {
+fn a_plan_dock_offers_four_answers_and_a_save_dock_two() {
     let assets = Assets::load().expect("assets");
     let mut state = connected_panel();
     view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(card(1)));
@@ -455,7 +519,7 @@ fn a_plan_dock_offers_four_answers_and_an_install_dock_two() {
     }
 
     let mut install = card(1);
-    install.title = "Install plugin photo-tags".to_owned();
+    install.title = "Save plugin photo-tags".to_owned();
     let mut installed = connected_panel();
     view_host::frame::assistant::reduce(&mut installed, PanelMessage::TurnApproval(install));
     assert_eq!(
@@ -464,13 +528,10 @@ fn a_plan_dock_offers_four_answers_and_an_install_dock_two() {
     );
     let mut ui = simulator(&installed, &assets);
     for label in ["Approve", "Deny"] {
-        assert!(ui.find(label).is_ok(), "{label} in the install dock");
+        assert!(ui.find(label).is_ok(), "{label} in the save dock");
     }
     for label in ["Approve for this session", "Always for this folder"] {
-        assert!(
-            ui.find(label).is_err(),
-            "{label} has no meaning for an install"
-        );
+        assert!(ui.find(label).is_err(), "{label} has no meaning for a save");
     }
 }
 

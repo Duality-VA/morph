@@ -158,9 +158,6 @@ fn apply(state: &mut AppState, effects: Vec<PanelEffect>) -> Vec<Command> {
             PanelEffect::SuccessAction(kind) => {
                 commands.extend(success_action(state, &kind));
             }
-            PanelEffect::SendDiagnostics(plugin) => {
-                commands.extend(send_diagnostics(state, &plugin));
-            }
             PanelEffect::LoadModels(id) => {
                 if let Some(connection) = state
                     .frame
@@ -450,25 +447,6 @@ fn success_action(
         }
         SuccessActionKind::OpenFolder(text) => vec![Command::OpenUrl { url: text.clone() }],
     }
-}
-
-/// States the failing view and starts a repair Turn (Requirement 24.15).
-///
-/// The Turn is the Repair_Attempt: the model answers with `propose_plugin` for
-/// the same id, which the gate rewrites with `Replace` without a new card.
-fn send_diagnostics(state: &mut AppState, plugin: &str) -> Vec<Command> {
-    // The model receives the real load diagnostics as the next tool result, so
-    // the prompt only states which plugin failed.
-    let message = format!(
-        "The view of the plugin {plugin} failed. Please repair the plugin's files in place."
-    );
-    state.frame.assistant.composer = message;
-    state
-        .frame
-        .assistant
-        .composer_editor
-        .set_text(&state.frame.assistant.composer);
-    start_turn(state)
 }
 
 /// The Turn's immutable Scope_Folder, when a Location is open.

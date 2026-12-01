@@ -296,20 +296,20 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `README.md` assistant section (separate from "Project status"): only the CP1 claims of the design's "README at CP1" row, the Linux and Windows locations of drafts, records and saved plugins.
     - _Requirements: 41.1, 41.4, 42.2, 42.4_
 
-  - [ ] 1.47 [UI] Draw Project_Event rows with their diff in the Chat timeline
+  - [x] 1.47 [UI] Draw Project_Event rows with their diff in the Chat timeline
     - Consumes: `view_model::project::ProjectEvent` and `TimelineItem::Project` (1.8, 1.9), events pushed by the Shell (1.35).
     - New `crates/view-host/src/frame/assistant/project.rs` (event row part): one short line per event outside the Step_Summary; pressing a file-edit row expands its diff as a read-only monospace block. Replace the placeholder arm of task 1.9 in `ui.rs`.
     - `crates/view-host/src/frame/assistant/message.rs`: `PanelMessage::Project(ProjectMessage)` with `ProjectMessage::EventPressed(usize)` (group 2 adds the other variants); `reduce.rs` toggles the expanded row.
     - Message-driven test in `crates/view-host/tests/`: an edit event expands and collapses; events stay visible while the Step_Summary is collapsed.
     - _Requirements: 16.1, 16.3, 16.5_
 
-  - [ ] 1.48 [UI] Update the Plugin-mode Chat copy and the project cards
+  - [x] 1.48 [UI] Update the Plugin-mode Chat copy and the project cards
     - Consumes: the `Save plugin`, `Delete plugin` and `Discard draft` Approval_Cards built by the gate and the Shell (1.15, 1.40, 1.41), `ApprovalCard::options` (1.8), the budget error card body with diagnostics (1.15).
     - `crates/view-host/src/frame/assistant/ui.rs`: the Plugin-mode empty-state text says the assistant edits a draft and asks before saving; remove the install-only repair control that no longer has a source (`repair_offer`).
     - `crates/view-host/src/frame/assistant/cards.rs`: Save cards list the target folder and each added, changed and removed file with its size through `plan_row`; Delete cards name the folder; both offer only `Approve` and `Deny`. Replace the `an_install_offers_two_answers…` test with Save and Delete cases.
     - _Requirements: 2.9, 9.5, 10.1_
 
-  - [ ] 1.49 Checkpoint CP1: model tooling for plugin projects
+  - [x] 1.49 Checkpoint CP1: model tooling for plugin projects
     - Exit test (design, CP1): the CP1 form of `plugin_project_add_column_count_save`, the repair test of 43.3, Properties 1–12 and 28–31 as written in this group, the `plugin-host` replace test of 12.9, and the API_Reference sync tests for the CP1 namespaces.
     - Run the quality gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `make test`, then `node tests/windows/windows-test.mjs test` and `node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings` after pushing. Report the observed results.
     - Check that the README claims only what works at CP1.

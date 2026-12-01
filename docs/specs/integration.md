@@ -576,9 +576,7 @@ Fake/real model proposes propose_plugin
 
 A failed load returns diagnostics as the next tool result. At most three
 repairs may Replace those same files within the same install; after the third
-failure the files stay and one error card names the folder. A view failure from
-a plugin installed by the open Conversation may offer
-`Send diagnostics to the assistant`.
+failure the files stay and one error card names the folder.
 
 ### 15.6 Known deviations from the MOR-27 implementation plan
 

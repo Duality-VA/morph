@@ -3589,7 +3589,7 @@ mod tests {
     fn disk_space_defaults_for_an_unconfigured_volume() {
         let fs = FakePlatform::builder().device("other").build();
         assert_eq!(ok(fs.disk_space(&p("other"))), DEFAULT_DISK_SPACE);
-        assert!(DEFAULT_DISK_SPACE.available <= DEFAULT_DISK_SPACE.total);
+        const { assert!(DEFAULT_DISK_SPACE.available <= DEFAULT_DISK_SPACE.total) };
     }
 
     #[test]

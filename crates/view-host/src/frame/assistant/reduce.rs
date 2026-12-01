@@ -1,6 +1,6 @@
 //! The assistant panel's pure reducer and key interceptor.
 
-use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::message::{PanelMessage, ProjectMessage};
 use crate::frame::assistant::state::{
     Catalog, ChatState, PanelFocus, PanelLayout, PanelPopover, PanelScreen, SetupState, SetupStep,
     clamp_width,
@@ -8,6 +8,7 @@ use crate::frame::assistant::state::{
 use crate::frame::keymap::{self, FrameCommand, InTextField, KeyChord, KeyName};
 use crate::frame::message::{Effect, FieldSlot};
 use crate::frame::state::{FocusRegion, FrameState};
+use view_model::assistant::TimelineItem;
 
 /// What a panel message asks the shell to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +81,6 @@ pub enum PanelEffect {
     ConnectionRemove(view_model::assistant::ConnectionId),
     /// A success card's button.
     SuccessAction(view_model::assistant::SuccessActionKind),
-    /// Send the failing plugin's diagnostics to the assistant.
-    SendDiagnostics(String),
     /// List one Connection's models with its saved key.
     LoadModels(view_model::assistant::ConnectionId),
     /// One Connection's model changed and it became active: store it.
@@ -594,10 +593,6 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             Vec::new()
         }
         PanelMessage::SuccessActionPressed(kind) => vec![PanelEffect::SuccessAction(kind)],
-        PanelMessage::SendDiagnostics(plugin) => {
-            state.assistant.chat.repair_offer = None;
-            vec![PanelEffect::SendDiagnostics(plugin)]
-        }
         PanelMessage::LinkPressed(target) => vec![PanelEffect::OpenUrl(target)],
         PanelMessage::FileLinkPressed(path) => vec![PanelEffect::OpenFile(path)],
         PanelMessage::FileLinksResolved(paths) => {
@@ -738,7 +733,21 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         }
         PanelMessage::ConversationOpened(conversation) => {
             state.assistant.chat.conversation = conversation;
+            state.assistant.chat.expanded_events.clear();
             state.assistant.screen = PanelScreen::Chat;
+            Vec::new()
+        }
+        PanelMessage::Project(ProjectMessage::EventPressed(position)) => {
+            let has_diff = matches!(
+                state.assistant.chat.conversation.timeline.get(position),
+                Some(TimelineItem::Project(event)) if event.diff.is_some()
+            );
+            if has_diff {
+                let expanded = &mut state.assistant.chat.expanded_events;
+                if !expanded.remove(&position) {
+                    expanded.insert(position);
+                }
+            }
             Vec::new()
         }
     }

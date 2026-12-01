@@ -1812,12 +1812,14 @@ mod tests {
     #[tokio::test]
     async fn disk_space_clamps_free_to_the_reported_total() {
         let file = root_dir().join("f");
-        let mut platform = MapPlatform::default();
         // A quota bigger than the volume must not surface an impossible pair.
-        platform.space = Some(PlatformDiskSpace {
-            total: 100,
-            available: 500,
-        });
+        let platform = MapPlatform {
+            space: Some(PlatformDiskSpace {
+                total: 100,
+                available: 500,
+            }),
+            ..MapPlatform::default()
+        };
         let (fs, platform) = fs_over(platform);
 
         let got = fs.disk_space(&vfs_path(&file)).await.unwrap();

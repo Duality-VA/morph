@@ -10,6 +10,15 @@ use crate::frame::assistant::state::{
     ComposerAction, GrantRow, HistoryRow, PanelFocus, PrivacyRow, TurnEnd,
 };
 
+/// A message about the open plugin project (Requirements 16 and 18).
+///
+/// Group 2 adds the landing and header variants beside this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectMessage {
+    /// The Project_Event row at this timeline position was pressed.
+    EventPressed(usize),
+}
+
 /// One event the assistant panel handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelMessage {
@@ -277,8 +286,6 @@ pub enum PanelMessage {
     },
     /// The Shell told the panel where generated plugins are installed.
     PluginFolderChanged(String),
-    /// `Send diagnostics to the assistant` was pressed.
-    SendDiagnostics(String),
     /// The composer's model button was pressed.
     ModelPickerToggled,
     /// The model picker's search text changed.
@@ -301,4 +308,6 @@ pub enum PanelMessage {
     },
     /// The conversation was reset by the Shell.
     ConversationOpened(view_model::assistant::Conversation),
+    /// A plugin project control was used.
+    Project(ProjectMessage),
 }

@@ -158,7 +158,7 @@ fn hex_of(path: &std::path::Path) -> String {
 #[cfg(windows)]
 fn path_of(hex: &str) -> Option<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
-    if hex.len() % 4 != 0 {
+    if !hex.len().is_multiple_of(4) {
         return None;
     }
     let mut units = Vec::with_capacity(hex.len() / 4);

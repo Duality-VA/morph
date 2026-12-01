@@ -471,25 +471,38 @@ fn write_card(summary: &crate::project::WriteSummary) -> ApprovalCard {
     } else {
         format!("Save plugin {}", summary.plugin)
     };
+    let target = summary.target.display();
+    // The typed fields let the card draw a verb column, the path and the size;
+    // `description` keeps the whole sentence for anything that reads only it.
     let mut rows = vec![ApprovalRow {
-        description: summary.target.display(),
+        description: target.clone(),
+        verb: Some(if summary.delete { "Trash" } else { "Save to" }.to_owned()),
+        subject: Some(target),
         ..Default::default()
     }];
     for (path, size) in &summary.added {
         rows.push(ApprovalRow {
             description: format!("add {path} ({size} bytes)"),
+            verb: Some("Add".to_owned()),
+            subject: Some(path.clone()),
+            detail: Some(format!("{size} bytes")),
             ..Default::default()
         });
     }
     for (path, size) in &summary.changed {
         rows.push(ApprovalRow {
             description: format!("change {path} ({size} bytes)"),
+            verb: Some("Change".to_owned()),
+            subject: Some(path.clone()),
+            detail: Some(format!("{size} bytes")),
             ..Default::default()
         });
     }
     for path in &summary.removed {
         rows.push(ApprovalRow {
             description: format!("remove {path}"),
+            verb: Some("Remove".to_owned()),
+            subject: Some(path.clone()),
             ..Default::default()
         });
     }
