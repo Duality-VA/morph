@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_core::{ProviderId, Vfs};
 use engine_fs_local::provider::LocalFs;
@@ -289,6 +289,46 @@ impl HeadlessDriver {
             self.receive(message);
         }
         self.settle();
+    }
+
+    /// Feeds messages back until `ready` holds or `timeout` elapses.
+    ///
+    /// Unlike [`Self::wait_until`], this checks the predicate while the message
+    /// queue is empty, so it can wait for a background worker's state that does
+    /// not produce a message of its own. Returns whether `ready` was observed.
+    pub fn wait_until_within(
+        &mut self,
+        timeout: Duration,
+        mut ready: impl FnMut(&AppState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if ready(&self.state) {
+                self.settle();
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let received = self
+                .runtime
+                .block_on(async { tokio::time::timeout(remaining, self.replies.recv()).await });
+            match received {
+                Ok(Some(message)) => self.receive(message),
+                // The condition may have become true without a message (a
+                // worker entering a read, for example), so check it once more
+                // before reporting the timeout.
+                Ok(None) | Err(_) => {
+                    return if ready(&self.state) {
+                        self.settle();
+                        true
+                    } else {
+                        false
+                    };
+                }
+            }
+        }
     }
 
     /// The state the shell is in.

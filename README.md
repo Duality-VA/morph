@@ -1,4 +1,4 @@
-﻿# Morph — A Plugin-Driven File Explorer
+# Morph — A Plugin-Driven File Explorer
 
 > The file explorer where every view is a plugin — including the default one.
 
