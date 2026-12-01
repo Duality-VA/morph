@@ -1025,6 +1025,14 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             outcome,
             reply,
         } => project_io_done(state, turn, call, outcome, reply),
+        Reply::AssistantDraftReady { turn, prepared } => {
+            if state.assistant.turn == Some(turn)
+                && let Some(runtime) = state.plugin.as_mut()
+            {
+                let _ = runtime.load_draft(*prepared);
+            }
+            Vec::new()
+        }
         Reply::AssistantHistory(rows) => panel(state, PanelMessage::HistoryChanged(rows)),
         Reply::AssistantHistoryChanged { result } => match result {
             Ok(rows) => panel(state, PanelMessage::HistoryChanged(rows)),
@@ -1688,12 +1696,6 @@ fn apply_edit(
             crate::assistant::project::events::now_ms(),
         ),
     );
-    if let Some(runtime) = state.plugin.as_mut()
-        && let Err(error) = runtime.load_draft(prepared.clone())
-    {
-        let _ = reply.send(failed_outcome(call.step, error.to_string()));
-        return Vec::new();
-    }
     if !call.batch.last {
         let _ = reply.send(ok_outcome(
             call.step,
@@ -1709,10 +1711,21 @@ fn apply_edit(
             step: call.step,
             revision,
             change,
-            prepared,
+            prepared: prepared.clone(),
             reply,
         });
-    Vec::new()
+    let now = Instant::now();
+    let delay =
+        crate::assistant::project::reload::delay(state.assistant.project.reload_started, now);
+    state.assistant.project.reload_started = Some(now);
+    let Some(turn) = state.assistant.turn else {
+        return Vec::new();
+    };
+    vec![Command::AssistantDraftReload {
+        turn,
+        prepared: Box::new(prepared),
+        delay,
+    }]
 }
 
 fn start_validate(

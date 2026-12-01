@@ -9,6 +9,7 @@ pub mod draft_io;
 pub mod events;
 pub mod hash;
 pub mod manifest;
+pub mod reload;
 pub mod save;
 pub mod starters;
 pub mod store;
@@ -41,6 +42,8 @@ pub struct ProjectState {
     pub previous_view: Option<plugin_host::ViewAddress>,
     /// Preview jobs the Shell started and the replies they answer.
     pub previews: BTreeMap<plugin_host::preview::PreviewTicket, PendingPreview>,
+    /// When the last Draft_Reload started.
+    pub reload_started: Option<std::time::Instant>,
 }
 
 /// One preview job whose reply waits on `PreviewDone`.
@@ -94,6 +97,7 @@ impl ProjectState {
             waiting: Vec::new(),
             previous_view: None,
             previews: BTreeMap::new(),
+            reload_started: None,
         }
     }
 }
@@ -112,6 +116,7 @@ impl Default for ProjectState {
             waiting: Vec::new(),
             previous_view: None,
             previews: BTreeMap::new(),
+            reload_started: None,
         }
     }
 }

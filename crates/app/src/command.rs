@@ -299,6 +299,15 @@ pub enum Command {
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
     },
+    /// Start one Draft_Reload after the debounce window.
+    AssistantDraftReload {
+        /// The Turn the edit belongs to.
+        turn: view_model::assistant::TurnId,
+        /// The prepared Draft.
+        prepared: Box<plugin_host::PreparedPlugin>,
+        /// How long to wait.
+        delay: std::time::Duration,
+    },
     /// Resolve this Turn's inline code spans against the Scope_Folder.
     AssistantResolveLinks {
         /// The Turn's Scope_Folder.
@@ -1120,6 +1129,19 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::AssistantChanged { paths: touched }));
                 let _ = reply.send(outcomes);
                 let _ = sink.send(Msg::Reply(Reply::AssistantServed));
+            });
+        }
+        Command::AssistantDraftReload {
+            turn,
+            prepared,
+            delay,
+        } => {
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let _ = sink.send(Msg::Reply(Reply::AssistantDraftReady { turn, prepared }));
             });
         }
         Command::AssistantProjectIo {

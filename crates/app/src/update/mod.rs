@@ -175,6 +175,7 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantFileLink { .. }
         | Reply::AssistantLinksResolved(_)
         | Reply::AssistantProjectIoDone { .. }
+        | Reply::AssistantDraftReady { .. }
         | Reply::AssistantHistory(_)
         | Reply::AssistantHistoryChanged { .. }
         | Reply::AssistantChatOpened(_)

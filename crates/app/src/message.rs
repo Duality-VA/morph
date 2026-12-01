@@ -291,6 +291,13 @@ pub enum Reply {
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
     },
+    /// The Draft_Reload window ended; load the newest Draft.
+    AssistantDraftReady {
+        /// The Turn the edit belongs to.
+        turn: view_model::assistant::TurnId,
+        /// The prepared Draft.
+        prepared: Box<plugin_host::PreparedPlugin>,
+    },
     /// The History list the Chat_Store loaded.
     AssistantHistory(Vec<view_host::frame::assistant::HistoryRow>),
     /// A History mutation ended.
