@@ -62,11 +62,15 @@ fn enter_sends_trimmed_text_and_clears_the_composer() {
     );
     let effects = reduce(&mut state, PanelMessage::ComposerSubmitted);
 
+    // Sending starts the Turn and brings the new message into view.
     assert_eq!(
         effects,
-        vec![PanelEffect::SendTurn {
-            text: "summarise this".to_owned()
-        }]
+        vec![
+            PanelEffect::SendTurn {
+                text: "summarise this".to_owned()
+            },
+            PanelEffect::Widget(view_host::Effect::SnapTranscript),
+        ]
     );
     assert!(state.assistant.composer.is_empty());
     assert!(state.assistant.chat.running);
@@ -251,11 +255,28 @@ fn a_step_summary_expands_to_steps_and_then_to_details() {
         .expect("a Step_Summary");
     assert_eq!(summary.label(), "\u{25b8} 1 steps \u{b7} 3.2 s");
 
-    assert!(!state.assistant.chat.summary_expanded);
-    reduce(&mut state, PanelMessage::StepSummaryToggled);
-    assert!(state.assistant.chat.summary_expanded);
-    reduce(&mut state, PanelMessage::StepSummaryToggled);
-    assert!(!state.assistant.chat.summary_expanded);
+    // Each Turn's summary opens on its own: a second chat's steps do not
+    // follow the first one's toggle.
+    let position = state
+        .assistant
+        .chat
+        .conversation
+        .timeline
+        .iter()
+        .position(|item| matches!(item, TimelineItem::StepSummary(_)))
+        .expect("the summary's position");
+    assert!(!state.assistant.chat.expanded_summaries.contains(&position));
+    reduce(&mut state, PanelMessage::StepSummaryToggled(position));
+    assert!(state.assistant.chat.expanded_summaries.contains(&position));
+    assert!(
+        !state
+            .assistant
+            .chat
+            .expanded_summaries
+            .contains(&(position + 1))
+    );
+    reduce(&mut state, PanelMessage::StepSummaryToggled(position));
+    assert!(!state.assistant.chat.expanded_summaries.contains(&position));
 
     reduce(
         &mut state,

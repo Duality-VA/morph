@@ -14,11 +14,12 @@ use view_model::assistant::{
 };
 
 /// The panel's minimum width in logical pixels (PD-2).
-pub const PANEL_MIN_WIDTH: u16 = 300;
+pub const PANEL_MIN_WIDTH: u16 = 340;
 /// The panel's maximum width in logical pixels (PD-2).
-pub const PANEL_MAX_WIDTH: u16 = 640;
-/// The panel's default width in logical pixels (PD-2).
-pub const PANEL_DEFAULT_WIDTH: u16 = 380;
+pub const PANEL_MAX_WIDTH: u16 = 720;
+/// The panel's default width in logical pixels (PD-2): wide enough for the
+/// mode, model and effort chips beside the Send control.
+pub const PANEL_DEFAULT_WIDTH: u16 = 460;
 /// The view area's minimum width while the panel is docked (PD-3).
 pub const VIEW_MIN_WIDTH: u16 = 320;
 
@@ -99,6 +100,47 @@ pub enum PanelPopover {
     Settings,
     /// The model picker above the composer.
     Models,
+    /// The list of selected entries above the composer.
+    Context,
+    /// The reasoning-effort picker above the composer.
+    Effort,
+}
+
+/// A separately openable part of an answered approval card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardPart {
+    /// The rows that were proposed.
+    Proposal,
+    /// What each row came to.
+    Result,
+}
+
+/// One selected entry the panel offers the model as context.
+///
+/// Names and sizes only: the bytes of a file are read when a message is sent,
+/// never held by the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextItem {
+    /// The entry's session id, used to take it out of the selection.
+    pub key: String,
+    /// The entry's display name.
+    pub name: String,
+    /// Whether the entry is a folder.
+    pub is_folder: bool,
+    /// The file's size, when known.
+    pub size: Option<u64>,
+    /// What the file is when the model could read it directly.
+    pub kind: Option<view_model::attachment::AttachmentKind>,
+}
+
+impl ContextItem {
+    /// The item as the attachment rules see it.
+    pub fn candidate(&self) -> view_model::attachment::Candidate {
+        view_model::attachment::Candidate {
+            kind: self.kind,
+            size: self.size,
+        }
+    }
 }
 
 /// One Connection's model catalog in the model picker.
@@ -591,10 +633,22 @@ pub struct ChatState {
     pub running_turn: Option<TurnId>,
     /// The one Status_Line.
     pub status: Option<String>,
-    /// Whether the Step_Summary is expanded.
-    pub summary_expanded: bool,
+    /// The timeline positions of the Step_Summaries the user expanded.
+    pub expanded_summaries: BTreeSet<usize>,
+    /// Whether the running Turn's step list is expanded.
+    pub live_expanded: bool,
     /// The expanded Step ids.
     pub expanded_steps: BTreeSet<StepId>,
+    /// The frame counter of the running indicator's animation.
+    pub anim: u32,
+    /// Where the running Turn's Step_Summary goes in the timeline: right
+    /// after the text that came before its first Step.
+    steps_anchor: Option<usize>,
+    /// Whether the next text opens a new paragraph of the same answer, because
+    /// Steps ran since the last text.
+    segment_break: bool,
+    /// The transcript's last reported scroll offset in pixels.
+    pub scroll_y: i32,
     /// Whether the transcript follows the newest item.
     pub autoscroll: bool,
     /// Whether newer items arrived while the user was scrolled up.
@@ -636,8 +690,13 @@ impl Default for ChatState {
             running: false,
             running_turn: None,
             status: None,
-            summary_expanded: false,
+            expanded_summaries: BTreeSet::new(),
+            live_expanded: false,
             expanded_steps: BTreeSet::new(),
+            anim: 0,
+            steps_anchor: None,
+            segment_break: false,
+            scroll_y: 0,
             autoscroll: true,
             new_messages: false,
             current_steps: Vec::new(),
@@ -694,10 +753,14 @@ impl ChatState {
         self.running = false;
         self.running_turn = None;
         self.status = None;
-        self.summary_expanded = false;
+        self.expanded_summaries.clear();
+        self.live_expanded = false;
         self.expanded_steps.clear();
         self.current_steps.clear();
         self.thinking.clear();
+        self.steps_anchor = None;
+        self.segment_break = false;
+        self.scroll_y = 0;
         self.autoscroll = true;
         self.new_messages = false;
         self.error = None;
@@ -728,16 +791,24 @@ impl ChatState {
     pub fn start_turn(&mut self, turn: TurnId, now_ms: i64) {
         self.running = true;
         self.running_turn = Some(turn);
-        self.status = None;
+        // The indicator is never blank while a Turn runs: it starts at
+        // "Thinking" and each later label stays until the next one replaces it.
+        self.status = Some(THINKING.to_owned());
         self.current_steps.clear();
         self.thinking.clear();
-        self.summary_expanded = false;
-        self.expanded_steps.clear();
+        self.steps_anchor = None;
+        self.segment_break = false;
+        self.live_expanded = false;
+        self.anim = 0;
         self.error = None;
         self.conversation.changed_at_ms = now_ms;
     }
 
     /// Appends a text delta to the streaming assistant message (Requirement 11.2).
+    ///
+    /// The conversation keeps one assistant message per Turn, so the provider
+    /// sees one answer. The timeline shows it in the order it happened: text
+    /// that arrives after a Step opens a new item below that Step.
     pub fn push_text(&mut self, delta: &str) {
         let index = self
             .conversation
@@ -749,36 +820,41 @@ impl ChatState {
                 index
             }
             _ => {
-                let message = Message {
+                self.conversation.messages.push(Message {
                     role: MessageRole::Assistant,
                     status: MessageStatus::Streaming,
                     text: String::new(),
                     created_at_ms: self.conversation.changed_at_ms,
-                };
-                self.conversation.messages.push(message.clone());
-                self.conversation
-                    .timeline
-                    .push(TimelineItem::Message(message));
+                });
                 self.conversation.messages.len() - 1
             }
         };
-        self.conversation.messages[index].text.push_str(delta);
-        if let Some(message) = self
-            .conversation
-            .timeline
-            .iter_mut()
-            .rev()
-            .find_map(|item| match item {
-                TimelineItem::Message(message)
-                    if message.role == MessageRole::Assistant
-                        && message.status == MessageStatus::Streaming =>
-                {
-                    Some(message)
-                }
-                _ => None,
-            })
-        {
-            message.text.push_str(delta);
+        let message = &mut self.conversation.messages[index];
+        if self.segment_break && !message.text.is_empty() {
+            message.text.push_str("\n\n");
+        }
+        message.text.push_str(delta);
+        self.segment_break = false;
+
+        match self.conversation.timeline.last_mut() {
+            Some(TimelineItem::Message(message))
+                if message.role == MessageRole::Assistant
+                    && message.status == MessageStatus::Streaming =>
+            {
+                message.text.push_str(delta);
+            }
+            _ => self
+                .conversation
+                .timeline
+                .push(TimelineItem::Message(Message {
+                    role: MessageRole::Assistant,
+                    status: MessageStatus::Streaming,
+                    text: delta.to_owned(),
+                    created_at_ms: self.conversation.changed_at_ms,
+                })),
+        }
+        if self.running && self.status.as_deref() != Some(WRITING) {
+            self.status = Some(WRITING.to_owned());
         }
         if !self.autoscroll {
             self.new_messages = true;
@@ -795,21 +871,45 @@ impl ChatState {
 
     /// Records a Step that started.
     pub fn step_started(&mut self, step: Step) {
+        // Text so far is a finished paragraph above this Step.
+        if let Some(TimelineItem::Message(message)) = self.conversation.timeline.last_mut()
+            && message.role == MessageRole::Assistant
+            && message.status == MessageStatus::Streaming
+        {
+            message.status = MessageStatus::Complete;
+        }
+        if self.steps_anchor.is_none() {
+            self.steps_anchor = Some(self.conversation.timeline.len());
+        }
+        self.segment_break = true;
         self.status = Some(format!("{}\u{2026}", step.label));
         self.current_steps.push(step);
     }
 
     /// Records a Step that finished.
+    ///
+    /// The Status_Line is left alone: it keeps naming this Step until the next
+    /// one starts, so a call that takes a millisecond is still readable.
     pub fn step_finished(&mut self, id: StepId, outcome: StepOutcome, duration_ms: u64) {
         if let Some(step) = self.current_steps.iter_mut().find(|step| step.id == id) {
             step.outcome = outcome;
             step.duration_ms = duration_ms;
         }
-        self.status = None;
+    }
+
+    /// The Steps of the running Turn, oldest first.
+    pub fn live_steps(&self) -> &[Step] {
+        &self.current_steps
     }
 
     /// Replaces the Status_Line.
+    ///
+    /// While a Turn runs a missing label is ignored, so the line never goes
+    /// blank between two Steps.
     pub fn set_status(&mut self, label: Option<String>) {
+        if label.is_none() && self.running {
+            return;
+        }
         self.status = label;
     }
 
@@ -883,20 +983,36 @@ impl ChatState {
         }
         if !steps.is_empty() {
             let summary = TimelineItem::StepSummary(StepSummary { steps, duration_ms });
-            let position = self
-                .conversation
-                .timeline
-                .iter()
-                .rposition(|item| matches!(item, TimelineItem::Message(message) if message.role == MessageRole::Assistant))
-                .unwrap_or(self.conversation.timeline.len());
+            // The summary sits where the first Step ran, between the text
+            // before it and the text after it. A Turn that only reasoned has no
+            // Step, so its summary goes above the answer.
+            let end = self.conversation.timeline.len();
+            let position = self.steps_anchor.map_or_else(
+                || {
+                    self.conversation
+                        .timeline
+                        .iter()
+                        .rposition(|item| matches!(item, TimelineItem::Message(message) if message.role == MessageRole::Assistant))
+                        .unwrap_or(end)
+                },
+                |anchor| anchor.min(end),
+            );
             self.conversation.timeline.insert(position, summary);
         }
+        self.steps_anchor = None;
+        self.segment_break = false;
+        self.anim = 0;
         self.conversation.changed_at_ms = now_ms;
         if !self.autoscroll {
             self.new_messages = true;
         }
     }
 }
+
+/// The Status_Line a Turn starts with.
+pub const THINKING: &str = "Thinking\u{2026}";
+/// The Status_Line while the answer streams.
+pub const WRITING: &str = "Writing\u{2026}";
 
 /// The first 60 scalars of the first user message, at a word boundary.
 fn title_from(text: &str) -> String {
@@ -999,6 +1115,12 @@ pub struct PrivacyRow {
     pub line: String,
     /// The bytes that record accounts for.
     pub bytes: u64,
+    /// The path the content came from, when known.
+    pub path: Option<String>,
+    /// The Connection that received it.
+    pub connection: String,
+    /// The Conversation it was sent for.
+    pub conversation: String,
 }
 
 /// The panel settings screen's own state, filled by the permissions task.
@@ -1016,6 +1138,8 @@ pub struct PanelSettingsState {
     pub error: Option<String>,
     /// The Connection waiting for a remove confirmation.
     pub confirming_remove: Option<ConnectionId>,
+    /// Whether every Privacy record is listed, not only the newest few.
+    pub privacy_expanded: bool,
 }
 
 /// Everything the panel draws and retains.
@@ -1033,6 +1157,23 @@ pub struct PanelState {
     pub focus: PanelFocus,
     /// The open popover, if any.
     pub popover: Option<PanelPopover>,
+    /// The selected reasoning-effort value, as the provider spells it.
+    pub effort: String,
+    /// The effort variants the active model's catalog advertises.
+    pub efforts: Vec<String>,
+    /// The files the active model reads besides text.
+    pub inputs: view_model::attachment::InputSupport,
+    /// Whether `inputs` came from the active model's catalog. Until it has,
+    /// the panel says it is checking instead of claiming the model reads nothing.
+    pub inputs_known: bool,
+    /// Whether a request for `inputs` is already on its way.
+    pub inputs_loading: bool,
+    /// The entries selected in the view, in view order.
+    pub context_items: Vec<ContextItem>,
+    /// The highlighted answer of the card waiting in the dock.
+    pub card_cursor: usize,
+    /// The card parts the person opened.
+    pub opened_card_parts: Vec<(view_model::assistant::DecisionId, CardPart)>,
     /// The composer's text.
     pub composer: String,
     /// The composer editor's content.
@@ -1061,6 +1202,14 @@ impl Default for PanelState {
             screen: PanelScreen::default(),
             focus: PanelFocus::default(),
             popover: None,
+            effort: "default".to_owned(),
+            efforts: Vec::new(),
+            inputs: view_model::attachment::InputSupport::default(),
+            inputs_known: false,
+            inputs_loading: false,
+            context_items: Vec::new(),
+            card_cursor: 0,
+            opened_card_parts: Vec::new(),
             composer: String::new(),
             composer_editor: EditorContent::new(),
             model_search: String::new(),
@@ -1075,6 +1224,34 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    /// Whether the person opened `part` of the card `id`.
+    pub fn card_part_open(&self, id: view_model::assistant::DecisionId, part: CardPart) -> bool {
+        self.opened_card_parts.contains(&(id, part))
+    }
+
+    /// The card that waits for an answer, if any.
+    pub fn open_card(&self) -> Option<&view_model::assistant::ApprovalCard> {
+        self.chat
+            .conversation
+            .timeline
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                view_model::assistant::TimelineItem::Approval(card) if card.is_open() => Some(card),
+                _ => None,
+            })
+    }
+
+    /// What happens to each selected item when the next message is sent.
+    pub fn context_verdicts(&self) -> Vec<view_model::attachment::Verdict> {
+        let candidates: Vec<_> = self
+            .context_items
+            .iter()
+            .map(ContextItem::candidate)
+            .collect();
+        view_model::attachment::plan(&candidates, &self.inputs)
+    }
+
     /// Whether the panel currently holds focus.
     pub const fn has_focus(&self) -> bool {
         self.open && self.focus.is_inside()

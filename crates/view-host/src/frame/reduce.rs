@@ -180,6 +180,10 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         }
         FrameMessage::Tick(now) => {
             state.notifications.expire(now);
+            if state.assistant.chat.running {
+                let chat = &mut state.assistant.chat;
+                chat.anim = chat.anim.wrapping_add(1);
+            }
             Vec::new()
         }
         FrameMessage::Host(update) => apply_host_update(state, update),

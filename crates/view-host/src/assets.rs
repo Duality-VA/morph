@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use iced::widget::svg;
+use view_model::assistant::Provider;
 use view_model::icon::IconName;
 use view_model::palette::{Palette, ThemeError};
 
@@ -36,6 +37,38 @@ macro_rules! icon_bytes {
             ".svg"
         ))[..]
     };
+}
+
+macro_rules! provider_bytes {
+    ($name:literal) => {
+        &include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/providers/",
+            $name,
+            ".svg"
+        ))[..]
+    };
+}
+
+/// A provider's embedded logo, a single-colour SVG tinted by the caller.
+///
+/// A provider with no published logo, the custom OpenAI-compatible server,
+/// has none: [`provider_logo`] returns `None` and the caller draws an icon.
+pub fn provider_logo(provider: Provider) -> Option<&'static [u8]> {
+    Some(match provider {
+        Provider::OpenAi => provider_bytes!("openai"),
+        Provider::Anthropic => provider_bytes!("anthropic"),
+        Provider::Gemini => provider_bytes!("gemini"),
+        Provider::OpenRouter => provider_bytes!("openrouter"),
+        Provider::Groq => provider_bytes!("groq"),
+        Provider::DeepSeek => provider_bytes!("deepseek"),
+        Provider::Mistral => provider_bytes!("mistral"),
+        Provider::Xai => provider_bytes!("xai"),
+        Provider::OpenCodeGo => provider_bytes!("opencode"),
+        Provider::Ollama => provider_bytes!("ollama"),
+        Provider::LmStudio => provider_bytes!("lmstudio"),
+        Provider::CustomOpenAi => return None,
+    })
 }
 
 /// Every icon's embedded SVG bytes.
@@ -87,6 +120,9 @@ pub fn icon_bytes(icon: IconName) -> &'static [u8] {
         IconName::More => icon_bytes!("more"),
         IconName::Warning => icon_bytes!("warning"),
         IconName::Check => icon_bytes!("check"),
+        IconName::Plus => icon_bytes!("plus"),
+        IconName::History => icon_bytes!("history"),
+        IconName::NewChat => icon_bytes!("new-chat"),
     }
 }
 
@@ -98,6 +134,7 @@ pub struct Assets {
     /// The dark palette.
     pub dark: Palette,
     handles: HashMap<IconName, svg::Handle>,
+    providers: HashMap<Provider, svg::Handle>,
 }
 
 impl Assets {
@@ -108,10 +145,18 @@ impl Assets {
             .map(|icon| (icon, svg::Handle::from_memory(icon_bytes(icon))))
             .collect();
 
+        let providers = Provider::ALL
+            .into_iter()
+            .filter_map(|provider| {
+                provider_logo(provider).map(|bytes| (provider, svg::Handle::from_memory(bytes)))
+            })
+            .collect();
+
         Ok(Self {
             light: Palette::from_toml(LIGHT_THEME)?,
             dark: Palette::from_toml(DARK_THEME)?,
             handles,
+            providers,
         })
     }
 
@@ -131,5 +176,10 @@ impl Assets {
             // caller builds `Assets` some other way.
             None => svg::Handle::from_memory(icon_bytes(icon)),
         }
+    }
+
+    /// The cached logo handle of `provider`, when it has one.
+    pub fn provider_handle(&self, provider: Provider) -> Option<svg::Handle> {
+        self.providers.get(&provider).cloned()
     }
 }

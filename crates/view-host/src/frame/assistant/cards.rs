@@ -1,0 +1,615 @@
+//! Approval cards: the pinned dock that asks, and the timeline record of what
+//! was asked, decided and done.
+//!
+//! A card that waits for an answer is drawn in the dock between the transcript
+//! and the composer, so it is on screen however long the transcript is and
+//! however far the running steps have pushed it. Once answered, the same card
+//! stays in the transcript as three separate parts: the proposal (collapsed to
+//! a summary), the decision, and the result (a count of what worked and what
+//! did not, with the detail one press away). Nothing is dropped: every row and
+//! every outcome is still there when a part is opened.
+
+use iced::widget::{button, container, row, scrollable, text};
+use iced::{Alignment, Background, Border, Element, Length, Padding};
+use view_model::assistant::{ApprovalCard, ApprovalDecision, ApprovalRow};
+use view_model::icon::IconName;
+use view_model::palette::Palette;
+use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
+
+use crate::assets::Assets;
+use crate::frame::assistant::kit::{self, Kind};
+use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::state::CardPart;
+use crate::frame::assistant::ui::picker_surface;
+use crate::frame::message::FrameMessage;
+use crate::frame::state::FrameState;
+use crate::frame::ui::{BOLD, col, icon_element, px, space};
+
+/// The tallest the list of rows grows before it scrolls.
+const ROWS_MAX_HEIGHT: f32 = 180.0;
+
+/// The width of the verb column, so every path starts at the same place.
+const VERB_WIDTH: f32 = 92.0;
+
+/// The padding inside the dock and inside each answer.
+const PAD: f32 = 12.0;
+
+fn muted<'a>(state: &'a FrameState, palette: Palette, value: String) -> Element<'a, FrameMessage> {
+    text(value)
+        .size(px(state, TextSize::Xs))
+        .color(col(palette, ColorToken::TextMuted))
+        .into()
+}
+
+/// A thin rule that separates two parts of a card.
+fn rule<'a>(palette: Palette) -> Element<'a, FrameMessage> {
+    container(iced::widget::rule::horizontal(1).style(crate::theme::separator(palette))).into()
+}
+
+/// The marker for a path outside the folder: plain amber text, no box.
+fn outside_text<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    outside: &str,
+    own_path: &str,
+) -> Element<'a, FrameMessage> {
+    text(outside_label(outside, own_path))
+        .size(px(state, TextSize::Xs))
+        .color(col(palette, ColorToken::Warning))
+        .wrapping(iced::widget::text::Wrapping::None)
+        .into()
+}
+
+/// What the "outside" marker says. A marker that only repeats the row's own
+/// path says it briefly; one that names a different path (a destination) keeps
+/// the path.
+fn outside_label(outside: &str, description: &str) -> String {
+    if outside.ends_with(description) {
+        "outside this folder".to_owned()
+    } else {
+        outside.to_owned()
+    }
+}
+
+/// One row of a plan: the verb in a fixed column, then the path, with the
+/// destination under it. A row without the split (a permission or install row)
+/// is its sentence, with the outside marker at the end of the same line.
+fn plan_row<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    row_data: &'a ApprovalRow,
+    result: Option<&'a str>,
+) -> Element<'a, FrameMessage> {
+    let wrap = iced::widget::text::Wrapping::WordOrGlyph;
+    let body = |value: String, token: ColorToken| {
+        text(value)
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, token))
+            .wrapping(wrap)
+            .width(Length::Fill)
+    };
+    let indent = || iced::widget::Space::new().width(Length::Fixed(VERB_WIDTH));
+    let mut lines: Vec<Element<'a, FrameMessage>> = Vec::new();
+
+    match (&row_data.verb, &row_data.subject) {
+        (Some(verb), Some(subject)) => {
+            // Removal is the one verb that gets a colour: it is the one a
+            // person wants to notice.
+            let verb_color = if verb == "Trash" {
+                ColorToken::Danger
+            } else {
+                ColorToken::TextMuted
+            };
+            let mut line = row![
+                text(verb.clone())
+                    .size(px(state, TextSize::Sm))
+                    .color(col(palette, verb_color))
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .width(Length::Fixed(VERB_WIDTH)),
+                body(subject.clone(), ColorToken::Text),
+            ]
+            .align_y(Alignment::Start);
+            if let Some(detail) = &row_data.detail {
+                line = line.push(muted(state, palette, detail.clone()));
+            }
+            lines.push(line.into());
+            if let Some(to) = &row_data.to {
+                lines.push(
+                    row![
+                        indent(),
+                        body(format!("\u{2192} {to}"), ColorToken::TextMuted)
+                    ]
+                    .into(),
+                );
+            }
+            if let Some(outside) = &row_data.outside {
+                lines.push(row![indent(), outside_text(state, palette, outside, subject)].into());
+            }
+        }
+        _ => {
+            let mut line = row![body(row_data.description.clone(), ColorToken::Text)]
+                .spacing(space(SpaceToken::Sm))
+                .align_y(Alignment::Center);
+            if let Some(outside) = &row_data.outside {
+                line = line.push(outside_text(state, palette, outside, &row_data.description));
+            }
+            lines.push(line.into());
+        }
+    }
+    if let Some(result) = result {
+        let token = if result.starts_with("failed") {
+            ColorToken::Danger
+        } else {
+            ColorToken::TextMuted
+        };
+        lines.push(
+            row![
+                indent(),
+                text(result.to_owned())
+                    .size(px(state, TextSize::Xs))
+                    .color(col(palette, token))
+                    .wrapping(wrap)
+                    .width(Length::Fill),
+            ]
+            .into(),
+        );
+    }
+    iced::widget::column(lines).spacing(2.0).into()
+}
+
+/// The rows in a box that stops growing and scrolls.
+fn rows_list<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    card: &'a ApprovalCard,
+    with_results: bool,
+) -> Element<'a, FrameMessage> {
+    let rows: Vec<Element<'a, FrameMessage>> = card
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row_data)| {
+            let result = with_results
+                .then(|| card.outcomes.get(index).map(String::as_str))
+                .flatten();
+            plan_row(state, palette, row_data, result)
+        })
+        .collect();
+    scrollable(
+        container(iced::widget::column(rows).spacing(space(SpaceToken::Sm)))
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: space(SpaceToken::Sm),
+                bottom: 0.0,
+                left: 0.0,
+            }),
+    )
+    .height(Length::Shrink)
+    .into()
+}
+
+/// `Create folder 4 · Move 40`, so the shape of a plan is one glance.
+fn verb_summary<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    card: &ApprovalCard,
+) -> Element<'a, FrameMessage> {
+    let line = card
+        .verb_counts()
+        .into_iter()
+        .map(|(verb, count)| format!("{verb} {count}"))
+        .collect::<Vec<_>>()
+        .join("  \u{b7}  ");
+    muted(state, palette, line)
+}
+
+/// The label of one answer.
+fn option_label(decision: ApprovalDecision) -> &'static str {
+    match decision {
+        ApprovalDecision::Approve => "Approve",
+        ApprovalDecision::ApproveForSession => "Approve for this session",
+        ApprovalDecision::ApproveForFolder => "Always for this folder",
+        ApprovalDecision::Deny => "Deny",
+    }
+}
+
+/// How one answer is drawn. Approve is green and Deny is red, each as a quiet
+/// tint, and the two grants between them are plain. The highlighted answer is
+/// a little stronger, whichever it is.
+fn answer_style(
+    palette: Palette,
+    decision: ApprovalDecision,
+    highlighted: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (tone, base) = match decision {
+            ApprovalDecision::Approve => (col(palette, ColorToken::Success), 0.12_f32),
+            ApprovalDecision::Deny => (col(palette, ColorToken::Danger), 0.10),
+            _ => (col(palette, ColorToken::Text), 0.0),
+        };
+        let strength: f32 = match (highlighted, status) {
+            (_, button::Status::Pressed) => base + 0.22,
+            (true, _) => base + 0.16,
+            (_, button::Status::Hovered) => base + 0.08,
+            _ => base,
+        };
+        let fill = if strength > 0.0 {
+            // A plain answer is tinted with the text colour, which reads as a
+            // light grey on either theme.
+            Some(Background::Color(kit::tint(tone, strength.min(0.4))))
+        } else {
+            None
+        };
+        button::Style {
+            background: fill,
+            text_color: match decision {
+                ApprovalDecision::Approve => col(palette, ColorToken::Success),
+                ApprovalDecision::Deny => col(palette, ColorToken::Danger),
+                _ => col(palette, ColorToken::Text),
+            },
+            border: Border {
+                radius: kit::RADIUS.into(),
+                ..Border::default()
+            },
+            shadow: iced::Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The card that waits for an answer, pinned above the composer.
+///
+/// Three parts with a rule between each: what is asked, what it acts on, and
+/// the answers in one column. ↑ and ↓ move the highlight, Enter takes it, the
+/// digits take one directly, and a press takes it too.
+pub(crate) fn approval_dock<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    card: &'a ApprovalCard,
+) -> Element<'a, FrameMessage> {
+    let options = card.options();
+    let cursor = state
+        .assistant
+        .card_cursor
+        .min(options.len().saturating_sub(1));
+
+    // What is asked: the title, and for a plan the shape of it.
+    let mut ask: Vec<Element<'a, FrameMessage>> = vec![
+        text(card.title.clone())
+            .size(px(state, TextSize::Md))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text))
+            .wrapping(iced::widget::text::Wrapping::Word)
+            .width(Length::Fill)
+            .into(),
+    ];
+    if card.rows.len() > 1 && !card.verb_counts().is_empty() {
+        ask.push(verb_summary(state, palette, card));
+    }
+
+    let mut sections: Vec<Element<'a, FrameMessage>> =
+        vec![iced::widget::column(ask).spacing(4.0).into()];
+    if !card.rows.is_empty() {
+        sections.push(rule(palette));
+        sections.push(rows_list_capped(state, palette, card));
+    }
+    sections.push(rule(palette));
+
+    let mut answers: Vec<Element<'a, FrameMessage>> = Vec::new();
+    for (index, decision) in options.iter().copied().enumerate() {
+        let highlighted = index == cursor;
+        let mut line = row![
+            text(format!("{}", index + 1))
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted))
+                .width(Length::Fixed(16.0)),
+            text(option_label(decision))
+                .size(px(state, TextSize::Sm))
+                .font(if decision == ApprovalDecision::Approve {
+                    BOLD
+                } else {
+                    iced::Font::DEFAULT
+                })
+                .width(Length::Fill),
+        ]
+        .align_y(Alignment::Center);
+        if highlighted {
+            line = line.push(muted(state, palette, "Enter".to_owned()));
+        }
+        answers.push(
+            button(line)
+                .width(Length::Fill)
+                .padding(Padding::from([6.0, 10.0]))
+                .style(answer_style(palette, decision, highlighted))
+                .on_press(FrameMessage::Assistant(PanelMessage::CardDecision {
+                    id: card.id,
+                    decision,
+                }))
+                .into(),
+        );
+    }
+    sections.push(iced::widget::column(answers).spacing(4.0).into());
+    sections.push(muted(
+        state,
+        palette,
+        "\u{2191}\u{2193} choose  \u{b7}  Enter confirm  \u{b7}  1\u{2013}4 pick".to_owned(),
+    ));
+
+    container(
+        container(
+            iced::widget::column(sections)
+                .spacing(space(SpaceToken::Sm))
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(PAD)
+        .style(picker_surface(palette)),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([
+        space(SpaceToken::Xs),
+        space(SpaceToken::Md),
+    ]))
+    .into()
+}
+
+/// The dock's rows, in a box no taller than [`ROWS_MAX_HEIGHT`].
+fn rows_list_capped<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    card: &'a ApprovalCard,
+) -> Element<'a, FrameMessage> {
+    container(rows_list(state, palette, card, false))
+        .max_height(ROWS_MAX_HEIGHT)
+        .into()
+}
+
+/// A card in the transcript: a line that points at the dock while it waits,
+/// and three separate parts once it is answered.
+pub(crate) fn timeline_card<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    card: &'a ApprovalCard,
+) -> Element<'a, FrameMessage> {
+    let Some(decision) = card.decision else {
+        return row![
+            icon_element(
+                assets,
+                IconName::Eye,
+                14.0,
+                col(palette, ColorToken::Accent)
+            ),
+            text(format!(
+                "{} \u{b7} waiting for your answer below",
+                card.title
+            ))
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::TextMuted)),
+        ]
+        .spacing(space(SpaceToken::Sm))
+        .align_y(Alignment::Center)
+        .into();
+    };
+
+    let mut parts: Vec<Element<'a, FrameMessage>> =
+        vec![proposal_part(state, assets, palette, card, decision)];
+    if !card.outcomes.is_empty() {
+        parts.push(result_part(state, assets, palette, card));
+    }
+    iced::widget::column(parts)
+        .spacing(space(SpaceToken::Xs))
+        .width(Length::Fill)
+        .into()
+}
+
+/// A part's header: a chevron, a label and a summary, pressed to open it.
+fn toggle_header<'a>(
+    assets: &'a Assets,
+    palette: Palette,
+    id: view_model::assistant::DecisionId,
+    part: CardPart,
+    open: bool,
+    label: Element<'a, FrameMessage>,
+) -> Element<'a, FrameMessage> {
+    button(
+        row![
+            icon_element(
+                assets,
+                if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                12.0,
+                col(palette, ColorToken::TextMuted),
+            ),
+            label,
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([4.0, space(SpaceToken::Xs)]))
+    .style(kit::button_style(palette, Kind::Ghost, false))
+    .on_press(FrameMessage::Assistant(PanelMessage::CardPartToggled {
+        id,
+        part,
+    }))
+    .into()
+}
+
+/// What was proposed: collapsed to its shape, open to every row.
+fn proposal_part<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    card: &'a ApprovalCard,
+    decision: ApprovalDecision,
+) -> Element<'a, FrameMessage> {
+    let open = state.assistant.card_part_open(card.id, CardPart::Proposal);
+    let mut label = vec![
+        text(card.title.clone())
+            .size(px(state, TextSize::Sm))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text))
+            .into(),
+    ];
+    if card.rows.len() > 1 && !card.verb_counts().is_empty() {
+        label.push(verb_summary(state, palette, card));
+    }
+    let header = toggle_header(
+        assets,
+        palette,
+        card.id,
+        CardPart::Proposal,
+        open,
+        row(label)
+            .spacing(space(SpaceToken::Sm))
+            .align_y(Alignment::Center)
+            .into(),
+    );
+    let mut body: Vec<Element<'a, FrameMessage>> = vec![header];
+    if open || card.rows.len() == 1 {
+        body.push(
+            container(rows_list_capped(state, palette, card))
+                .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+                .into(),
+        );
+    }
+    container(iced::widget::column(body).spacing(space(SpaceToken::Xs)))
+        .width(Length::Fill)
+        .padding(Padding::from([
+            space(SpaceToken::Xs),
+            space(SpaceToken::Xs),
+        ]))
+        .style(kit::wash_style(
+            palette,
+            // The answer is the box's colour: light green for any approval,
+            // light red for a denial. There is no separate line to read.
+            if decision == ApprovalDecision::Deny {
+                ColorToken::Danger
+            } else {
+                ColorToken::Success
+            },
+        ))
+        .into()
+}
+
+/// How an outcome string reads: done, failed, or not reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    Failed,
+    NotRun,
+}
+
+fn classify(outcome: &str) -> Outcome {
+    if outcome.starts_with("failed") {
+        Outcome::Failed
+    } else if outcome == "not run" {
+        Outcome::NotRun
+    } else {
+        Outcome::Done
+    }
+}
+
+/// What happened: counts first, every outcome one press away.
+fn result_part<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    card: &'a ApprovalCard,
+) -> Element<'a, FrameMessage> {
+    let open = state.assistant.card_part_open(card.id, CardPart::Result);
+    let count = |wanted: Outcome| {
+        card.outcomes
+            .iter()
+            .filter(|outcome| classify(outcome) == wanted)
+            .count()
+    };
+    let (done, failed, not_run) = (
+        count(Outcome::Done),
+        count(Outcome::Failed),
+        count(Outcome::NotRun),
+    );
+    let token = if failed > 0 {
+        ColorToken::Danger
+    } else {
+        ColorToken::Success
+    };
+    let mut label: Vec<Element<'a, FrameMessage>> = vec![
+        text(format!("\u{2713} {done} succeeded"))
+            .size(px(state, TextSize::Sm))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Success))
+            .into(),
+        text(format!("\u{2717} {failed} failed"))
+            .size(px(state, TextSize::Sm))
+            .font(BOLD)
+            .color(col(
+                palette,
+                if failed > 0 {
+                    ColorToken::Danger
+                } else {
+                    ColorToken::TextMuted
+                },
+            ))
+            .into(),
+    ];
+    if not_run > 0 {
+        label.push(muted(state, palette, format!("{not_run} not run")));
+    }
+    let header = toggle_header(
+        assets,
+        palette,
+        card.id,
+        CardPart::Result,
+        open,
+        row(label)
+            .spacing(space(SpaceToken::Md))
+            .align_y(Alignment::Center)
+            .into(),
+    );
+    let mut body: Vec<Element<'a, FrameMessage>> = vec![header];
+    if open {
+        body.push(
+            container(
+                container(rows_list(state, palette, card, true)).max_height(ROWS_MAX_HEIGHT * 1.4),
+            )
+            .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+            .into(),
+        );
+    }
+    container(iced::widget::column(body).spacing(space(SpaceToken::Xs)))
+        .width(Length::Fill)
+        .padding(Padding::from([
+            space(SpaceToken::Xs),
+            space(SpaceToken::Xs),
+        ]))
+        .style(kit::wash_style(palette, token))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outcome_reads_as_done_failed_or_not_run() {
+        assert_eq!(classify("ok: Moved as a.jpg"), Outcome::Done);
+        assert_eq!(classify("failed: no space"), Outcome::Failed);
+        assert_eq!(classify("not run"), Outcome::NotRun);
+    }
+
+    #[test]
+    fn a_marker_that_repeats_the_row_path_is_said_briefly() {
+        assert_eq!(outside_label("Outside /tmp", "/tmp"), "outside this folder");
+        // A marker that names a different path (a destination) keeps it.
+        assert_eq!(
+            outside_label("Outside /var/x", "Move a.txt"),
+            "Outside /var/x"
+        );
+    }
+}

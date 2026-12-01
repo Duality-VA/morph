@@ -5,7 +5,7 @@ use crate::frame::assistant::state::{
     Catalog, ChatState, PanelFocus, PanelLayout, PanelPopover, PanelScreen, SetupState, SetupStep,
     clamp_width,
 };
-use crate::frame::keymap::{self, FrameCommand, InTextField, KeyChord};
+use crate::frame::keymap::{self, FrameCommand, InTextField, KeyChord, KeyName};
 use crate::frame::message::{Effect, FieldSlot};
 use crate::frame::state::{FocusRegion, FrameState};
 
@@ -86,6 +86,8 @@ pub enum PanelEffect {
     LoadModels(view_model::assistant::ConnectionId),
     /// One Connection's model changed and it became active: store it.
     ConnectionModelChanged(view_model::assistant::ConnectionId),
+    /// Take one entry out of the selection in the view.
+    DeselectContextItem(String),
 }
 
 /// The result of offering a key event to the panel.
@@ -142,7 +144,10 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
                 state.focus = FocusRegion::ViewArea;
             } else {
                 state.assistant.focus = PanelFocus::Outside;
-                if state.assistant.popover == Some(PanelPopover::Models) {
+                if matches!(
+                    state.assistant.popover,
+                    Some(PanelPopover::Models | PanelPopover::Effort | PanelPopover::Context)
+                ) {
                     state.assistant.popover = None;
                 }
             }
@@ -313,10 +318,55 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         PanelMessage::ScrollToBottom => {
             state.assistant.chat.autoscroll = true;
             state.assistant.chat.new_messages = false;
+            vec![PanelEffect::Widget(Effect::SnapTranscript)]
+        }
+        PanelMessage::TranscriptScrolled { offset, max } => {
+            let chat = &mut state.assistant.chat;
+            let offset = i32::try_from(offset).unwrap_or(i32::MAX);
+            let at_bottom = max.saturating_sub(offset.unsigned_abs()) <= SCROLL_SLACK;
+            // Only a move upward is the user leaving the bottom: content that
+            // grows under a still reader changes `max`, never the offset.
+            if offset + 4 < chat.scroll_y && !at_bottom {
+                chat.autoscroll = false;
+            }
+            if at_bottom {
+                chat.autoscroll = true;
+                chat.new_messages = false;
+            }
+            chat.scroll_y = offset;
             Vec::new()
         }
-        PanelMessage::StepSummaryToggled => {
-            state.assistant.chat.summary_expanded = !state.assistant.chat.summary_expanded;
+        PanelMessage::StepSummaryToggled(position) => {
+            let expanded = &mut state.assistant.chat.expanded_summaries;
+            if !expanded.remove(&position) {
+                expanded.insert(position);
+            }
+            Vec::new()
+        }
+        PanelMessage::LiveStepsToggled => {
+            let chat = &mut state.assistant.chat;
+            chat.live_expanded = !chat.live_expanded;
+            Vec::new()
+        }
+        PanelMessage::HistoryRenameCancel => {
+            state.assistant.history.rename_draft = None;
+            Vec::new()
+        }
+        PanelMessage::HistoryDeleteCancel => {
+            state.assistant.history.confirming = None;
+            Vec::new()
+        }
+        PanelMessage::HistoryClearCancel => {
+            state.assistant.history.confirming_clear = false;
+            Vec::new()
+        }
+        PanelMessage::ConnectionRemoveCancel => {
+            state.assistant.settings.confirming_remove = None;
+            Vec::new()
+        }
+        PanelMessage::PrivacyToggled => {
+            let settings = &mut state.assistant.settings;
+            settings.privacy_expanded = !settings.privacy_expanded;
             Vec::new()
         }
         PanelMessage::StepToggled(id) => {
@@ -328,11 +378,11 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         PanelMessage::TurnStarted { turn } => {
             state.assistant.chat.start_turn(turn, 0);
             state.assistant.focus = PanelFocus::Composer;
-            Vec::new()
+            follow(state)
         }
         PanelMessage::TurnText(delta) => {
             state.assistant.chat.push_text(&delta);
-            Vec::new()
+            follow(state)
         }
         PanelMessage::TurnReasoning(delta) => {
             state.assistant.chat.push_reasoning(&delta);
@@ -340,7 +390,7 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         }
         PanelMessage::TurnStepStarted(step) => {
             state.assistant.chat.step_started(step);
-            Vec::new()
+            follow(state)
         }
         PanelMessage::TurnStepFinished {
             id,
@@ -359,6 +409,8 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             Vec::new()
         }
         PanelMessage::TurnApproval(card) => {
+            let opening = card.is_open();
+            let id = card.id;
             // A decided or outcome-bearing update replaces the card with the
             // same decision id instead of adding a second one.
             let timeline = &mut state.assistant.chat.conversation.timeline;
@@ -370,7 +422,19 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
                 }
                 _ => timeline.push(view_model::assistant::TimelineItem::Approval(card)),
             }
-            Vec::new()
+            let mut effects = follow(state);
+            if opening {
+                state.assistant.card_cursor = 0;
+                // The question takes the keyboard only from someone already in
+                // the panel: the composer lets go so that Enter and the arrows
+                // reach the answers. A person working in the view keeps their
+                // keys, so an Enter meant to open a file cannot approve a plan.
+                if state.assistant.focus.is_inside() {
+                    state.assistant.focus = PanelFocus::Card(id);
+                    effects.push(PanelEffect::Widget(Effect::BlurFields));
+                }
+            }
+            effects
         }
         PanelMessage::TurnSuccess(card) => {
             state
@@ -379,15 +443,17 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
                 .conversation
                 .timeline
                 .push(view_model::assistant::TimelineItem::Success(card));
-            Vec::new()
+            follow(state)
         }
         PanelMessage::TurnError(card) => {
             state.assistant.chat.push_error(card);
-            Vec::new()
+            follow(state)
         }
         PanelMessage::TurnEnded { end, duration_ms } => {
             state.assistant.chat.end_turn(end, duration_ms, 0);
-            vec![PanelEffect::SaveConversation]
+            let mut effects = follow(state);
+            effects.push(PanelEffect::SaveConversation);
+            effects
         }
         PanelMessage::CardAction(action) => vec![PanelEffect::CardAction(action)],
         PanelMessage::CardDecision { id, decision } => {
@@ -405,7 +471,38 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
                 return Vec::new();
             }
             card.decision = Some(decision);
-            vec![PanelEffect::CardDecision { id, decision }]
+            let mut effects = vec![PanelEffect::CardDecision { id, decision }];
+            if state.assistant.focus == PanelFocus::Card(id) {
+                // The answer is given: typing resumes where it left off.
+                state.assistant.focus = PanelFocus::Composer;
+                effects.push(PanelEffect::Widget(Effect::FocusField(
+                    FieldSlot::PanelComposer,
+                )));
+            }
+            effects
+        }
+        PanelMessage::CardCursorMoved(delta) => {
+            let count = state
+                .assistant
+                .open_card()
+                .map_or(0, |card| card.options().len());
+            if count > 0 {
+                let moved =
+                    i64::try_from(state.assistant.card_cursor).unwrap_or(0) + i64::from(delta);
+                let count = i64::try_from(count).unwrap_or(1);
+                state.assistant.card_cursor = usize::try_from(moved.rem_euclid(count)).unwrap_or(0);
+            }
+            Vec::new()
+        }
+        PanelMessage::CardPartToggled { id, part } => {
+            let opened = &mut state.assistant.opened_card_parts;
+            match opened.iter().position(|entry| *entry == (id, part)) {
+                Some(index) => {
+                    opened.remove(index);
+                }
+                None => opened.push((id, part)),
+            }
+            Vec::new()
         }
         PanelMessage::RevokeGrant { capability, folder } => {
             vec![PanelEffect::RevokeGrant { capability, folder }]
@@ -456,6 +553,8 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         }
         PanelMessage::ConnectionSetActive(id) => {
             state.assistant.chat.active = Some(id);
+            state.assistant.inputs_known = false;
+            state.assistant.inputs_loading = false;
             vec![PanelEffect::ConnectionSetActive(id)]
         }
         PanelMessage::ConnectionEdit(id) => vec![PanelEffect::ConnectionEdit(id)],
@@ -495,6 +594,89 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             Vec::new()
         }
         PanelMessage::ModelPickerToggled => toggle_model_picker(state),
+        PanelMessage::EffortToggled => {
+            let levels = state.assistant.efforts.clone();
+            if let Some(first) = levels.first()
+                && !levels.iter().any(|level| level == &state.assistant.effort)
+            {
+                state.assistant.effort = first.clone();
+            }
+            state.assistant.popover = if state.assistant.popover == Some(PanelPopover::Effort) {
+                None
+            } else {
+                Some(PanelPopover::Effort)
+            };
+            Vec::new()
+        }
+        PanelMessage::EffortChosen(effort) => {
+            state.assistant.effort = effort;
+            state.assistant.popover = None;
+            Vec::new()
+        }
+        PanelMessage::ContextItemsChanged(items) => {
+            state.assistant.context_items = items;
+            if state.assistant.context_items.is_empty()
+                && state.assistant.popover == Some(PanelPopover::Context)
+            {
+                state.assistant.popover = None;
+            }
+            // Which files the model reads is only worth a network call once
+            // something selected could be one of them.
+            let wants_inputs = state
+                .assistant
+                .context_items
+                .iter()
+                .any(|item| item.kind.is_some_and(|kind| kind.needs_catalog()));
+            match state.assistant.chat.active {
+                Some(active)
+                    if wants_inputs
+                        && !state.assistant.inputs_known
+                        && !state.assistant.inputs_loading =>
+                {
+                    state.assistant.inputs_loading = true;
+                    vec![PanelEffect::LoadModels(active)]
+                }
+                _ => Vec::new(),
+            }
+        }
+        PanelMessage::InputsLoaded(inputs) => {
+            state.assistant.inputs = inputs;
+            state.assistant.inputs_known = true;
+            state.assistant.inputs_loading = false;
+            Vec::new()
+        }
+        PanelMessage::ContextToggled => {
+            if state.assistant.context_items.is_empty() {
+                return Vec::new();
+            }
+            state.assistant.popover = if state.assistant.popover == Some(PanelPopover::Context) {
+                None
+            } else {
+                Some(PanelPopover::Context)
+            };
+            Vec::new()
+        }
+        PanelMessage::ContextItemRemoved(key) => {
+            // Optimistic: the Shell confirms by sending the new selection.
+            state.assistant.context_items.retain(|item| item.key != key);
+            if state.assistant.context_items.is_empty() {
+                state.assistant.popover = None;
+            }
+            vec![PanelEffect::DeselectContextItem(key)]
+        }
+        PanelMessage::EffortsLoaded(efforts) => {
+            state.assistant.efforts = efforts;
+            if let Some(first) = state.assistant.efforts.first().cloned()
+                && !state
+                    .assistant
+                    .efforts
+                    .iter()
+                    .any(|level| level == &state.assistant.effort)
+            {
+                state.assistant.effort = first;
+            }
+            Vec::new()
+        }
         PanelMessage::ModelSearchChanged(search) => {
             if state.assistant.popover == Some(PanelPopover::Models) {
                 state.assistant.model_search = search;
@@ -558,6 +740,10 @@ pub fn key(state: &mut FrameState, chord: KeyChord, repeat: bool, _captured: boo
         return KeyOutcome::Pass;
     }
 
+    if let Some(outcome) = card_key(state, chord, repeat, _captured) {
+        return outcome;
+    }
+
     match keymap::lookup(chord).map(|binding| binding.command) {
         Some(FrameCommand::FocusNext) => {
             return KeyOutcome::Handled(tab(state, false));
@@ -582,6 +768,50 @@ pub fn key(state: &mut FrameState, chord: KeyChord, repeat: bool, _captured: boo
     }
 
     KeyOutcome::Pass
+}
+
+/// The keys of the card waiting in the dock: ↑ and ↓ move the highlight,
+/// Enter takes it, and 1 to 4 take an answer directly.
+///
+/// Only while that card holds the focus, and only for an unmodified key, so a
+/// shortcut and typing in the composer are never swallowed.
+fn card_key(
+    state: &mut FrameState,
+    chord: KeyChord,
+    repeat: bool,
+    captured: bool,
+) -> Option<KeyOutcome> {
+    let PanelFocus::Card(id) = state.assistant.focus else {
+        return None;
+    };
+    let card = state.assistant.open_card().filter(|card| card.id == id)?;
+    if captured || chord.mods.ctrl || chord.mods.alt || chord.mods.logo {
+        return None;
+    }
+    let options = card.options();
+    let chosen = |index: usize| options.get(index).copied();
+    let message = match chord.key {
+        KeyName::ArrowDown => PanelMessage::CardCursorMoved(1),
+        KeyName::ArrowUp => PanelMessage::CardCursorMoved(-1),
+        KeyName::Enter if !repeat => {
+            let decision = chosen(
+                state
+                    .assistant
+                    .card_cursor
+                    .min(options.len().saturating_sub(1)),
+            )?;
+            PanelMessage::CardDecision { id, decision }
+        }
+        KeyName::Char(digit @ '1'..='9') if !repeat => {
+            let index = usize::try_from(u32::from(digit) - u32::from('1')).ok()?;
+            PanelMessage::CardDecision {
+                id,
+                decision: chosen(index)?,
+            }
+        }
+        _ => return None,
+    };
+    Some(KeyOutcome::Handled(reduce(state, message)))
 }
 
 /// Whether focus is inside a panel text editor.
@@ -739,7 +969,10 @@ fn focus_panel(state: &mut FrameState, focus: PanelFocus) -> Vec<PanelEffect> {
 
 fn escape(state: &mut FrameState) -> Vec<PanelEffect> {
     if let Some(popover) = state.assistant.popover.take() {
-        if popover == PanelPopover::Models {
+        if matches!(
+            popover,
+            PanelPopover::Models | PanelPopover::Effort | PanelPopover::Context
+        ) {
             state.assistant.focus = PanelFocus::Composer;
             return vec![PanelEffect::Widget(Effect::FocusField(
                 FieldSlot::PanelComposer,
@@ -887,11 +1120,16 @@ fn choose_model(
     }
     row.model_id = model;
     chat.active = Some(connection);
+    state.assistant.inputs_known = false;
+    state.assistant.inputs_loading = false;
     state.assistant.popover = None;
     state.assistant.model_search.clear();
     state.assistant.focus = PanelFocus::Composer;
     vec![
         PanelEffect::ConnectionModelChanged(connection),
+        // The effort variants are model-specific: reload the catalog after a
+        // model switch so the picker does not keep the old model's options.
+        PanelEffect::LoadModels(connection),
         PanelEffect::Widget(Effect::FocusField(FieldSlot::PanelComposer)),
     ]
 }
@@ -917,9 +1155,12 @@ fn setup_saved(
         active,
         ..
     } = &mut state.assistant.chat;
+    let connection_id = connection.id;
     connections.retain(|row| row.id != connection.id);
     connections.push(connection.clone());
     *active = Some(connection.id);
+    state.assistant.inputs_known = false;
+    state.assistant.inputs_loading = false;
     state.assistant.setup = None;
     state.assistant.screen = PanelScreen::Chat;
     state.assistant.focus = PanelFocus::Composer;
@@ -930,6 +1171,9 @@ fn setup_saved(
     vec![
         PanelEffect::Widget(Effect::FocusField(FieldSlot::PanelComposer)),
         PanelEffect::PersistSettings,
+        // The saved model's effort variants are not part of the test result:
+        // fetch them so the effort picker is filled without a model switch.
+        PanelEffect::LoadModels(connection_id),
     ]
 }
 
@@ -945,7 +1189,10 @@ fn send(state: &mut FrameState) -> Vec<PanelEffect> {
     state.assistant.composer_editor.set_text("");
     state.assistant.chat.autoscroll = true;
     state.assistant.chat.new_messages = false;
-    vec![PanelEffect::SendTurn { text }]
+    vec![
+        PanelEffect::SendTurn { text },
+        PanelEffect::Widget(Effect::SnapTranscript),
+    ]
 }
 
 fn stop(state: &mut FrameState) -> Vec<PanelEffect> {
@@ -978,6 +1225,13 @@ fn new_chat(state: &mut FrameState) -> Vec<PanelEffect> {
         effects.push(PanelEffect::SaveConversation);
     }
     state.assistant.chat.new_conversation(mode, 0);
+    // From History or Settings the new chat must also be shown; without this
+    // the button cleared the chat but left the other screen on display.
+    if state.assistant.chat.has_connection() {
+        state.assistant.screen = PanelScreen::Chat;
+    }
+    state.assistant.popover = None;
+    state.assistant.history.rename_draft = None;
     state.assistant.focus = PanelFocus::Composer;
     effects.push(PanelEffect::Widget(Effect::FocusField(
         FieldSlot::PanelComposer,
@@ -985,8 +1239,23 @@ fn new_chat(state: &mut FrameState) -> Vec<PanelEffect> {
     effects
 }
 
+/// How close to the end, in pixels, still counts as reading the newest item.
+const SCROLL_SLACK: u32 = 24;
+
+/// Keeps the newest item in view while the reader has not scrolled away.
+fn follow(state: &FrameState) -> Vec<PanelEffect> {
+    if state.assistant.chat.autoscroll {
+        vec![PanelEffect::Widget(Effect::SnapTranscript)]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The control focus enters when the panel becomes the active region.
 fn entry_focus(state: &FrameState) -> PanelFocus {
+    if let Some(card) = state.assistant.open_card() {
+        return PanelFocus::Card(card.id);
+    }
     if state.assistant.screen == PanelScreen::Chat {
         PanelFocus::Composer
     } else {
@@ -1079,6 +1348,14 @@ mod tests {
                         screen,
                         focus,
                         popover,
+                        effort: Default::default(),
+                        efforts: Vec::new(),
+                        inputs: Default::default(),
+                        inputs_known: false,
+                        inputs_loading: false,
+                        context_items: Vec::new(),
+                        card_cursor: 0,
+                        opened_card_parts: Vec::new(),
                         composer,
                         composer_editor: crate::frame::assistant::state::EditorContent::new(),
                         model_search: String::new(),

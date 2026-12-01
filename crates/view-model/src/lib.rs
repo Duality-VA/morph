@@ -12,6 +12,7 @@
 
 pub mod action;
 pub mod assistant;
+pub mod attachment;
 pub mod field;
 pub mod filter;
 pub mod format;

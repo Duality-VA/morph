@@ -94,6 +94,7 @@ fn an_install_card_resolves_with_app_five_or_deny_only() {
         rows: vec![ApprovalRow {
             description: "plugin.toml (12 bytes)".to_owned(),
             outside: None,
+            ..Default::default()
         }],
         decision: None,
         outcomes: Vec::new(),

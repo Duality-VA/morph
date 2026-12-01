@@ -50,6 +50,29 @@ pub enum PanelMessage {
     StopPressed,
     /// The Empty_State's Connect button was pressed.
     Connect,
+    /// The effort chip was pressed.
+    EffortToggled,
+    /// A provider-spelled reasoning effort was chosen.
+    EffortChosen(String),
+    /// The active model's catalog supplied its reasoning-effort variants.
+    EffortsLoaded(Vec<String>),
+    /// The entries selected in the view changed.
+    ContextItemsChanged(Vec<crate::frame::assistant::state::ContextItem>),
+    /// The active model's catalog said which files it reads.
+    InputsLoaded(view_model::attachment::InputSupport),
+    /// The highlight in the waiting card moved by this many answers.
+    CardCursorMoved(i32),
+    /// A part of an answered card was opened or closed.
+    CardPartToggled {
+        /// The card.
+        id: view_model::assistant::DecisionId,
+        /// The part.
+        part: crate::frame::assistant::state::CardPart,
+    },
+    /// The context chip was pressed.
+    ContextToggled,
+    /// One entry was taken out of the context, and so out of the selection.
+    ContextItemRemoved(String),
     /// The Esc cascade inside the panel.
     Escape,
 
@@ -124,8 +147,27 @@ pub enum PanelMessage {
     TranscriptScrolledUp,
     /// The user asked to return to the newest item.
     ScrollToBottom,
-    /// The Step_Summary was pressed.
-    StepSummaryToggled,
+    /// The Step_Summary at this timeline position was pressed.
+    StepSummaryToggled(usize),
+    /// The running Turn's step list was pressed.
+    LiveStepsToggled,
+    /// The transcript scrolled; both values are in pixels.
+    TranscriptScrolled {
+        /// How far the content is scrolled from its top.
+        offset: u32,
+        /// The furthest the content can scroll.
+        max: u32,
+    },
+    /// A History row's rename was dismissed.
+    HistoryRenameCancel,
+    /// A pending History delete was dismissed.
+    HistoryDeleteCancel,
+    /// A pending `Clear all` was dismissed.
+    HistoryClearCancel,
+    /// A pending Connection removal was dismissed.
+    ConnectionRemoveCancel,
+    /// The Privacy list was expanded or collapsed.
+    PrivacyToggled,
     /// One expanded Step was pressed.
     StepToggled(StepId),
     /// A Turn started.

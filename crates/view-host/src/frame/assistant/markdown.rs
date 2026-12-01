@@ -12,8 +12,12 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::{container, row, text};
-use iced::{Element, Length, Padding};
+use std::sync::Arc;
+
+use iced::font::{Family, Style, Weight};
+use iced::widget::text::Span;
+use iced::widget::{container, rich_text, row, text};
+use iced::{Background, Element, Font, Length, Padding};
 use view_model::assistant::{Inline, ListItem, MarkdownBlock, MarkdownDoc};
 use view_model::palette::Palette;
 use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
@@ -131,21 +135,7 @@ pub fn block_element<'a>(
                 .spacing(space(SpaceToken::Xs))
                 .into()
         }
-        MarkdownBlock::Table { header, rows } => {
-            let join = |cells: &Vec<Vec<Inline>>| {
-                cells
-                    .iter()
-                    .map(|cell| plain_text(cell))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            };
-            let mut lines = vec![join(header)];
-            lines.extend(rows.iter().map(join));
-            text(lines.join("\n"))
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::Text))
-                .into()
-        }
+        MarkdownBlock::Table { header, rows } => table_element(state, palette, header, rows),
         MarkdownBlock::Literal(source) => text(source.clone())
             .size(px(state, TextSize::Sm))
             .color(col(palette, ColorToken::Text))
@@ -213,7 +203,158 @@ pub fn inline_element<'a>(
             _ => {}
         }
     }
-    plain(state, palette, plain_text(inlines))
+    rich_inline(state, palette, inlines, Look::default())
+}
+
+/// How enclosing `**` and `*` change the font of a run.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    bold: bool,
+    italic: bool,
+}
+
+impl Look {
+    /// The font for this look, or `None` to inherit the surrounding one.
+    fn font(self) -> Option<Font> {
+        if !self.bold && !self.italic {
+            return None;
+        }
+        Some(Font {
+            family: Family::Name("Inter"),
+            weight: if self.bold {
+                Weight::Bold
+            } else {
+                Weight::Normal
+            },
+            style: if self.italic {
+                Style::Italic
+            } else {
+                Style::Normal
+            },
+            ..Font::DEFAULT
+        })
+    }
+}
+
+/// Styled spans for `inlines`: bold, italic, code and links keep their look.
+///
+/// An inline code span is monospace on a tinted background. Only a link the
+/// shell may open (see [`is_openable_link`]) is clickable, so a model cannot
+/// make prose navigate anywhere else; any other target shows its label alone.
+fn push_spans(
+    palette: Palette,
+    inlines: &[Inline],
+    look: Look,
+    out: &mut Vec<Span<'static, String>>,
+) {
+    let text_color = col(palette, ColorToken::Text);
+    for inline in inlines {
+        match inline {
+            Inline::Text(value) | Inline::Literal(value) => {
+                out.push(
+                    Span::new(value.clone())
+                        .color(text_color)
+                        .font_maybe(look.font()),
+                );
+            }
+            Inline::Bold(content) => push_spans(palette, content, Look { bold: true, ..look }, out),
+            Inline::Italic(content) => push_spans(
+                palette,
+                content,
+                Look {
+                    italic: true,
+                    ..look
+                },
+                out,
+            ),
+            Inline::Code(value) => out.push(
+                Span::new(value.clone())
+                    .font(Font::MONOSPACE)
+                    .color(text_color)
+                    .background(Background::Color(col(palette, ColorToken::SurfaceAlt)))
+                    .padding(Padding::from([0.0, 3.0])),
+            ),
+            Inline::Link { label, target } => {
+                let mut label_spans = Vec::new();
+                push_spans(palette, label, look, &mut label_spans);
+                if is_openable_link(target) {
+                    out.extend(label_spans.into_iter().map(|span| {
+                        span.link(target.clone())
+                            .underline(true)
+                            .color(col(palette, ColorToken::Accent))
+                    }));
+                } else {
+                    out.extend(label_spans);
+                }
+            }
+        }
+    }
+}
+
+/// One inline run as styled, wrapping text.
+fn rich_inline<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    inlines: &[Inline],
+    look: Look,
+) -> Element<'a, FrameMessage> {
+    let mut spans = Vec::new();
+    push_spans(palette, inlines, look, &mut spans);
+    rich_text(spans)
+        .size(px(state, TextSize::Sm))
+        .on_link_click(|target: String| FrameMessage::Assistant(PanelMessage::LinkPressed(target)))
+        .into()
+}
+
+/// A table as a grid: bold header, thin rules between cells, cells that wrap.
+///
+/// A column takes room in proportion to its longest cell, so a short `Name`
+/// column does not get as much width as a long `Path` one.
+fn table_element<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    header: &[Vec<Inline>],
+    rows: &[Vec<Vec<Inline>>],
+) -> Element<'a, FrameMessage> {
+    let rows: Arc<Vec<Vec<Vec<Inline>>>> = Arc::new(rows.to_vec());
+    let columns: Vec<_> = header
+        .iter()
+        .enumerate()
+        .map(|(index, head)| {
+            let longest = std::iter::once(head)
+                .chain(rows.iter().filter_map(|row| row.get(index)))
+                .map(|cell| plain_text(cell).chars().count())
+                .max()
+                .unwrap_or(1);
+            let weight = u16::try_from(longest.clamp(6, 40)).unwrap_or(40);
+            let rows = Arc::clone(&rows);
+            iced::widget::table::column(
+                rich_inline(
+                    state,
+                    palette,
+                    head,
+                    Look {
+                        bold: true,
+                        italic: false,
+                    },
+                ),
+                move |row: usize| match rows.get(row).and_then(|cells| cells.get(index)) {
+                    Some(cell) => rich_inline(state, palette, cell, Look::default()),
+                    None => text("").into(),
+                },
+            )
+            .width(Length::FillPortion(weight))
+        })
+        .collect();
+    let count = rows.len();
+    container(
+        iced::widget::table(columns, 0..count)
+            .padding_x(space(SpaceToken::Sm))
+            .padding_y(space(SpaceToken::Xs))
+            .separator(1),
+    )
+    .width(Length::Fill)
+    .into()
 }
 
 fn plain<'a>(state: &'a FrameState, palette: Palette, value: String) -> Element<'a, FrameMessage> {

@@ -95,11 +95,17 @@ pub enum IconName {
     Warning,
     /// A check mark.
     Check,
+    /// A plus sign.
+    Plus,
+    /// A clock face with a counter-clockwise arrow.
+    History,
+    /// A speech bubble with a plus sign.
+    NewChat,
 }
 
 impl IconName {
     /// Every icon name.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 49] = [
         Self::Folder,
         Self::FolderOpen,
         Self::File,
@@ -146,6 +152,9 @@ impl IconName {
         Self::More,
         Self::Warning,
         Self::Check,
+        Self::Plus,
+        Self::History,
+        Self::NewChat,
     ];
 
     /// The icon's kebab-case Lua spelling.
@@ -197,6 +206,9 @@ impl IconName {
             Self::More => "more",
             Self::Warning => "warning",
             Self::Check => "check",
+            Self::Plus => "plus",
+            Self::History => "history",
+            Self::NewChat => "new-chat",
         }
     }
 
@@ -249,6 +261,9 @@ impl IconName {
             "more" => Some(Self::More),
             "warning" => Some(Self::Warning),
             "check" => Some(Self::Check),
+            "plus" => Some(Self::Plus),
+            "history" => Some(Self::History),
+            "new-chat" => Some(Self::NewChat),
             _ => None,
         }
     }
@@ -262,7 +277,7 @@ mod tests {
 
     #[test]
     fn all_icon_names_are_present_and_unique() {
-        assert_eq!(IconName::ALL.len(), 46);
+        assert_eq!(IconName::ALL.len(), 49);
 
         let names = IconName::ALL
             .into_iter()

@@ -279,6 +279,8 @@ pub enum Effect {
     },
     /// Remove focus from every field.
     BlurFields,
+    /// Scroll the assistant transcript to its newest item.
+    SnapTranscript,
     /// Query whether a text field is focused.
     QueryTextFocus {
         /// The chord that triggered the query.

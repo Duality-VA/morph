@@ -54,6 +54,19 @@ pub fn view<'a, M: Clone + 'a>(
     view_area: Element<'a, M>,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
 ) -> Element<'a, M> {
+    view_with_secret(state, assets, view_area, map, None)
+}
+
+/// Builds the whole window, with the Shell's secret draft available only to
+/// the revealed Setup key field. The value is borrowed for this render and is
+/// never copied into [`FrameState`].
+pub fn view_with_secret<'a, M: Clone + 'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    view_area: Element<'a, M>,
+    map: impl Fn(FrameMessage) -> M + Clone + 'a,
+    secret: Option<&'a str>,
+) -> Element<'a, M> {
     let palette = palette(state, assets);
 
     let toolbar_map = map.clone();
@@ -112,6 +125,7 @@ pub fn view<'a, M: Clone + 'a>(
         assets,
         view_region.into(),
         notifications,
+        secret,
         palette,
         map.clone(),
     );
@@ -1158,7 +1172,11 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
     };
     let theme = iced::system::theme_changes()
         .map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)));
-    let notifications = if state.notifications.has_timed() {
+    // A running Turn animates its indicator, so it ticks faster than the
+    // notification timeout needs; one subscription serves both.
+    let notifications = if state.assistant.open && state.assistant.chat.running {
+        iced::time::every(std::time::Duration::from_millis(120)).map(FrameMessage::Tick)
+    } else if state.notifications.has_timed() {
         iced::time::every(std::time::Duration::from_millis(250)).map(FrameMessage::Tick)
     } else {
         Subscription::none()
@@ -1282,6 +1300,9 @@ pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
             // target, so an id no widget uses clears every text field.
             Effect::BlurFields => Some(iced::widget::operation::focus::<FrameMessage>(
                 widget::Id::new(NO_FOCUS_ID),
+            )),
+            Effect::SnapTranscript => Some(iced::widget::operation::snap_to_end::<FrameMessage>(
+                widget::Id::new(crate::frame::assistant::ui::TRANSCRIPT_ID),
             )),
             Effect::QueryTextFocus { chord, path_editor } => {
                 let filter = iced::widget::operation::is_focused(widget::Id::new(FILTER_ID));

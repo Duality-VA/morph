@@ -18,4 +18,6 @@ pub mod toolbar;
 pub mod ui;
 
 pub use assistant::{PanelFocus, PanelLayout, PanelMessage, PanelScreen, PanelState, panel_layout};
-pub use ui::{chord_from_iced, run_effects, subscription, system_mode, system_theme, view};
+pub use ui::{
+    chord_from_iced, run_effects, subscription, system_mode, system_theme, view, view_with_secret,
+};

@@ -345,12 +345,25 @@ pub enum ApprovalDecision {
 }
 
 /// One operation row of a Plan Approval_Card.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `description` is the whole operation as a sentence and is always set. The
+/// other fields split it for display, so a row can be scanned by its verb and
+/// its path; a row from a source that has no such split leaves them empty and
+/// is drawn from `description`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApprovalRow {
     /// The operation in the user's terms.
     pub description: String,
     /// `Some(name)` when the target lies outside the Turn's scope.
     pub outside: Option<String>,
+    /// What the operation does, such as `Move` or `Create folder`.
+    pub verb: Option<String>,
+    /// What it acts on, relative to the Turn's scope where it can be.
+    pub subject: Option<String>,
+    /// Where it goes, or the new name.
+    pub to: Option<String>,
+    /// Anything else worth a glance, such as a size.
+    pub detail: Option<String>,
 }
 
 /// A card that asks the user to approve something.
@@ -372,6 +385,40 @@ impl ApprovalCard {
     /// Whether the card still waits for a decision.
     pub fn is_open(&self) -> bool {
         self.decision.is_none()
+    }
+
+    /// The answers the card offers, in the order they are listed.
+    ///
+    /// A plugin install has only `Approve` and `Deny`: a folder or session
+    /// grant has no meaning for it (PD-17).
+    #[must_use]
+    pub fn options(&self) -> Vec<ApprovalDecision> {
+        let install = self.title.starts_with("Install plugin");
+        [
+            ApprovalDecision::Approve,
+            ApprovalDecision::ApproveForSession,
+            ApprovalDecision::ApproveForFolder,
+            ApprovalDecision::Deny,
+        ]
+        .into_iter()
+        .filter(|decision| {
+            !install || matches!(decision, ApprovalDecision::Approve | ApprovalDecision::Deny)
+        })
+        .collect()
+    }
+
+    /// How many rows carry each verb, in the order the verbs first appear.
+    #[must_use]
+    pub fn verb_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for row in &self.rows {
+            let Some(verb) = &row.verb else { continue };
+            match counts.iter_mut().find(|(name, _)| name == verb) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((verb.clone(), 1)),
+            }
+        }
+        counts
     }
 }
 

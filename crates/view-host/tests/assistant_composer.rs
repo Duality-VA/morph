@@ -62,7 +62,10 @@ proptest! {
         if expected {
             prop_assert_eq!(
                 effects,
-                vec![PanelEffect::SendTurn { text: text.trim().to_owned() }]
+                vec![
+                    PanelEffect::SendTurn { text: text.trim().to_owned() },
+                    PanelEffect::Widget(view_host::Effect::SnapTranscript),
+                ]
             );
             prop_assert!(state.assistant.composer.is_empty());
             prop_assert!(state.assistant.chat.running);
