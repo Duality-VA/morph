@@ -411,16 +411,38 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         PanelMessage::TurnApproval(card) => {
             let opening = card.is_open();
             let id = card.id;
-            // A decided or outcome-bearing update replaces the card with the
-            // same decision id instead of adding a second one.
+            // Only a decided or outcome-bearing update replaces the card with
+            // the same decision id. A fresh open card appends, even when an
+            // earlier turn used the same id, so neither question is lost.
+            //
+            // The gate can deliver one open card twice, as a turn event and
+            // again with the approval request, and the second copy can arrive
+            // after the card is already decided. A question is the same one
+            // when the id, the heading and the rows agree; only the decision
+            // and the outcomes differ, so an open copy of a question already
+            // in the transcript is ignored instead of appended again.
             let timeline = &mut state.assistant.chat.conversation.timeline;
-            match timeline.iter_mut().find(|item| {
-                matches!(item, view_model::assistant::TimelineItem::Approval(existing) if existing.id == card.id)
-            }) {
-                Some(view_model::assistant::TimelineItem::Approval(existing)) => {
-                    *existing = card;
+            let duplicate_open = opening
+                && timeline.iter().any(|item| {
+                    matches!(item, view_model::assistant::TimelineItem::Approval(existing)
+                        if existing.id == id
+                            && existing.title == card.title
+                            && existing.rows == card.rows)
+                });
+            let existing = if opening {
+                None
+            } else {
+                timeline.iter().position(|item| {
+                    matches!(item, view_model::assistant::TimelineItem::Approval(existing) if existing.id == card.id)
+                })
+            };
+            if !duplicate_open {
+                match existing {
+                    Some(index) => {
+                        timeline[index] = view_model::assistant::TimelineItem::Approval(card);
+                    }
+                    None => timeline.push(view_model::assistant::TimelineItem::Approval(card)),
                 }
-                _ => timeline.push(view_model::assistant::TimelineItem::Approval(card)),
             }
             let mut effects = follow(state);
             if opening {
@@ -1266,7 +1288,7 @@ fn entry_focus(state: &FrameState) -> PanelFocus {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use view_model::assistant::DecisionId;
+    use view_model::assistant::{ApprovalCard, ApprovalDecision, DecisionId, TimelineItem};
 
     use super::*;
     use crate::frame::assistant::state::{PanelSettingsState, PanelState, ScrollState, SetupState};
@@ -1424,9 +1446,15 @@ mod tests {
         state.assistant.open = true;
         reduce(&mut state, PanelMessage::DividerPressed);
         reduce(&mut state, PanelMessage::DividerMoved { width: 2_000 });
-        assert_eq!(state.assistant.stored_width, 640);
+        assert_eq!(
+            state.assistant.stored_width,
+            crate::frame::assistant::state::PANEL_MAX_WIDTH
+        );
         reduce(&mut state, PanelMessage::DividerMoved { width: 1 });
-        assert_eq!(state.assistant.stored_width, 300);
+        assert_eq!(
+            state.assistant.stored_width,
+            crate::frame::assistant::state::PANEL_MIN_WIDTH
+        );
         let effects = reduce(&mut state, PanelMessage::DragEnded);
         assert_eq!(effects, vec![PanelEffect::PersistSettings]);
         assert!(!state.assistant.dragging);
@@ -1471,6 +1499,37 @@ mod tests {
         let outcome = key(&mut state, chord, true, false);
         assert_eq!(outcome, KeyOutcome::Handled(Vec::new()));
         assert!(!state.assistant.open, "auto-repeat does nothing");
+    }
+
+    #[test]
+    fn entry_focus_returns_the_open_card() {
+        let mut state = frame();
+        state.assistant.screen = PanelScreen::Chat;
+        let id = DecisionId::from_bytes([3; 16]);
+        let open = ApprovalCard {
+            id,
+            title: "Approve the plan".to_owned(),
+            rows: Vec::new(),
+            decision: None,
+            outcomes: Vec::new(),
+        };
+        state
+            .assistant
+            .chat
+            .conversation
+            .timeline
+            .push(TimelineItem::Approval(open.clone()));
+
+        assert_eq!(entry_focus(&state), PanelFocus::Card(id));
+        reduce(&mut state, PanelMessage::Toggle);
+        assert_eq!(state.assistant.focus, PanelFocus::Card(id));
+
+        let decided = ApprovalCard {
+            decision: Some(ApprovalDecision::Deny),
+            ..open
+        };
+        state.assistant.chat.conversation.timeline[0] = TimelineItem::Approval(decided);
+        assert_eq!(entry_focus(&state), PanelFocus::Composer);
     }
 
     // Feature: ai-panel, Property 3: Closing and reopening retains panel work

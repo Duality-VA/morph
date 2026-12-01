@@ -31,8 +31,15 @@ use super::recording_vfs::{CallLog, RecordingVfs};
 /// How long one Command may take before the harness fails the test.
 ///
 /// Every Command sends exactly one reply today, so a silence longer than this
-/// means the engine or a plugin wedged rather than that the test is slow.
-pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// means the engine or a plugin wedged rather than that the test is slow. The
+/// bound has to survive a *loaded* machine as well: a full workspace run puts
+/// every command's worth of work on every core at once, and the heaviest
+/// scenario here boots two shells and installs a plugin inside one test. Five
+/// seconds was reached on Windows under that load while the command was still
+/// running, so the guard matches the thirty seconds the performance harness
+/// already uses (`tests/shipped_performance.rs`) and still reports a wedge long
+/// before nextest's own four-minute kill.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The update loop, driven by the test itself.
 pub struct HeadlessDriver {

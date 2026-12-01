@@ -18,6 +18,37 @@ fn scope() -> VfsPath {
     .expect("absolute")
 }
 
+/// A large directory offered as one batch of `create_file` rows (PD-16).
+#[test]
+fn a_two_hundred_and_fifty_file_batch_is_refused_by_the_plan_cap() {
+    let mut names: Vec<String> = (0..250)
+        .map(|index| format!("file-{index:03}.txt"))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 250, "the batch has 250 distinct names");
+    let mut unique = names.clone();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        names.len(),
+        "sorting must not hide duplicates"
+    );
+
+    let operations = names
+        .into_iter()
+        .map(|name| ai_host::tools::plan::PlanOperationArgs::CreateFile {
+            parent: ".".to_owned(),
+            name,
+            content: "batch".to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        parse(PlanId::from_bytes([3; 16]), &scope(), operations),
+        Err(PlanError::TooMany),
+        "one card stays reviewable, however many files were found"
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

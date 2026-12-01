@@ -104,6 +104,12 @@ fn every_failure_shows_its_card_and_retries_only_when_asked() {
             .expect("the error card");
         assert_eq!(card.actions, expected.actions, "{failure:?}");
 
+        // The card arrives before the runtime's Ended event. Wait for the Turn
+        // to finish before checking that a Tick does not start another one.
+        driver.wait_until(|state| {
+            !state.frame.assistant.chat.running && state.assistant.turn.is_none()
+        });
+
         let before = driver
             .state()
             .frame

@@ -180,11 +180,85 @@ mod tests {
 mod executor_tests {
     use super::*;
     use ai_host::tools::plan;
-    use engine_core::{ProviderId, VfsPath};
+    use engine_core::{
+        DirectoryPage, Entry, FileReadResult, ListOptions, ProviderId, ReadOptions,
+        Result as VfsResult, Root, VfsPath, WatchHandle, WatchOptions,
+    };
     use engine_fs_local::provider::LocalFs;
     use engine_fs_local::testing::FakePlatform;
     use std::sync::Arc;
     use view_model::assistant::{ApprovalDecision, PlanId};
+
+    /// Answers Restore with a fixed error, so both wording branches are reachable
+    /// without depending on a real Trash.
+    struct RestoreOnly {
+        provider: ProviderId,
+        failure: EngineError,
+    }
+
+    #[async_trait]
+    impl Vfs for RestoreOnly {
+        fn provider_id(&self) -> &ProviderId {
+            &self.provider
+        }
+
+        async fn roots(&self) -> VfsResult<Vec<Root>> {
+            Err(EngineError::unsupported("roots"))
+        }
+
+        async fn list(&self, _path: &VfsPath, _options: ListOptions) -> VfsResult<DirectoryPage> {
+            Err(EngineError::unsupported("list"))
+        }
+
+        async fn stat(&self, _path: &VfsPath) -> VfsResult<Entry> {
+            Err(EngineError::unsupported("stat"))
+        }
+
+        async fn read(&self, _path: &VfsPath, _options: ReadOptions) -> VfsResult<FileReadResult> {
+            Err(EngineError::unsupported("read"))
+        }
+
+        async fn watch(&self, _path: &VfsPath, _options: WatchOptions) -> VfsResult<WatchHandle> {
+            Err(EngineError::unsupported("watch"))
+        }
+
+        async fn restore_from_trash(&self, _path: &VfsPath) -> VfsResult<Entry> {
+            Err(self.failure.clone())
+        }
+    }
+
+    fn restore_operation() -> PlanOperation {
+        PlanOperation::Restore {
+            path: scope().join("notes.txt").expect("a path inside the scope"),
+        }
+    }
+
+    async fn file_bytes(vfs: &Arc<dyn Vfs>, path: &VfsPath) -> Vec<u8> {
+        vfs.read(
+            path,
+            ReadOptions {
+                max_bytes: 4096,
+                ..ReadOptions::default()
+            },
+        )
+        .await
+        .expect("a readable file")
+        .bytes
+    }
+
+    /// The platform's listing order is not part of the engine contract.
+    async fn sorted_names(vfs: &Arc<dyn Vfs>, parent: &VfsPath) -> Vec<String> {
+        let mut names: Vec<String> = vfs
+            .list(parent, ListOptions::default())
+            .await
+            .expect("a listing")
+            .entries
+            .into_iter()
+            .map(|entry| entry.display_name)
+            .collect();
+        names.sort();
+        names
+    }
 
     fn engine() -> Arc<dyn Vfs> {
         let platform = FakePlatform::builder().dir("home").build();
@@ -209,5 +283,128 @@ mod executor_tests {
             .expect("an approved plan");
         let outcomes = run(engine(), &approved).await;
         assert_eq!(outcomes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_create_file_operation_writes_once_and_never_replaces() {
+        let vfs = engine();
+        let executor = EngineExecutor::new(Arc::clone(&vfs));
+        let operation = PlanOperation::CreateFile {
+            parent: scope(),
+            name: "notes.txt".to_owned(),
+            content: "first".to_owned(),
+        };
+        assert_eq!(
+            executor.run(&operation).await,
+            Ok("Created file notes.txt".to_owned())
+        );
+        let path = scope().join("notes.txt").expect("a child path");
+        assert_eq!(file_bytes(&vfs, &path).await, b"first".to_vec());
+
+        let again = PlanOperation::CreateFile {
+            parent: scope(),
+            name: "notes.txt".to_owned(),
+            content: "second".to_owned(),
+        };
+        let error = executor
+            .run(&again)
+            .await
+            .expect_err("CreateNew refuses an existing target");
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(
+            file_bytes(&vfs, &path).await,
+            b"first".to_vec(),
+            "the first content was not replaced"
+        );
+
+        let bad_name = PlanOperation::CreateFile {
+            parent: scope(),
+            name: "nested/evil.txt".to_owned(),
+            content: "no".to_owned(),
+        };
+        let error = executor
+            .run(&bad_name)
+            .await
+            .expect_err("a name with a separator is refused");
+        assert!(error.contains("invalid name"), "{error}");
+        assert_eq!(
+            sorted_names(&vfs, &scope()).await,
+            vec!["notes.txt".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plan_stops_at_the_first_create_file_that_already_exists() {
+        let vfs = engine();
+        let operations = vec![
+            plan::PlanOperationArgs::CreateFile {
+                parent: ".".to_owned(),
+                name: "a.txt".to_owned(),
+                content: "A".to_owned(),
+            },
+            plan::PlanOperationArgs::CreateFile {
+                parent: ".".to_owned(),
+                name: "a.txt".to_owned(),
+                content: "different".to_owned(),
+            },
+            plan::PlanOperationArgs::CreateFile {
+                parent: ".".to_owned(),
+                name: "b.txt".to_owned(),
+                content: "B".to_owned(),
+            },
+        ];
+        let parsed =
+            plan::parse(PlanId::from_bytes([11; 16]), &scope(), operations).expect("a plan");
+        let mut gate = ai_host::PermissionGate::new(scope(), view_model::assistant::Mode::Assist);
+        let card = gate.offer(parsed);
+        let approved = gate
+            .approve(card.id, ApprovalDecision::Approve)
+            .expect("an approved plan");
+        let outcomes = run(Arc::clone(&vfs), &approved).await;
+        assert_eq!(outcomes.len(), 3);
+        assert_eq!(
+            outcomes[0],
+            ai_host::PlanOutcome::Done("Created file a.txt".to_owned())
+        );
+        assert!(
+            matches!(outcomes[1], ai_host::PlanOutcome::Failed { .. }),
+            "the second create failed: {:?}",
+            outcomes[1]
+        );
+        assert_eq!(outcomes[2], ai_host::PlanOutcome::NotRun);
+        assert_eq!(sorted_names(&vfs, &scope()).await, vec!["a.txt".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn restore_names_a_missing_or_taken_target() {
+        let missing = EngineExecutor::new(Arc::new(RestoreOnly {
+            provider: ProviderId::new("local"),
+            failure: EngineError::NotFound { path: scope() },
+        }));
+        assert_eq!(
+            missing.run(&restore_operation()).await,
+            Err("Nothing in the Trash came from there".to_owned())
+        );
+
+        let taken = EngineExecutor::new(Arc::new(RestoreOnly {
+            provider: ProviderId::new("local"),
+            failure: EngineError::AlreadyExists { path: scope() },
+        }));
+        assert_eq!(
+            taken.run(&restore_operation()).await,
+            Err("Something is already there, so it was not restored".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_on_the_fake_reports_unsupported() {
+        let error = EngineExecutor::new(engine())
+            .run(&restore_operation())
+            .await
+            .expect_err("the fake has no Trash");
+        assert!(
+            error.contains("unsupported operation: restore_from_trash"),
+            "{error}"
+        );
     }
 }

@@ -43,11 +43,18 @@ impl FixtureFactory for FakeFactory {
                 }
             };
         }
+        for (path, space) in fixture.volumes() {
+            builder = builder.volume(path, space.total, space.available);
+        }
         FixtureEnv::new(builder.build(), FakePlatform::root())
     }
 
     fn capabilities(&self) -> Capabilities {
         Capabilities::all()
+    }
+
+    fn supports_disk_space(&self) -> bool {
+        true
     }
 
     fn apply(&self, env: &FixtureEnv<FakePlatform>, change: &FixtureChange) -> Result<(), String> {

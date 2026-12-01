@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::spi::PlatformFs;
+use crate::spi::{PlatformDiskSpace, PlatformFs};
 use crate::testing::FakePlatform;
 
 /// One item of a [`Fixture`].
@@ -107,6 +107,9 @@ pub enum FixtureNode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fixture {
     nodes: Vec<FixtureNode>,
+    /// Volume capacities a disk-space-capable factory applies to its
+    /// platform. Real-disk factories may ignore them.
+    volumes: Vec<(PathBuf, PlatformDiskSpace)>,
 }
 
 impl Fixture {
@@ -239,6 +242,25 @@ impl Fixture {
     /// followed by a byte or code unit that is not valid Unicode on this host.
     pub fn raw_name(stem: &str) -> OsString {
         FakePlatform::non_utf8_name(stem)
+    }
+
+    /// Configures the capacity of the volume that holds `path`.
+    ///
+    /// A factory whose platform implements [`PlatformFs::disk_space`] applies
+    /// these values; others ignore them. `path` is relative to the
+    /// environment root, like every fixture path. `available` may exceed
+    /// `total`, so a case can check that the provider clamps the free figure.
+    pub fn volume(mut self, path: impl AsRef<Path>, total: u64, available: u64) -> Self {
+        self.volumes.push((
+            path.as_ref().to_path_buf(),
+            PlatformDiskSpace { total, available },
+        ));
+        self
+    }
+
+    /// The configured volumes, in the order they were added.
+    pub fn volumes(&self) -> &[(PathBuf, PlatformDiskSpace)] {
+        &self.volumes
     }
 }
 
@@ -577,6 +599,15 @@ pub trait FixtureFactory {
     /// What this factory's environment can express.
     fn capabilities(&self) -> Capabilities;
 
+    /// Whether the platform implements [`PlatformFs::disk_space`].
+    ///
+    /// The default is `false`, because the SPI method itself defaults to
+    /// `Unsupported`. A factory whose platform reports capacity overrides
+    /// this so the disk-space contract case runs instead of being skipped.
+    fn supports_disk_space(&self) -> bool {
+        false
+    }
+
     /// Applies `change` to an environment this factory built.
     ///
     /// The default refuses and touches nothing: a factory that reports
@@ -735,11 +766,18 @@ mod tests {
                     }
                 };
             }
+            for (path, space) in fixture.volumes() {
+                builder = builder.volume(path, space.total, space.available);
+            }
             FixtureEnv::new(builder.build(), FakePlatform::root())
         }
 
         fn capabilities(&self) -> Capabilities {
             Capabilities::all()
+        }
+
+        fn supports_disk_space(&self) -> bool {
+            true
         }
 
         fn apply(
@@ -776,6 +814,49 @@ mod tests {
         );
         assert!(matches!(&nodes[4], FixtureNode::Denied { .. }));
         assert!(matches!(&nodes[5], FixtureNode::RawName { stem, .. } if stem == "raw"));
+    }
+
+    #[test]
+    fn fixture_keeps_configured_volumes_in_insertion_order() {
+        let fixture = Fixture::new()
+            .volume("a", 1_000, 400)
+            .volume("other", 2_000, 5_000);
+        let volumes = fixture.volumes();
+        assert_eq!(volumes.len(), 2);
+        assert_eq!(volumes[0].0, Path::new("a"));
+        assert_eq!(
+            volumes[0].1,
+            PlatformDiskSpace {
+                total: 1_000,
+                available: 400
+            }
+        );
+        assert_eq!(volumes[1].0, Path::new("other"));
+        assert_eq!(volumes[1].1.available, 5_000);
+    }
+
+    #[test]
+    fn configured_volumes_reach_a_fake_factory() {
+        let fixture = Fixture::new()
+            .dir("a")
+            .other_device("other")
+            .volume("a", 1_000, 400)
+            .volume("other", 2_000, 5_000);
+        let env = FakeFactory.build(&fixture);
+        assert_eq!(
+            env.platform().disk_space(&FakePlatform::path("a")),
+            Ok(PlatformDiskSpace {
+                total: 1_000,
+                available: 400
+            })
+        );
+        assert_eq!(
+            env.platform().disk_space(&FakePlatform::path("other")),
+            Ok(PlatformDiskSpace {
+                total: 2_000,
+                available: 5_000
+            })
+        );
     }
 
     #[test]

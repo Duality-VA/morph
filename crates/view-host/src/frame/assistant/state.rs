@@ -1336,6 +1336,7 @@ pub const fn panel_layout(window: u16, sidebar: u16, stored: u16) -> PanelLayout
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use view_model::assistant::{ApprovalCard, ApprovalDecision};
 
     use super::*;
 
@@ -1401,6 +1402,47 @@ mod tests {
         assert_eq!(state.screen, PanelScreen::Empty);
         assert_eq!(state.focus, PanelFocus::Outside);
         assert!(!state.has_focus());
+    }
+
+    #[test]
+    fn open_card_is_the_newest_card_still_waiting_for_a_decision() {
+        let mut state = PanelState::default();
+        assert!(state.open_card().is_none());
+
+        let older = DecisionId::from_bytes([1; 16]);
+        let newest = DecisionId::from_bytes([2; 16]);
+        let card = |id: DecisionId, decision: Option<ApprovalDecision>| ApprovalCard {
+            id,
+            title: "Approve the plan".to_owned(),
+            rows: Vec::new(),
+            decision,
+            outcomes: Vec::new(),
+        };
+
+        state
+            .chat
+            .conversation
+            .timeline
+            .push(TimelineItem::Approval(card(older, None)));
+        assert_eq!(state.open_card().map(|card| card.id), Some(older));
+
+        let answered = DecisionId::from_bytes([3; 16]);
+        state
+            .chat
+            .conversation
+            .timeline
+            .push(TimelineItem::Approval(card(
+                answered,
+                Some(ApprovalDecision::Approve),
+            )));
+        assert_eq!(state.open_card().map(|card| card.id), Some(older));
+
+        state
+            .chat
+            .conversation
+            .timeline
+            .push(TimelineItem::Approval(card(newest, None)));
+        assert_eq!(state.open_card().map(|card| card.id), Some(newest));
     }
 
     #[test]

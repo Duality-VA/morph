@@ -50,6 +50,9 @@ struct TestResponse {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    // When set, the body is sent as chunked SSE with `gap` between chunks.
+    stream: Option<Vec<String>>,
+    gap: Duration,
 }
 
 impl TestResponse {
@@ -58,6 +61,18 @@ impl TestResponse {
             status,
             headers: vec![("content-type".to_owned(), content_type.to_owned())],
             body: body.into(),
+            stream: None,
+            gap: Duration::ZERO,
+        }
+    }
+
+    /// An SSE response that stays open between chunks, so a test can cancel
+    /// after reading the first one.
+    fn sse_stream(chunks: Vec<String>, gap: Duration) -> Self {
+        Self {
+            stream: Some(chunks),
+            gap,
+            ..Self::sse("")
         }
     }
 
@@ -146,6 +161,26 @@ where
             recorded.lock().unwrap().push(request.clone());
             let response = handler(request);
             let reason = reason(response.status);
+            if let Some(chunks) = &response.stream {
+                let mut head = format!("HTTP/1.1 {} {reason}\r\n", response.status);
+                for (name, value) in &response.headers {
+                    head.push_str(&format!("{name}: {value}\r\n"));
+                }
+                head.push_str("transfer-encoding: chunked\r\nconnection: close\r\n\r\n");
+                if socket.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                for chunk in chunks {
+                    tokio::time::sleep(response.gap).await;
+                    let frame = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                    if socket.write_all(frame.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = socket.write_all(b"0\r\n\r\n").await;
+                let _ = socket.shutdown().await;
+                return;
+            }
             let mut head = format!("HTTP/1.1 {} {reason}\r\n", response.status);
             for (name, value) in &response.headers {
                 head.push_str(&format!("{name}: {value}\r\n"));
@@ -661,6 +696,60 @@ async fn an_incomplete_stream_is_typed() {
 }
 
 #[tokio::test]
+async fn cancelling_a_live_stream_does_not_report_an_incomplete_stream() {
+    let server = TestServer::start(|_| {
+        TestResponse::sse_stream(
+            vec![
+                "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"first\"},\"finish_reason\":null}]}\n\n".to_owned(),
+                "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n".to_owned(),
+                "data: [DONE]\n\n".to_owned(),
+            ],
+            Duration::from_millis(200),
+        )
+    })
+    .await;
+    let adapter = ProviderAdapter::new().expect("the adapter builds");
+    let connection = secret(
+        Provider::CustomOpenAi,
+        &format!("{}/v1", server.base()),
+        "m",
+        "test-key",
+    );
+    let cancellation = TurnCancellation::new();
+    let mut stream = adapter
+        .run_turn(
+            turn(connection),
+            Vec::new(),
+            Arc::new(NoTools),
+            cancellation.clone(),
+        )
+        .into_events();
+
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("the first chunk arrives while the server is still streaming")
+        .expect("the first chunk becomes an event");
+    assert!(
+        matches!(&first, ProviderEvent::Text { delta } if delta == "first"),
+        "unexpected first event: {first:?}"
+    );
+    cancellation.cancel();
+    let rest = tokio::time::timeout(Duration::from_secs(2), stream.collect::<Vec<_>>())
+        .await
+        .expect("the cancelled stream ends promptly");
+
+    assert!(
+        !rest.iter().any(|event| matches!(
+            event,
+            ProviderEvent::Failed(ProviderError::IncompleteStream)
+        )),
+        "Stop was mistaken for a cut stream: {rest:?}"
+    );
+    assert!(!rest.contains(&ProviderEvent::Finished));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_refused_local_host_is_typed() {
     // Port 1 (tcpmux) is privileged and normally unused, so a loopback
     // connection to it is refused immediately. Binding and dropping a local
@@ -945,6 +1034,57 @@ async fn every_adapter_has_a_suggested_default_when_the_provider_lists_one() {
 }
 
 #[tokio::test]
+async fn model_facts_use_the_mocked_provider_row_or_the_builtin_catalog() {
+    use view_model::attachment::ImageType;
+
+    let server = TestServer::start(|request| {
+        assert_eq!(request.path, "/v1/models");
+        TestResponse::json(json!({
+            "object": "list",
+            "data": [{
+                "id": "custom-model",
+                "modalities": {"input": ["text", "image/png", "application/pdf"]},
+                "capabilities": {"reasoning": {"effort": ["low", "high"]}},
+            }],
+        }))
+    })
+    .await;
+    let adapter = ProviderAdapter::new().expect("the adapter builds");
+    let connection = secret(
+        Provider::OpenAi,
+        &format!("{}/v1", server.base()),
+        "custom-model",
+        "facts-key",
+    );
+
+    let facts = adapter.model_facts(&connection, "custom-model").await;
+    assert_eq!(facts.efforts, ["default", "low", "high"]);
+    assert_eq!(facts.inputs.images, [ImageType::Png]);
+    assert!(facts.inputs.pdf);
+
+    // The mocked list has no row for gpt-4o, so the built-in catalog answers.
+    let fallback = adapter.model_facts(&connection, "gpt-4o").await;
+    assert!(fallback.efforts.is_empty());
+    assert_eq!(
+        fallback.inputs.images,
+        [
+            ImageType::Png,
+            ImageType::Jpeg,
+            ImageType::Gif,
+            ImageType::Webp,
+        ]
+    );
+    assert!(fallback.inputs.pdf);
+    assert_eq!(server.requests().len(), 2);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| request.header("authorization") == Some("Bearer facts-key"))
+    );
+}
+
+#[tokio::test]
 async fn a_server_error_does_not_retry() {
     // A server error is reported once; the adapter constructs no retry loop.
     let server = TestServer::start(|_| TestResponse::text(500, "{}")).await;
@@ -1073,4 +1213,160 @@ async fn the_debug_log_records_a_failed_turn_with_its_body_but_never_the_key() {
     assert!(failed.contains("Insufficient balance"), "{failed}");
     assert!(failed.contains("model=deepseek-v4.1-flash"), "{failed}");
     assert!(!text.contains(key), "the key never reaches the log: {text}");
+}
+
+#[tokio::test]
+async fn tool_call_logs_keep_fields_but_never_results_or_written_content() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ai_host::tools::ProposePlanArgs;
+
+    fn tool_call_stream(name: &str, arguments: &str) -> String {
+        let call = json!({
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "model": "m",
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "tool_calls": [{
+                    "index": 0,
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments},
+                }]},
+                "finish_reason": null,
+            }],
+        });
+        let stop = json!({
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "model": "m",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+        });
+        format!("data: {call}\n\ndata: {stop}\n\ndata: [DONE]\n\n")
+    }
+
+    struct Scripted(Arc<Mutex<Vec<ToolResult>>>);
+
+    #[async_trait]
+    impl ToolEnvironment for Scripted {
+        async fn execute(&self, request: ToolRequest) -> ToolResult {
+            let result = self.0.lock().unwrap().remove(0);
+            ToolResult {
+                id: request.id,
+                ..result
+            }
+        }
+
+        async fn decide(&self, _request: ApprovalRequest) -> ApprovalDecision {
+            ApprovalDecision::Approve
+        }
+    }
+
+    let plan_arguments = r#"{"operations":[{"kind":"create_file","parent":"docs","name":"a.md","content":"TOP_SECRET_DRAFT"}]}"#;
+    let read_arguments = r#"{"path":"a.txt"}"#;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(move |_| match calls.fetch_add(1, Ordering::SeqCst) {
+        0 => TestResponse::sse(tool_call_stream("propose_plan", plan_arguments)),
+        1 => TestResponse::sse(tool_call_stream("read_file", read_arguments)),
+        _ => TestResponse::sse(HELLO_STREAM),
+    })
+    .await;
+
+    let failure_tail = "TAIL_MUST_NOT_BE_LOGGED";
+    let failure = format!("{}{}", "E".repeat(300), failure_tail);
+    let results = Arc::new(Mutex::new(vec![
+        ToolResult {
+            id: view_model::assistant::StepId::from_bytes([0; 16]),
+            content: "SECRET_PLAN_RESULT".to_owned(),
+            is_error: false,
+            content_bytes: 18,
+            path: None,
+        },
+        ToolResult {
+            id: view_model::assistant::StepId::from_bytes([0; 16]),
+            content: failure.clone(),
+            is_error: true,
+            content_bytes: failure.len() as u64,
+            path: None,
+        },
+    ]));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let log = ai_host::DebugLog::new(dir.path());
+    let adapter = ProviderAdapter::new()
+        .expect("the adapter builds")
+        .with_debug_log(log.clone());
+    let connection = secret(
+        Provider::CustomOpenAi,
+        &format!("{}/v1", server.base()),
+        "m",
+        "tool-key",
+    );
+    let tools = vec![
+        ai_host::ToolSpec {
+            name: "propose_plan".to_owned(),
+            description: "Propose file changes.".to_owned(),
+            schema: ai_host::tools::canonical_schema::<ProposePlanArgs>(),
+            capability: Capability::ModifyFiles,
+        },
+        ai_host::ToolSpec {
+            name: "read_file".to_owned(),
+            description: "Read one file.".to_owned(),
+            schema: ai_host::tools::canonical_schema::<ai_host::tools::ReadFileArgs>(),
+            capability: Capability::ReadContents,
+        },
+    ];
+
+    let events: Vec<ProviderEvent> = adapter
+        .run_turn(
+            turn(connection),
+            tools,
+            Arc::new(Scripted(Arc::clone(&results))),
+            TurnCancellation::new(),
+        )
+        .into_events()
+        .collect()
+        .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::StepFinished { .. })),
+        "both tool calls ran: {events:?}"
+    );
+
+    let text = std::fs::read_to_string(log.current_path()).expect("the log exists");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(" tool.call "))
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    for line in &lines {
+        for field in ["tool=", "args=", "ok=", "result_bytes=", "ms="] {
+            assert!(line.contains(field), "missing {field} in {line}");
+        }
+    }
+    let plan = lines
+        .iter()
+        .find(|line| line.contains("tool=propose_plan"))
+        .expect("the plan call is logged");
+    assert!(plan.contains("ok=true"), "{plan}");
+    assert!(plan.contains("<16 bytes>"), "{plan}");
+    let read = lines
+        .iter()
+        .find(|line| line.contains("tool=read_file"))
+        .expect("the failed read is logged");
+    assert!(read.contains("ok=false"), "{read}");
+    assert!(read.contains("a.txt"), "{read}");
+    assert!(!text.contains("TOP_SECRET_DRAFT"), "{text}");
+    assert!(!text.contains("SECRET_PLAN_RESULT"), "{text}");
+    assert!(!text.contains(failure_tail), "{text}");
+    let error = read
+        .split_once(" error=")
+        .expect("a failure error")
+        .1
+        .split_whitespace()
+        .next()
+        .expect("the error is one token");
+    assert_eq!(error.len(), 240, "{error}");
+    assert!(error.chars().all(|c| c == 'E'), "{error}");
 }

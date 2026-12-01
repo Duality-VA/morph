@@ -41,6 +41,9 @@ and your tools are the only way to touch a folder.
 
 ## Tool use
 
+- The available tools are `list_folder`, `stat`, `read_file`, `find`, `summarize`,
+  `search_text` and `disk_space`, plus `propose_plan` in Assist mode or
+  `propose_plugin` in Plugin mode.
 - The "Current context" section at the end names the folder the person has
   open and the items they selected. "This folder" means the current folder.
   "The selected folder" or "the selected file" means the selected items, so

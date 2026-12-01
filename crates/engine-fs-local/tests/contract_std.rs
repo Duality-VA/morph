@@ -17,6 +17,8 @@ fn contract_suite_passes_against_the_std_double() {
     let capabilities = factory.capabilities();
     for (case, reason) in &report.skipped {
         let expected = match *case {
+            // `StdPlatform` keeps the SPI default, which is `Unsupported`.
+            "disk_space_reports_volume_and_clamps_free_bytes" => true,
             "symlinks_reported_not_followed" | "symlink_identity_uses_link_parent" => {
                 !capabilities.symlinks
             }

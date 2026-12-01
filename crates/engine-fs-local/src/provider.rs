@@ -912,7 +912,8 @@ fn read_blocking<P: PlatformFs + ?Sized>(
 mod tests {
     use super::*;
     use crate::spi::{
-        DirCursor, PlatformError, PlatformMeta, PlatformRead, PlatformResult, PlatformRoot,
+        DirCursor, PlatformDiskSpace, PlatformError, PlatformMeta, PlatformRead, PlatformResult,
+        PlatformRoot,
     };
     use engine_core::IoKind;
     use std::path::{Path, PathBuf};
@@ -1056,6 +1057,8 @@ mod tests {
             .await,
         );
         assert_foreign_rejected(fs.watch(&foreign, WatchOptions::default()).await);
+        assert_foreign_rejected(fs.restore_from_trash(&foreign).await);
+        assert_foreign_rejected(fs.disk_space(&foreign).await);
         assert_eq!(platform.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -1069,6 +1072,30 @@ mod tests {
             Err(EngineError::Io { .. })
         ));
         assert!(platform.calls.load(Ordering::SeqCst) > 0);
+    }
+
+    #[tokio::test]
+    async fn disk_space_platform_unsupported_is_prefixed_with_the_method_name() {
+        let (fs, _) = local_fs();
+
+        match fs.disk_space(&path_for("local")).await {
+            Err(EngineError::Unsupported { operation }) => {
+                assert_eq!(operation, "disk_space: disk_space")
+            }
+            other => panic!("expected prefixed Unsupported, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_from_trash_platform_unsupported_is_prefixed_with_the_method_name() {
+        let (fs, _) = local_fs();
+
+        match fs.restore_from_trash(&path_for("local")).await {
+            Err(EngineError::Unsupported { operation }) => {
+                assert_eq!(operation, "restore_from_trash: restore_from_trash")
+            }
+            other => panic!("expected prefixed Unsupported, got {other:?}"),
+        }
     }
 
     // ---- roots and watch ----
@@ -1400,6 +1427,8 @@ mod tests {
         calls: Mutex<Vec<(&'static str, PathBuf)>>,
         /// `(offset, max_bytes)` of every `read_at` call.
         reads: Mutex<Vec<(u64, u64)>>,
+        /// Capacity answered by `disk_space`; `None` keeps the platform default.
+        space: Option<PlatformDiskSpace>,
     }
 
     impl MapPlatform {
@@ -1464,6 +1493,16 @@ mod tests {
                 return Ok(path.to_path_buf());
             }
             Err(PlatformError::NotFound)
+        }
+        fn disk_space(&self, path: &Path) -> PlatformResult<PlatformDiskSpace> {
+            self.log("disk_space", path);
+            self.space.ok_or(PlatformError::Unsupported {
+                operation: "disk_space".into(),
+            })
+        }
+        fn restore_from_trash(&self, path: &Path) -> PlatformResult<()> {
+            self.log("restore_from_trash", path);
+            Ok(())
         }
     }
 
@@ -1768,6 +1807,74 @@ mod tests {
             }
             other => panic!("expected Io, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn disk_space_clamps_free_to_the_reported_total() {
+        let file = root_dir().join("f");
+        let mut platform = MapPlatform::default();
+        // A quota bigger than the volume must not surface an impossible pair.
+        platform.space = Some(PlatformDiskSpace {
+            total: 100,
+            available: 500,
+        });
+        let (fs, platform) = fs_over(platform);
+
+        let got = fs.disk_space(&vfs_path(&file)).await.unwrap();
+
+        assert_eq!(
+            got,
+            engine_core::DiskSpace {
+                total_bytes: 100,
+                free_bytes: 100,
+            }
+        );
+        assert_eq!(platform.calls(), vec![("disk_space", file)]);
+    }
+
+    #[tokio::test]
+    async fn restore_from_trash_restores_before_stat_and_describes_the_entry() {
+        let file = root_dir().join("restored.txt");
+        let mut platform = MapPlatform::default();
+        platform.metas.insert(
+            file.clone(),
+            PlatformMeta {
+                size: Some(7),
+                modified: Some(UNIX_EPOCH + StdDuration::from_secs(3)),
+                readonly: true,
+                hidden: true,
+                ..meta(EntryKind::File)
+            },
+        );
+        let (fs, platform) = fs_over(platform);
+        let requested = vfs_path(&file);
+
+        let entry = fs.restore_from_trash(&requested).await.unwrap();
+
+        assert_eq!(entry.path, requested);
+        assert_eq!(entry.display_name, "restored.txt");
+        assert_eq!(entry.kind, EntryKind::File);
+        assert_eq!(entry.size, Some(7));
+        assert_eq!(
+            entry.modified_at,
+            Some(engine_core::Timestamp::from_millis(3000))
+        );
+        assert!(entry.readonly);
+        assert!(entry.hidden);
+        assert_eq!(
+            entry.id,
+            entry_id(&local(), &root_dir(), OsStr::new("restored.txt")).unwrap()
+        );
+        // The restore is logged before the `lstat` that builds the entry: the
+        // description reads the entry as it is after restoring.
+        assert_eq!(
+            platform.calls(),
+            vec![
+                ("restore_from_trash", file.clone()),
+                ("lstat", file.clone()),
+                ("canonicalize", file),
+            ]
+        );
     }
 
     // ---- read ----

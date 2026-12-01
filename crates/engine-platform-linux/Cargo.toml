@@ -5,19 +5,21 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-[dependencies]
+# Safe inotify, eventfd and poll bindings for watching. Linux only, so the
+# crate still builds as an empty library elsewhere. Every dependency is Linux
+# only for the same reason: on another host nothing in this crate uses one, and
+# Cargo reports it as an unused dependency.
+[target.'cfg(target_os = "linux")'.dependencies]
 engine-core.workspace = true
 engine-fs-local.workspace = true
-
-# Safe inotify, eventfd and poll bindings for watching. Linux only, so the
-# crate still builds as an empty library elsewhere.
-[target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
 # The freedesktop.org Trash, through the same crate Windows uses.
 trash.workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 engine-fs-local = { workspace = true, features = ["testing"] }
+
+[dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

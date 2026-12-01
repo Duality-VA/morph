@@ -270,6 +270,51 @@ mod tests {
         }
     }
 
+    fn assert_read_call(tool: &str, arguments: &str, target: &str, capability: Capability) {
+        let call = decode(step(), tool, arguments, &scope(), false).expect("a valid read");
+        assert!(matches!(&call, Call::Read { .. }), "{tool} is a read");
+        assert_eq!(call.tool(), tool);
+        let access = call.access().expect("a read access");
+        assert_eq!(access.id, step());
+        assert_eq!(access.tool, tool);
+        assert_eq!(access.capability, capability);
+        assert_eq!(
+            access.targets,
+            vec![scope().join(target).expect("relative")]
+        );
+        assert_eq!(access.arguments, arguments);
+    }
+
+    #[test]
+    fn search_text_maps_to_a_contents_read() {
+        assert_read_call(
+            "search_text",
+            r#"{"query":"needle","path":"notes/a.txt"}"#,
+            "notes/a.txt",
+            Capability::ReadContents,
+        );
+    }
+
+    #[test]
+    fn summarize_maps_to_a_listing_read() {
+        assert_read_call(
+            "summarize",
+            r#"{"path":"notes","group_by":"extension","top":5}"#,
+            "notes",
+            Capability::ReadListing,
+        );
+    }
+
+    #[test]
+    fn disk_space_maps_to_a_listing_read() {
+        assert_read_call(
+            "disk_space",
+            r#"{"path":"notes"}"#,
+            "notes",
+            Capability::ReadListing,
+        );
+    }
+
     #[test]
     fn find_kind_is_part_of_the_typed_arguments() {
         let call =

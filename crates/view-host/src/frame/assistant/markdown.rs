@@ -457,4 +457,93 @@ mod tests {
         assert!(is_openable_link("https://example.test/a"));
         assert!(is_openable_link("http://localhost:8080"));
     }
+
+    fn palette() -> Palette {
+        crate::Assets::load().expect("assets").light
+    }
+
+    fn spans(inlines: &[Inline], look: Look) -> Vec<Span<'static, String>> {
+        let mut out = Vec::new();
+        push_spans(palette(), inlines, look, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_table_header_span_is_bold() {
+        let header = spans(
+            &[Inline::Text("Name".to_owned())],
+            Look {
+                bold: true,
+                italic: false,
+            },
+        );
+        assert_eq!(header.len(), 1);
+        assert_eq!(header[0].text.as_ref(), "Name");
+        let font = header[0].font.expect("a bold header carries its font");
+        assert_eq!(font.weight, Weight::Bold);
+        assert_eq!(font.style, Style::Normal);
+        assert_eq!(Look::default().font(), None);
+    }
+
+    #[test]
+    fn nested_bold_and_italic_spans_keep_both_looks() {
+        let inlines = vec![Inline::Bold(vec![Inline::Italic(vec![Inline::Text(
+            "deep".to_owned(),
+        )])])];
+        let styled = spans(&inlines, Look::default());
+        assert_eq!(styled.len(), 1);
+        assert_eq!(styled[0].text.as_ref(), "deep");
+        let font = styled[0].font.expect("the nested look carries a font");
+        assert_eq!(font.family, Family::Name("Inter"));
+        assert_eq!(font.weight, Weight::Bold);
+        assert_eq!(font.style, Style::Italic);
+    }
+
+    #[test]
+    fn an_inline_code_span_is_monospace_on_a_tinted_background() {
+        let styled = spans(&[Inline::Code("let n = 1;".to_owned())], Look::default());
+        assert_eq!(styled.len(), 1);
+        assert_eq!(styled[0].text.as_ref(), "let n = 1;");
+        assert_eq!(styled[0].font, Some(Font::MONOSPACE));
+        let highlight = styled[0].highlight.expect("code has a tinted background");
+        assert_eq!(
+            highlight.background,
+            Background::Color(col(palette(), ColorToken::SurfaceAlt))
+        );
+    }
+
+    #[test]
+    fn only_web_link_spans_are_clickable() {
+        for target in ["https://example.test/a", "http://localhost:8080"] {
+            let styled = spans(
+                &[Inline::Link {
+                    label: vec![Inline::Text("Open".to_owned())],
+                    target: target.to_owned(),
+                }],
+                Look::default(),
+            );
+            assert_eq!(styled.len(), 1);
+            assert_eq!(styled[0].link.as_deref(), Some(target));
+            assert!(styled[0].underline);
+            assert_eq!(styled[0].color, Some(col(palette(), ColorToken::Accent)));
+        }
+
+        for target in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "notes/a.md",
+            "HTTP://example.test",
+        ] {
+            let styled = spans(
+                &[Inline::Link {
+                    label: vec![Inline::Text("Open".to_owned())],
+                    target: target.to_owned(),
+                }],
+                Look::default(),
+            );
+            assert_eq!(styled.len(), 1);
+            assert_eq!(styled[0].link, None);
+            assert!(!styled[0].underline);
+        }
+    }
 }

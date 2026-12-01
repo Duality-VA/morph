@@ -1,8 +1,11 @@
 //! Lists a directory through `LocalFs`, or the roots when given no argument.
 //!
+//! The target is `ls_windows`, not `ls`: `engine-platform-linux` has its own
+//! `ls` example, and two example targets with one name collide in `target/`.
+//!
 //! ```text
-//! cargo run -p engine-platform-windows --example ls
-//! cargo run -p engine-platform-windows --example ls -- C:\Users
+//! cargo run -p engine-platform-windows --example ls_windows
+//! cargo run -p engine-platform-windows --example ls_windows -- C:\Users
 //! ```
 //!
 //! Exists to prove the platform end to end: roots, listing, metadata and paging

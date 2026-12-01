@@ -85,3 +85,14 @@ uuid = { version = "1.29.3", features = ["v4"] }
 # backends those platforms need; the defaults would pull in every backend.
 trash = { version = "5.4", default-features = false, features = ["freedesktop", "coinit_apartmentthreaded"] }
 toml = "1.2"
+
+# Test builds keep line tables only, not full debuginfo.
+#
+# Cargo already compiles every crate on every core; what makes `make test`
+# slow is the tail that cannot be parallelised: the last crate links alone, and
+# full debuginfo is most of what rustc writes and `link.exe` copies. Line
+# tables keep file:line in panics and backtraces. Release is untouched.
+#
+# `cargo nextest run` and `cargo test --doc` both use this profile.
+[profile.test]
+debug = 1

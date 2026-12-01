@@ -484,7 +484,38 @@ pub fn resolve(scope: &VfsPath, raw: Option<&str>) -> Result<VfsPath, ToolInputE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_core::ProviderId;
+    use engine_core::{EntryId, ProviderId, Timestamp};
+    use proptest::prelude::*;
+
+    fn entry(kind: EntryKind, name: &str, size: Option<u64>, modified: Option<i64>) -> Entry {
+        let path = VfsPath::new(ProviderId::new("local"), std::env::temp_dir().join(name))
+            .expect("absolute");
+        Entry {
+            id: EntryId::new(name),
+            path,
+            display_name: name.to_owned(),
+            kind,
+            size,
+            modified_at: modified.map(Timestamp::from_millis),
+            created_at: None,
+            accessed_at: None,
+            readonly: false,
+            hidden: false,
+            symlink_target: None,
+        }
+    }
+
+    fn query() -> Query {
+        Query {
+            name: None,
+            extension: None,
+            kind: FindKind::Any,
+            min_size: None,
+            max_size: None,
+            modified_after: None,
+            modified_before: None,
+        }
+    }
 
     fn scope() -> VfsPath {
         VfsPath::new(
@@ -540,7 +571,7 @@ mod tests {
                 assert!(include_hidden);
                 assert_eq!(max_depth, MAX_FIND_DEPTH);
                 assert_eq!(max_visited, MAX_FIND_VISITED);
-                assert_eq!(max_results, MAX_FIND_RESULTS);
+                assert_eq!(max_results, DEFAULT_FIND_RESULTS);
             }
             other => panic!("expected a find request, got {other:?}"),
         }
@@ -612,6 +643,63 @@ mod tests {
         assert!(name_matches("*", ""));
         assert!(name_matches("a*b*c", "a--b--c"));
         assert!(!name_matches("a*b*c", "a--b--d"));
+    }
+
+    #[test]
+    fn a_date_filter_excludes_entries_without_a_modified_time() {
+        let undated = entry(EntryKind::File, "undated.txt", Some(1), None);
+        let dated = entry(EntryKind::File, "dated.txt", Some(1), Some(1_000));
+        let after = Query {
+            modified_after: Some(1_000),
+            ..query()
+        };
+        assert!(!after.matches(&undated));
+        // The lower bound includes an entry modified at that exact instant.
+        assert!(after.matches(&dated));
+        let before = Query {
+            modified_before: Some(1_000),
+            ..query()
+        };
+        assert!(!before.matches(&undated));
+        // The upper bound excludes an entry modified at that exact instant.
+        assert!(!before.matches(&dated));
+        assert!(query().matches(&undated));
+    }
+
+    #[test]
+    fn a_folder_has_no_size_of_its_own_for_filters() {
+        let folder = entry(EntryKind::Directory, "docs", None, None);
+        assert!(query().matches(&folder));
+        let zero = Query {
+            min_size: Some(0),
+            max_size: Some(0),
+            ..query()
+        };
+        assert!(zero.matches(&folder));
+        let nonzero = Query {
+            min_size: Some(1),
+            ..query()
+        };
+        assert!(!nonzero.matches(&folder));
+    }
+
+    fn plain_characters(max: usize) -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(vec!['a', 'b', 'c', ' ', '-', '.', ',']),
+            0..max,
+        )
+        .prop_map(|characters| characters.into_iter().collect())
+    }
+
+    proptest! {
+        #[test]
+        fn a_pattern_without_a_wildcard_is_a_substring_match(
+            pattern in plain_characters(12),
+            name in plain_characters(24),
+        ) {
+            prop_assert!(!pattern.contains(['*', '?']));
+            prop_assert_eq!(name_matches(&pattern, &name), name.contains(&pattern));
+        }
     }
 
     #[test]

@@ -82,9 +82,9 @@ use engine_core::{EntryKind, IoKind, NameRule, RootKind};
 
 use crate::names::portable_rules;
 use crate::spi::{
-    DirCursor, GoneReason, LinkKind, PlatformEntry, PlatformError, PlatformFs, PlatformLink,
-    PlatformMeta, PlatformRead, PlatformReader, PlatformResult, PlatformRoot, PlatformWatch,
-    PlatformWriter, RawWatchEvent, RenameKey, WatchWaker,
+    DirCursor, GoneReason, LinkKind, PlatformDiskSpace, PlatformEntry, PlatformError, PlatformFs,
+    PlatformLink, PlatformMeta, PlatformRead, PlatformReader, PlatformResult, PlatformRoot,
+    PlatformWatch, PlatformWriter, RawWatchEvent, RenameKey, WatchWaker,
 };
 use crate::testing::FixtureChange;
 use crate::testing::decorators::{Gate, PlatformOp};
@@ -94,6 +94,12 @@ const MODIFIED_SECS: u64 = 1_700_000_000;
 
 /// Symlink hops allowed in one lookup before reporting a loop.
 const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Capacity reported for a volume the builder did not configure.
+const DEFAULT_DISK_SPACE: PlatformDiskSpace = PlatformDiskSpace {
+    total: 1 << 40,
+    available: 1 << 39,
+};
 
 /// Locks a mutex, recovering the data if another thread panicked while
 /// holding it.
@@ -255,6 +261,9 @@ struct Tree {
     /// Subtrees marked as their own device, in builder order. Device 0 is the
     /// root; marked subtree `i` is device `i + 1`.
     devices: Vec<PathBuf>,
+    /// Capacity of each device, indexed by device id. Unconfigured devices
+    /// keep the default so every fake tree answers `disk_space`.
+    volumes: Vec<PlatformDiskSpace>,
 }
 
 impl Tree {
@@ -1273,6 +1282,26 @@ impl PlatformFs for FakePlatform {
         }
     }
 
+    /// Reports the capacity of the volume that holds `path`.
+    ///
+    /// The volume comes from the device of the resolved key, so a file inside
+    /// a marked subtree reports that subtree's capacity. The builder's value
+    /// is passed through unchanged: a platform is allowed to report more
+    /// available bytes than total bytes, and the provider does the clamping.
+    fn disk_space(&self, path: &Path) -> PlatformResult<PlatformDiskSpace> {
+        let tree = self.tree();
+        let key = tree.resolve(path, true)?;
+        if !tree.nodes.contains_key(&key) {
+            return Err(PlatformError::NotFound);
+        }
+        let device = tree.device(&key);
+        Ok(tree
+            .volumes
+            .get(usize::try_from(device).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(DEFAULT_DISK_SPACE))
+    }
+
     /// Opens a watch on an existing, readable directory of the tree.
     ///
     /// No disk is touched. The returned watch receives the events that
@@ -1811,6 +1840,7 @@ pub struct FakePlatformBuilder {
     denied: Vec<PathBuf>,
     readonly: Vec<PathBuf>,
     devices: Vec<PathBuf>,
+    volumes: Vec<(PathBuf, PlatformDiskSpace)>,
     roots: Vec<PlatformRoot>,
     batch_sizes: Vec<usize>,
     with_metadata: bool,
@@ -1833,6 +1863,7 @@ impl FakePlatformBuilder {
             denied: Vec::new(),
             readonly: Vec::new(),
             devices: Vec::new(),
+            volumes: Vec::new(),
             roots: Vec::new(),
             batch_sizes: Vec::new(),
             with_metadata: true,
@@ -1915,6 +1946,21 @@ impl FakePlatformBuilder {
                 self.put(Some(&names), Self::dir_node);
                 self.devices.push(key);
             }
+        }
+        self
+    }
+
+    /// Configures the capacity of the volume that holds `path`.
+    ///
+    /// The closest enclosing device marked by [`device`](Self::device) owns
+    /// the volume; a path in the root tree configures device 0. `path` does
+    /// not have to exist, and a path the fake cannot name is ignored. The
+    /// last call for a volume wins. `available` is stored as given, even when
+    /// it exceeds `total`, so tests can make the provider clamp it.
+    pub fn volume(mut self, path: impl AsRef<Path>, total: u64, available: u64) -> Self {
+        if let Some(names) = lexical_names(path.as_ref()) {
+            let space = PlatformDiskSpace { total, available };
+            self.volumes.push((key_of(&names), space));
         }
         self
     }
@@ -2051,16 +2097,30 @@ impl FakePlatformBuilder {
         } else {
             self.roots
         };
+        let mut tree = Tree {
+            nodes: self.nodes,
+            roots,
+            batch_sizes: self.batch_sizes,
+            with_metadata: self.with_metadata,
+            watch_queue_limit: self.watch_queue_limit,
+            devices: self.devices,
+            volumes: vec![DEFAULT_DISK_SPACE],
+        };
+        // Resolve each configured path against the finished device list, so
+        // `volume` and `device` may be called in either order.
+        let max_device = tree.devices.len();
+        for (path, space) in self.volumes {
+            let device = usize::try_from(tree.device(&path))
+                .unwrap_or(max_device)
+                .min(max_device);
+            if tree.volumes.len() <= device {
+                tree.volumes.resize(device + 1, DEFAULT_DISK_SPACE);
+            }
+            tree.volumes[device] = space;
+        }
         FakePlatform {
             shared: Arc::new(FakeShared {
-                tree: RwLock::new(Tree {
-                    nodes: self.nodes,
-                    roots,
-                    batch_sizes: self.batch_sizes,
-                    with_metadata: self.with_metadata,
-                    watch_queue_limit: self.watch_queue_limit,
-                    devices: self.devices,
-                }),
+                tree: RwLock::new(tree),
                 watches: Mutex::new(Vec::new()),
                 next_key: AtomicU64::new(1),
                 open_watches: AtomicUsize::new(0),
@@ -3469,6 +3529,67 @@ mod tests {
         use std::os::windows::ffi::OsStrExt;
         let units: Vec<u16> = FakePlatform::non_utf8_name("ab").encode_wide().collect();
         assert_eq!(units, [u16::from(b'a'), u16::from(b'b'), 0xD800]);
+    }
+
+    #[test]
+    fn disk_space_reports_the_volume_that_holds_the_path() {
+        let fs = FakePlatform::builder()
+            .file("a/x.txt", b"x")
+            .symlink("a/l", "a/x.txt")
+            .device("other")
+            .file("other/child", b"y")
+            .volume("a/x.txt", 1_000, 400)
+            .volume("other", 2_000, 1_500)
+            .build();
+
+        let root = PlatformDiskSpace {
+            total: 1_000,
+            available: 400,
+        };
+        let other = PlatformDiskSpace {
+            total: 2_000,
+            available: 1_500,
+        };
+        assert_eq!(ok(fs.disk_space(&FakePlatform::root())), root);
+        assert_eq!(ok(fs.disk_space(&p("a"))), root);
+        assert_eq!(ok(fs.disk_space(&p("a/x.txt"))), root);
+        assert_eq!(
+            ok(fs.disk_space(&p("a/l"))),
+            root,
+            "a link follows its target"
+        );
+        assert_eq!(ok(fs.disk_space(&p("other"))), other);
+        assert_eq!(ok(fs.disk_space(&p("other/child"))), other);
+    }
+
+    #[test]
+    fn disk_space_passes_through_an_available_above_total_and_missing_paths() {
+        let fs = FakePlatform::builder()
+            .dir("a")
+            .volume("a", 1_000, 5_000)
+            .build();
+        assert_eq!(
+            ok(fs.disk_space(&p("a"))),
+            PlatformDiskSpace {
+                total: 1_000,
+                available: 5_000,
+            },
+            "the provider, not the platform, clamps the free figure"
+        );
+        assert_eq!(err(fs.disk_space(&p("missing"))), PlatformError::NotFound);
+        assert_eq!(
+            err(fs.disk_space(Path::new("relative"))),
+            PlatformError::InvalidPath {
+                reason: "path is not absolute: relative".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn disk_space_defaults_for_an_unconfigured_volume() {
+        let fs = FakePlatform::builder().device("other").build();
+        assert_eq!(ok(fs.disk_space(&p("other"))), DEFAULT_DISK_SPACE);
+        assert!(DEFAULT_DISK_SPACE.available <= DEFAULT_DISK_SPACE.total);
     }
 
     #[test]

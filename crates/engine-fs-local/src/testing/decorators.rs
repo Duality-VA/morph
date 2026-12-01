@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use engine_core::{IoKind, NameRule};
 
 use crate::spi::{
-    DirCursor, PlatformEntry, PlatformError, PlatformFs, PlatformLink, PlatformMeta, PlatformRead,
-    PlatformReader, PlatformResult, PlatformRoot, PlatformWatch, PlatformWriter, RawWatchEvent,
-    WatchWaker,
+    DirCursor, PlatformDiskSpace, PlatformEntry, PlatformError, PlatformFs, PlatformLink,
+    PlatformMeta, PlatformRead, PlatformReader, PlatformResult, PlatformRoot, PlatformWatch,
+    PlatformWriter, RawWatchEvent, WatchWaker,
 };
 
 /// Locks `mutex`, recovering the data if another thread panicked while
@@ -50,6 +50,8 @@ pub enum PlatformOp {
     Canonicalize,
     /// [`PlatformFs::watch`]
     Watch,
+    /// [`PlatformFs::disk_space`]
+    DiskSpace,
     /// [`PlatformFs::create_dir`]
     CreateDir,
     /// [`PlatformFs::rename_noreplace`]
@@ -178,6 +180,11 @@ impl<P: PlatformFs> PlatformFs for CountingPlatform<P> {
     fn canonicalize(&self, path: &Path) -> PlatformResult<PathBuf> {
         self.record(PlatformOp::Canonicalize, Some(path));
         self.inner.canonicalize(path)
+    }
+
+    fn disk_space(&self, path: &Path) -> PlatformResult<PlatformDiskSpace> {
+        self.record(PlatformOp::DiskSpace, Some(path));
+        self.inner.disk_space(path)
     }
 
     /// Records one call with the path as the caller passed it, then forwards.
@@ -483,6 +490,12 @@ impl<P: PlatformFs> PlatformFs for GatedPlatform<P> {
         self.inner.canonicalize(path)
     }
 
+    /// Forwards without waiting on the gate: a capacity query is not a
+    /// listing.
+    fn disk_space(&self, path: &Path) -> PlatformResult<PlatformDiskSpace> {
+        self.inner.disk_space(path)
+    }
+
     /// Forwards without waiting on the gate.
     ///
     /// An `Ok` is wrapped in a [`GatedWatch`], which counts its own drop, and
@@ -715,6 +728,23 @@ mod tests {
         fs.clear();
         assert_eq!(fs.total(), 0);
         assert!(fs.calls().is_empty());
+    }
+
+    #[test]
+    fn disk_space_is_forwarded_through_both_decorators_and_recorded() {
+        let inner = FakePlatform::builder()
+            .file("a/x.txt", b"x")
+            .volume("a", 1_000, 400)
+            .build();
+        let fs = GatedPlatform::new(CountingPlatform::new(inner));
+        assert_eq!(
+            ok(fs.disk_space(&p("a/x.txt"))),
+            PlatformDiskSpace {
+                total: 1_000,
+                available: 400,
+            }
+        );
+        assert_eq!(fs.inner().paths(PlatformOp::DiskSpace), [p("a/x.txt")]);
     }
 
     #[test]

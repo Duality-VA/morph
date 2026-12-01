@@ -908,4 +908,20 @@ mod tests {
         assert_eq!(base_name("D:\\Projects\\morph"), "morph");
         assert_eq!(base_name("/"), "/");
     }
+
+    #[test]
+    fn age_group_uses_the_day_and_week_boundaries() {
+        const DAY: i64 = 86_400_000;
+        let now = 30 * DAY;
+
+        assert_eq!(age_group(0, now), "Older");
+        assert_eq!(age_group(-1, now), "Older");
+        assert_eq!(age_group(-DAY, now), "Older");
+        assert_eq!(age_group(now - 7 * DAY, now), "Older");
+        assert_eq!(age_group(now - 7 * DAY + 1, now), "Last 7 days");
+        assert_eq!(age_group(now - DAY, now), "Last 7 days");
+        assert_eq!(age_group(now - DAY + 1, now), "Today");
+        assert_eq!(age_group(now, now), "Today");
+        assert_eq!(age_group(now + DAY, now), "Today");
+    }
 }

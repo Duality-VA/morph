@@ -493,6 +493,13 @@ mod tests {
         .expect("absolute")
     }
 
+    /// A relative path as the card renders it: with the host's separator.
+    fn native(path: &str) -> String {
+        path.split('/')
+            .collect::<Vec<_>>()
+            .join(std::path::MAIN_SEPARATOR_STR)
+    }
+
     #[test]
     fn card_rows_split_each_operation_into_verb_path_and_destination() {
         let operations = vec![
@@ -519,24 +526,28 @@ mod tests {
         ];
         let plan = parse(PlanId::from_bytes([3; 16]), &scope(), operations).expect("a plan");
         let rows = card_rows(&plan);
-        let seen: Vec<(&str, &str, Option<&str>)> = rows
+        let seen: Vec<(&str, String, Option<String>)> = rows
             .iter()
             .map(|row| {
                 (
                     row.verb.as_deref().unwrap_or(""),
-                    row.subject.as_deref().unwrap_or(""),
-                    row.to.as_deref(),
+                    row.subject.clone().unwrap_or_default(),
+                    row.to.clone(),
                 )
             })
             .collect();
         assert_eq!(
             seen,
             vec![
-                ("Create folder", "photos/001", None),
-                ("Move", "photos/IMG_1.jpg", Some("photos/001")),
-                ("Rename", "a.txt", Some("b.txt")),
-                ("Create file", "n.md", None),
-                ("Restore", "old/x.log", None),
+                ("Create folder", native("photos/001"), None),
+                (
+                    "Move",
+                    native("photos/IMG_1.jpg"),
+                    Some(native("photos/001")),
+                ),
+                ("Rename", "a.txt".to_owned(), Some("b.txt".to_owned())),
+                ("Create file", "n.md".to_owned(), None),
+                ("Restore", native("old/x.log"), None),
             ]
         );
         assert_eq!(rows[3].detail.as_deref(), Some("5 bytes"));
@@ -552,8 +563,76 @@ mod tests {
         }];
         let plan = parse(PlanId::from_bytes([4; 16]), &scope(), operations).expect("a plan");
         let rows = card_rows(&plan);
-        assert_eq!(rows[0].subject.as_deref(), Some("/var/elsewhere/x.log"));
+        // The row shows the resolved path in full. On Windows that path gains
+        // a drive prefix and native separators, so compare with the resolved
+        // operation rather than a hard-coded Unix spelling.
+        let PlanOperation::Trash { source } = &plan.operations[0] else {
+            panic!("the parsed operation is a trash");
+        };
+        assert_eq!(
+            rows[0].subject.as_deref(),
+            Some(source.display().to_string().as_str())
+        );
         assert!(rows[0].outside.is_some());
+    }
+
+    #[test]
+    fn a_create_file_carries_at_most_sixty_four_kib() {
+        let too_large = "x".repeat(MAX_CREATE_FILE_BYTES + 1);
+        let operations = vec![PlanOperationArgs::CreateFile {
+            parent: ".".to_owned(),
+            name: "large.txt".to_owned(),
+            content: too_large,
+        }];
+        assert_eq!(
+            parse(PlanId::from_bytes([7; 16]), &scope(), operations),
+            Err(PlanError::FileTooLarge)
+        );
+
+        let at_limit = "x".repeat(MAX_CREATE_FILE_BYTES);
+        let operations = vec![PlanOperationArgs::CreateFile {
+            parent: ".".to_owned(),
+            name: "exact.txt".to_owned(),
+            content: at_limit.clone(),
+        }];
+        let plan =
+            parse(PlanId::from_bytes([7; 16]), &scope(), operations).expect("64 KiB is allowed");
+        let PlanOperation::CreateFile { name, content, .. } = &plan.operations[0] else {
+            panic!("the parsed operation is a create_file");
+        };
+        assert_eq!(name, "exact.txt");
+        assert_eq!(content, &at_limit);
+        assert_eq!(
+            card_rows(&plan)[0].detail.as_deref(),
+            Some("65536 bytes"),
+            "the card shows the size of the content"
+        );
+    }
+
+    #[test]
+    fn a_restore_operation_resolves_its_target_and_describes_it() {
+        let operations = vec![PlanOperationArgs::Restore {
+            path: "old/notes.txt".to_owned(),
+        }];
+        let plan = parse(PlanId::from_bytes([8; 16]), &scope(), operations).expect("a plan");
+        let expected = scope().join("old/notes.txt").expect("a child path");
+        assert_eq!(
+            plan.operations,
+            vec![PlanOperation::Restore {
+                path: expected.clone()
+            }]
+        );
+        let rows = card_rows(&plan);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].verb.as_deref(), Some("Restore"));
+        assert_eq!(
+            rows[0].subject.as_deref(),
+            Some(native("old/notes.txt").as_str())
+        );
+        assert_eq!(
+            rows[0].description,
+            format!("Restore {} from the Trash", expected.display())
+        );
     }
 
     #[test]

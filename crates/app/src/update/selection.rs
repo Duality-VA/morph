@@ -288,3 +288,118 @@ fn summary(state: &AppState) -> SelectionSummary {
             .map(|(_, entry)| (entry.kind, entry.size)),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, ProviderId, VfsPath};
+    use plugin_host::RuntimeConfig;
+
+    use super::*;
+
+    fn path(name: &str) -> VfsPath {
+        VfsPath::new(
+            ProviderId::new(crate::engine::PROVIDER_ID),
+            std::env::temp_dir().join(name),
+        )
+        .expect("an absolute path")
+    }
+
+    fn entry(name: &str) -> Entry {
+        Entry {
+            id: EntryId::new(name),
+            path: path(name),
+            display_name: name.to_owned(),
+            kind: EntryKind::File,
+            size: Some(1),
+            modified_at: None,
+            created_at: None,
+            accessed_at: None,
+            readonly: false,
+            hidden: false,
+            symlink_target: None,
+        }
+    }
+
+    /// A Shell with three live ids, so `push_to_host` really reaches a
+    /// Location_Session that can prune them.
+    fn shell() -> AppState {
+        let root = std::env::temp_dir().join("morph-selection-tests");
+        let config = crate::config::ConfigDir {
+            root: root.clone(),
+            data_dir: root.join("data"),
+            settings_file: root.join("settings.toml"),
+            user_plugins: root.join("plugins"),
+        };
+        let mut state = AppState::new(Vec::new(), config);
+        let (mut runtime, _responses) = plugin_host::Runtime::start(RuntimeConfig::default());
+        let base = path("morph-selection-base");
+        runtime.open_location(base.clone());
+        runtime
+            .add_page(DirectoryPage {
+                path: base,
+                entries: vec![entry("a.txt"), entry("b.txt"), entry("c.txt")],
+                next_cursor: None,
+            })
+            .expect("a page");
+        state.entries = runtime.entries().expect("the host's entries");
+        state.plugin = Some(runtime);
+        state
+    }
+
+    fn live_view_ids(state: &AppState) -> Vec<ViewSessionId> {
+        state
+            .entries
+            .location
+            .iter()
+            .map(|(id, _)| ViewSessionId::from(id.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn deselect_removes_the_id_and_prunes_the_anchor_and_focus() {
+        let mut state = shell();
+        let ids = live_view_ids(&state);
+        let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+        state.selection = Selection::from_parts(
+            [a.clone(), b.clone(), c.clone()],
+            Some(a.clone()),
+            Some(b.clone()),
+        );
+
+        let _commands = deselect(&mut state, a.as_str());
+
+        // `apply` pushes first and adopts the host's answer; without that
+        // round trip the Shell would still hold the removed id.
+        assert_eq!(
+            state.selection.ids(),
+            &BTreeSet::from([b.clone(), c.clone()])
+        );
+        assert_eq!(state.frame.pane.selection.count, 2);
+        assert_eq!(state.selection.anchor(), None, "the deselected anchor left");
+        assert_eq!(state.selection.focus(), Some(b));
+
+        let _commands = deselect(&mut state, b.as_str());
+
+        assert_eq!(state.selection.ids(), &BTreeSet::from([c.clone()]));
+        assert_eq!(state.frame.pane.selection.count, 1);
+        assert_eq!(state.selection.anchor(), None);
+        assert_eq!(state.selection.focus(), None, "the deselected focus left");
+    }
+
+    #[test]
+    fn deselect_of_an_unknown_key_does_nothing() {
+        let mut state = shell();
+        let ids = live_view_ids(&state);
+        let (a, b) = (&ids[0], &ids[1]);
+        state.selection =
+            Selection::from_parts([a.clone(), b.clone()], Some(a.clone()), Some(b.clone()));
+        let before = state.selection.clone();
+
+        let commands = deselect(&mut state, "not-a-session");
+
+        assert!(commands.is_empty(), "nothing changed, so nothing is sent");
+        assert_eq!(state.selection, before);
+    }
+}

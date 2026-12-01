@@ -473,7 +473,12 @@ pub fn watch_ended(state: &mut AppState, generation: u64) -> Vec<Command> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::assistant::memory::Remembered;
+    use crate::config::{ConfigDir, Startup};
+    use crate::state::AppState;
     use engine_core::{EntryId, EntryKind, ProviderId};
     use plugin_host::RuntimeConfig;
 
@@ -526,5 +531,60 @@ mod tests {
             2,
             "the host re-adds the entry, so the Shell must filter it"
         );
+    }
+
+    /// A watch event for the open folder marks every result about that folder
+    /// changed, so the next Turn cannot quote it as current. A stale event
+    /// from a replaced generation must not touch the journal.
+    #[test]
+    fn a_watch_event_marks_results_about_the_open_folder_changed() {
+        let config_root = tempfile::tempdir().expect("a config directory");
+        let data_root = tempfile::tempdir().expect("a data directory");
+        let config_dir = ConfigDir::resolve(&Startup {
+            config_dir: Some(config_root.path().to_path_buf()),
+            data_dir: Some(data_root.path().to_path_buf()),
+            plugin_dirs: Vec::new(),
+        })
+        .expect("a resolved config directory");
+        let mut state = AppState::new(Vec::new(), config_dir);
+        let folder = path("watched-folder");
+        state.location = Some(folder.clone());
+        let kept = Remembered {
+            seq: 0,
+            tool: "list_folder".to_owned(),
+            args: "{}".to_owned(),
+            path: PathBuf::from(folder.as_path()),
+            show_hidden: false,
+            modified_ms: Some(1),
+            at_ms: 0,
+            text: "3 entries".to_owned(),
+        };
+        state.assistant.memory.remember(kept.clone());
+
+        let generation = state.load_generation;
+        let stale = watch_event(
+            &mut state,
+            generation.wrapping_add(1),
+            ChangeEvent::RescanRequired {
+                path: folder.clone(),
+            },
+        );
+        assert!(stale.is_empty(), "a stale event is dropped");
+        assert!(!state.assistant.memory.journal_changed(&kept));
+
+        let commands = watch_event(
+            &mut state,
+            generation,
+            ChangeEvent::RescanRequired {
+                path: folder.clone(),
+            },
+        );
+        assert!(
+            commands.iter().any(
+                |command| matches!(command, Command::ListPage { path: opened, .. } if *opened == folder)
+            ),
+            "the event triggers a fresh listing"
+        );
+        assert!(state.assistant.memory.journal_changed(&kept));
     }
 }

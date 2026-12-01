@@ -95,3 +95,25 @@ defect, so it offers no shrunk input that could be named.
 
 Conclusion: one case is confirmed (the `ScrapeJob` progress counters above); all other
 committed regression seeds remain unconfirmed and are not used as a named case.
+
+## MOR-27 property tests added with the test fixtures
+
+The new properties cover: sorting a folder listing without losing or duplicating
+an entry (`crates/app/src/assistant/read_tools.rs`), `summarize` totals equalling
+the sum of its groups (same file), a wildcard-free `name_matches` equalling
+`contains` (`crates/ai-host/src/tools/read.rs`), provider messages never putting
+two user turns together (`crates/ai-host/tests/agent_retry.rs`), control
+characters being flattened in context names and results
+(`crates/ai-host/tests/instructions_policy.rs`), and the files the shell sends
+equalling the files the panel marks attached
+(`crates/app/src/assistant/update.rs`). **None of these caught a product defect**;
+one early failure was in the property's own byte-count parser and was fixed in
+the test. No `proptest-regressions` file was committed for them.
+
+Two defects were found by ordinary tests while adding this coverage, not by a
+property test, so they are recorded here only for completeness: a reused
+`DecisionId` let a new open card replace an earlier turn's card, and the same
+open card was delivered twice (once as a turn event, once with the approval
+request). The reducer now appends a genuinely new open card, keeps one copy of
+an identical duplicate, and lets a decided update replace its own card
+(`crates/view-host/src/frame/assistant/reduce.rs`).

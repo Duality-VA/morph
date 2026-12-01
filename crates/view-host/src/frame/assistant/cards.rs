@@ -440,6 +440,15 @@ fn toggle_header<'a>(
     .into()
 }
 
+/// The wash colour of an answered card: every approval is green, a denial red.
+fn decision_wash(decision: ApprovalDecision) -> ColorToken {
+    if decision == ApprovalDecision::Deny {
+        ColorToken::Danger
+    } else {
+        ColorToken::Success
+    }
+}
+
 /// What was proposed: collapsed to its shape, open to every row.
 fn proposal_part<'a>(
     state: &'a FrameState,
@@ -484,16 +493,8 @@ fn proposal_part<'a>(
             space(SpaceToken::Xs),
             space(SpaceToken::Xs),
         ]))
-        .style(kit::wash_style(
-            palette,
-            // The answer is the box's colour: light green for any approval,
-            // light red for a denial. There is no separate line to read.
-            if decision == ApprovalDecision::Deny {
-                ColorToken::Danger
-            } else {
-                ColorToken::Success
-            },
-        ))
+        // The answer is the box's colour: there is no separate line to read.
+        .style(kit::wash_style(palette, decision_wash(decision)))
         .into()
 }
 
@@ -515,6 +516,21 @@ fn classify(outcome: &str) -> Outcome {
     }
 }
 
+/// How many rows succeeded, failed and were not reached.
+fn result_counts(card: &ApprovalCard) -> (usize, usize, usize) {
+    let count = |wanted: Outcome| {
+        card.outcomes
+            .iter()
+            .filter(|outcome| classify(outcome) == wanted)
+            .count()
+    };
+    (
+        count(Outcome::Done),
+        count(Outcome::Failed),
+        count(Outcome::NotRun),
+    )
+}
+
 /// What happened: counts first, every outcome one press away.
 fn result_part<'a>(
     state: &'a FrameState,
@@ -523,17 +539,7 @@ fn result_part<'a>(
     card: &'a ApprovalCard,
 ) -> Element<'a, FrameMessage> {
     let open = state.assistant.card_part_open(card.id, CardPart::Result);
-    let count = |wanted: Outcome| {
-        card.outcomes
-            .iter()
-            .filter(|outcome| classify(outcome) == wanted)
-            .count()
-    };
-    let (done, failed, not_run) = (
-        count(Outcome::Done),
-        count(Outcome::Failed),
-        count(Outcome::NotRun),
-    );
+    let (done, failed, not_run) = result_counts(card);
     let token = if failed > 0 {
         ColorToken::Danger
     } else {
@@ -595,6 +601,28 @@ fn result_part<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::Assets;
+    use crate::frame::state::DisplaySettings;
+    use iced_test::core::{Settings, Size};
+    use iced_test::simulator::Simulator;
+    use view_model::assistant::DecisionId;
+
+    fn palette() -> Palette {
+        Assets::load().expect("assets").light
+    }
+
+    fn card(id: u8) -> ApprovalCard {
+        ApprovalCard {
+            id: DecisionId::from_bytes([id; 16]),
+            title: "Approve this plan (1 operations)".to_owned(),
+            rows: vec![ApprovalRow {
+                description: "Move old.log to the Trash".to_owned(),
+                ..Default::default()
+            }],
+            decision: None,
+            outcomes: Vec::new(),
+        }
+    }
 
     #[test]
     fn an_outcome_reads_as_done_failed_or_not_run() {
@@ -611,5 +639,150 @@ mod tests {
             outside_label("Outside /var/x", "Move a.txt"),
             "Outside /var/x"
         );
+    }
+
+    #[test]
+    fn an_install_offers_two_answers_and_a_plan_four() {
+        let labels = |card: &ApprovalCard| {
+            card.options()
+                .into_iter()
+                .map(option_label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&card(1)),
+            vec![
+                "Approve",
+                "Approve for this session",
+                "Always for this folder",
+                "Deny"
+            ]
+        );
+        let mut install = card(1);
+        install.title = "Install plugin photo-tags".to_owned();
+        assert_eq!(labels(&install), vec!["Approve", "Deny"]);
+    }
+
+    #[test]
+    fn the_answer_and_the_decided_card_take_the_decision_colour() {
+        let palette = palette();
+        for (decision, wash, answer, alpha) in [
+            (
+                ApprovalDecision::Approve,
+                ColorToken::Success,
+                ColorToken::Success,
+                0.12_f32,
+            ),
+            (
+                ApprovalDecision::ApproveForSession,
+                ColorToken::Success,
+                ColorToken::Text,
+                0.0,
+            ),
+            (
+                ApprovalDecision::ApproveForFolder,
+                ColorToken::Success,
+                ColorToken::Text,
+                0.0,
+            ),
+            (
+                ApprovalDecision::Deny,
+                ColorToken::Danger,
+                ColorToken::Danger,
+                0.10,
+            ),
+        ] {
+            assert_eq!(decision_wash(decision), wash, "{decision:?}");
+            let style =
+                answer_style(palette, decision, false)(&iced::Theme::Light, button::Status::Active);
+            assert_eq!(style.text_color, col(palette, answer), "{decision:?}");
+            let expected =
+                (alpha > 0.0).then(|| Background::Color(kit::tint(col(palette, answer), alpha)));
+            assert_eq!(style.background, expected, "{decision:?}");
+        }
+
+        let alpha = |style: button::Style| match style.background {
+            Some(Background::Color(color)) => color.a,
+            _ => 0.0,
+        };
+        let plain = answer_style(palette, ApprovalDecision::Approve, false)(
+            &iced::Theme::Light,
+            button::Status::Active,
+        );
+        let highlighted = answer_style(palette, ApprovalDecision::Approve, true)(
+            &iced::Theme::Light,
+            button::Status::Active,
+        );
+        assert!(
+            alpha(highlighted) > alpha(plain),
+            "the chosen answer stands out"
+        );
+    }
+
+    #[test]
+    fn the_enter_hint_sits_on_the_highlighted_answer() {
+        let palette = palette();
+        let card = card(1);
+        for cursor in [0, 2] {
+            let mut state = FrameState::new(DisplaySettings::default());
+            state.assistant.card_cursor = cursor;
+            let label = option_label(card.options()[cursor]);
+            let mut ui = Simulator::with_size(
+                Settings::default(),
+                Size::new(460.0, 760.0),
+                approval_dock(&state, palette, &card),
+            );
+            let answer = ui
+                .find(label)
+                .unwrap_or_else(|_| panic!("{label}"))
+                .bounds();
+            let hint = ui.find("Enter").expect("the Enter hint").bounds();
+            assert!(
+                (hint.center_y() - answer.center_y()).abs() < 4.0,
+                "cursor {cursor}: hint {hint:?} is off the {label} row {answer:?}"
+            );
+            assert!(
+                hint.x >= answer.x + answer.width - 2.0,
+                "cursor {cursor}: the hint must follow {label}, not lead it"
+            );
+        }
+    }
+
+    #[test]
+    fn result_counts_separate_done_failed_and_not_run() {
+        let mut card = card(1);
+        assert_eq!(result_counts(&card), (0, 0, 0));
+        card.outcomes = vec![
+            "ok: Moved as a.jpg".to_owned(),
+            "failed: no space".to_owned(),
+            "not run".to_owned(),
+            "ok: Moved b.jpg".to_owned(),
+        ];
+        assert_eq!(result_counts(&card), (2, 1, 1));
+    }
+
+    #[test]
+    fn a_card_part_header_emits_its_own_toggle_message() {
+        let assets = Assets::load().expect("assets");
+        let palette = assets.light;
+        let card = card(1);
+        for (part, label) in [
+            (CardPart::Proposal, "Approve this plan (1 operations)"),
+            (CardPart::Result, "✓ 2 succeeded"),
+        ] {
+            let mut ui = Simulator::with_size(
+                Settings::default(),
+                Size::new(460.0, 760.0),
+                toggle_header(&assets, palette, card.id, part, false, text(label).into()),
+            );
+            assert!(ui.click(label).is_ok(), "{label} must be clickable");
+            assert_eq!(
+                ui.into_messages().collect::<Vec<_>>(),
+                vec![FrameMessage::Assistant(PanelMessage::CardPartToggled {
+                    id: card.id,
+                    part,
+                })]
+            );
+        }
     }
 }

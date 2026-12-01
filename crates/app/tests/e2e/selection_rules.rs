@@ -7,13 +7,15 @@ use std::collections::BTreeSet;
 use engine_core::RootKind;
 use engine_fs_local::testing::{FakePlatform, FixtureChange};
 use morph::message::Msg;
+use morph::state::AppState;
 use plugin_host::SessionId as HostSessionId;
 use view_host::FrameMessage;
+use view_host::frame::assistant::PanelMessage;
 use view_host::frame::keymap::{KeyChord, KeyName, Mods};
 use view_model::action::SessionId as StoreSessionId;
 
 use crate::support::driver::HeadlessDriver;
-use crate::support::{fixtures, store_id, test_field, test_keys};
+use crate::support::{fake_path, fixtures, host_id, open_path, store_id, test_field, test_keys};
 
 /// A Home folder with one folder and two files of known sizes.
 fn platform() -> FakePlatform {
@@ -239,4 +241,118 @@ fn the_plugins_data_selection_equals_the_shells_selection() {
         .collect();
 
     assert_eq!(plugin_ids, shell_ids);
+}
+
+/// The ids the probe plugin currently sees in `data.selection`.
+fn plugin_selection_ids(state: &AppState) -> BTreeSet<String> {
+    let plugin = state.plugin.as_ref().expect("the runtime");
+    let info = plugin.plugins().first().expect("the probe plugin").clone();
+    let data = plugin.test_data(&info.id).expect("the plugin answered");
+    test_keys(test_field(&data, "selection").expect("selection"))
+        .into_iter()
+        .collect()
+}
+
+/// Removing a context item goes through `selection::deselect`, which must
+/// push the smaller Selection to the host as well as drop it in the Shell
+/// (Requirement 15.3).
+#[test]
+fn removing_a_context_item_deselects_it_in_the_host_too() {
+    let mut driver = driver(vec![fixtures::data_probe_root()]);
+    driver.wait_until(|state| {
+        state.plugin.as_ref().is_some_and(|plugin| {
+            plugin.plugins().first().is_some_and(|info| {
+                plugin
+                    .test_data(&info.id)
+                    .ok()
+                    .is_some_and(|data| test_field(&data, "selection").is_some())
+            })
+        })
+    });
+    driver.wait_until(|state| state.template.is_some());
+    let alpha = store_id(&driver, "alpha.txt").expect("alpha is listed");
+    let beta = store_id(&driver, "beta.txt").expect("beta is listed");
+    let commands = morph::update::deliver_action(
+        driver.state_mut(),
+        view_model::action::Action::select([alpha.clone(), beta.clone()]),
+    );
+    driver.run_commands(commands);
+    assert_eq!(
+        view_ids(&driver),
+        BTreeSet::from([alpha.clone(), beta.clone()])
+    );
+
+    let alpha_host = host_id(&driver, "alpha.txt").expect("alpha has a host id");
+    driver.send(Msg::Frame(FrameMessage::Assistant(
+        PanelMessage::ContextItemRemoved(alpha_host.as_str().to_owned()),
+    )));
+
+    driver.wait_until(|state| state.selection.len() == 1 && !state.selection.contains(&alpha));
+    let beta_host = host_id(&driver, "beta.txt").expect("beta has a host id");
+    let expected = BTreeSet::from([beta_host.as_str().to_owned()]);
+    driver.wait_until(|state| plugin_selection_ids(state) == expected);
+    assert_eq!(view_ids(&driver), BTreeSet::from([beta]));
+}
+
+/// The panel's context list follows the open Location, not the previous one
+/// (Requirement 9.4).
+#[test]
+fn context_items_follow_the_open_location() {
+    let mut driver = driver(vec![fixtures::tree_root()]);
+    driver.wait_until(|state| state.template.is_some());
+    let alpha = store_id(&driver, "alpha.txt").expect("alpha is listed");
+    let commands = morph::update::deliver_action(
+        driver.state_mut(),
+        view_model::action::Action::select([alpha]),
+    );
+    driver.run_commands(commands);
+    assert_eq!(
+        driver
+            .state()
+            .frame
+            .assistant
+            .context_items
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha.txt"]
+    );
+
+    open_path(&mut driver, &fake_path("home/docs"));
+    driver.wait_until(|state| {
+        state.template.is_some()
+            && state
+                .entries
+                .location
+                .iter()
+                .any(|(_, entry)| entry.display_name == "report.pdf")
+            && state
+                .frame
+                .assistant
+                .context_items
+                .iter()
+                .all(|item| item.name != "alpha.txt")
+    });
+    assert!(
+        driver.state().frame.assistant.context_items.is_empty(),
+        "leaving the Location clears its selected context"
+    );
+
+    let report = store_id(&driver, "report.pdf").expect("report is listed");
+    let commands = morph::update::deliver_action(
+        driver.state_mut(),
+        view_model::action::Action::select([report]),
+    );
+    driver.run_commands(commands);
+    assert_eq!(
+        driver
+            .state()
+            .frame
+            .assistant
+            .context_items
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["report.pdf"]
+    );
 }

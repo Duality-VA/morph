@@ -110,11 +110,17 @@ fn a_drag_clamps_the_width_and_stores_it_on_release() {
     driver.send(Msg::Frame(FrameMessage::Assistant(
         PanelMessage::DividerMoved { width: 4_000 },
     )));
-    assert_eq!(driver.state().frame.assistant.stored_width, 640);
+    assert_eq!(
+        driver.state().frame.assistant.stored_width,
+        view_host::frame::assistant::PANEL_MAX_WIDTH
+    );
     driver.send(Msg::Frame(FrameMessage::Assistant(
         PanelMessage::DividerMoved { width: 1 },
     )));
-    assert_eq!(driver.state().frame.assistant.stored_width, 300);
+    assert_eq!(
+        driver.state().frame.assistant.stored_width,
+        view_host::frame::assistant::PANEL_MIN_WIDTH
+    );
     driver.send(Msg::Frame(FrameMessage::Assistant(
         PanelMessage::DividerMoved { width: 420 },
     )));
@@ -140,8 +146,14 @@ fn start_restores_the_open_state_and_clamps_the_stored_width() {
     driver.boot();
 
     assert!(driver.state().frame.assistant.open);
-    assert_eq!(driver.state().frame.assistant.stored_width, 640);
-    assert_eq!(driver.state().settings.assistant.width, 640);
+    assert_eq!(
+        driver.state().frame.assistant.stored_width,
+        view_host::frame::assistant::PANEL_MAX_WIDTH
+    );
+    assert_eq!(
+        driver.state().settings.assistant.width,
+        view_host::frame::assistant::PANEL_MAX_WIDTH
+    );
     assert!(
         driver.vfs_calls_on_driving_thread().is_empty(),
         "restoring the panel performs no engine work"

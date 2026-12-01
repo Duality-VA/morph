@@ -28,6 +28,13 @@ pub const SUPPORTED_CONSTRUCTS: &[&str] = &[
     "link",
 ];
 
+// The table limits are public so the instructions' consistency test can
+// compare them with the limits written down for the model.
+/// The largest number of columns in a parsed table.
+pub const MAX_TABLE_COLUMNS: usize = 8;
+/// The largest number of body rows in a parsed table.
+pub const MAX_TABLE_ROWS: usize = 50;
+
 /// The deepest nested inline structure the scanner accepts.
 const MAX_INLINE_DEPTH: usize = 4;
 
@@ -331,8 +338,8 @@ fn parse_table(lines: &[&str], start: usize) -> (MarkdownBlock, usize) {
     }
 
     let columns = header_cells.len();
-    let too_wide = columns > 8;
-    let too_many = rows.len() > 50;
+    let too_wide = columns > MAX_TABLE_COLUMNS;
+    let too_many = rows.len() > MAX_TABLE_ROWS;
     let ragged = rows.iter().any(|row| row.len() != columns);
     if too_wide || too_many || ragged {
         return (MarkdownBlock::Literal(source.join("\n")), index);
@@ -825,6 +832,44 @@ let x = 1;
         source.push_str("| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |\n");
         assert!(matches!(
             &parse(&source).blocks[0],
+            MarkdownBlock::Literal(_)
+        ));
+    }
+
+    #[test]
+    fn a_table_at_the_documented_limits_parses_and_one_over_does_not() {
+        let header = (0..MAX_TABLE_COLUMNS)
+            .map(|column| format!("c{column}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let separator = vec!["---"; MAX_TABLE_COLUMNS].join(" | ");
+        let row = |number: usize| {
+            (0..MAX_TABLE_COLUMNS)
+                .map(|column| format!("r{number}c{column}"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let mut source = format!("| {header} |\n| {separator} |\n");
+        for number in 0..MAX_TABLE_ROWS {
+            source.push_str(&format!("| {} |\n", row(number)));
+        }
+        assert!(matches!(
+            &parse(&source).blocks[0],
+            MarkdownBlock::Table { header, rows }
+                if header.len() == MAX_TABLE_COLUMNS && rows.len() == MAX_TABLE_ROWS
+        ));
+
+        let mut too_wide = format!("| {header} | extra |\n| {separator} | --- |\n");
+        too_wide.push_str(&format!("| {} | x |\n", row(0)));
+        assert!(matches!(
+            &parse(&too_wide).blocks[0],
+            MarkdownBlock::Literal(_)
+        ));
+
+        let mut too_many = source;
+        too_many.push_str(&format!("| {} |\n", row(MAX_TABLE_ROWS)));
+        assert!(matches!(
+            &parse(&too_many).blocks[0],
             MarkdownBlock::Literal(_)
         ));
     }

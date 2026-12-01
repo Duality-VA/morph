@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2214da925bc8473019b5249d8b0f87f2f2a4f816e7c0d823b2d68e96708f7116 # shrinks to conversation = Conversation { id: ConversationId(07070707070707070707070707070707), title: "Retry", mode: Assist, messages: [Message { role: User, status: Streaming, text: "0:a", created_at_ms: 0 }], timeline: [], created_at_ms: 0, changed_at_ms: 0 }
+cc c5969c986cd90316e74acd46271f5b2e8b2fc9b180e5bb1fa7f2fe72ae627619 # shrinks to conversation = Conversation { id: ConversationId(07070707070707070707070707070707), title: "Retry", mode: Assist, messages: [Message { role: User, status: Complete, text: "0:a", created_at_ms: 0 }, Message { role: User, status: Complete, text: "0:a", created_at_ms: 0 }], timeline: [], created_at_ms: 0, changed_at_ms: 0 }

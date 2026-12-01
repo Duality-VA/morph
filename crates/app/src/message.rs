@@ -393,4 +393,35 @@ mod tests {
         assert!(!Reply::WatchEnded { generation: 1 }.is_terminal());
         assert!(Reply::Roots(Ok(Vec::new())).is_terminal());
     }
+
+    #[test]
+    fn assistant_memory_and_change_side_effects_are_not_terminal_replies() {
+        // They report a side effect of a Turn, not the completion of the
+        // Command that started it, so the headless harness keeps waiting.
+        let remembered = crate::assistant::memory::Remembered {
+            seq: 1,
+            tool: "list".to_owned(),
+            args: "{}".to_owned(),
+            path: std::path::PathBuf::from("home"),
+            show_hidden: false,
+            modified_ms: None,
+            at_ms: 0,
+            text: "one entry".to_owned(),
+        };
+        assert!(!Reply::AssistantRemember(Box::new(remembered)).is_terminal());
+        assert!(
+            !Reply::AssistantChanged {
+                paths: vec![std::path::PathBuf::from("home/note.txt")],
+            }
+            .is_terminal()
+        );
+        // A privacy notice is an ack, unlike the two side effects above.
+        assert!(
+            Reply::AssistantPrivacy {
+                path: None,
+                bytes: 1
+            }
+            .is_terminal()
+        );
+    }
 }

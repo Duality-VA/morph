@@ -1419,16 +1419,57 @@ mod tests {
     use engine_core::ProviderId;
     use engine_fs_local::provider::LocalFs;
     use engine_fs_local::testing::FakePlatform;
+    use view_model::assistant::{Capability, StepId};
+    use view_model::attachment::{AttachmentKind, ImageType};
 
     use super::*;
 
     /// A provider over the Fake_Provider, so the test touches no real disk.
     fn fake_provider() -> Arc<dyn Vfs> {
-        let platform = FakePlatform::builder().dir("home").build();
+        provider_from(FakePlatform::builder().dir("home").build())
+    }
+
+    /// A provider over one Fake_Provider tree.
+    fn provider_from(platform: FakePlatform) -> Arc<dyn Vfs> {
         Arc::new(LocalFs::new(
             ProviderId::new(crate::engine::PROVIDER_ID),
             Arc::new(platform),
         ))
+    }
+
+    /// A Vfs path inside the Fake_Provider tree.
+    fn fake_path(relative: &str) -> VfsPath {
+        VfsPath::new(
+            ProviderId::new(crate::engine::PROVIDER_ID),
+            FakePlatform::path(relative),
+        )
+        .expect("an absolute fake path")
+    }
+
+    /// A metadata result as the Shell would have kept it.
+    fn kept_result(
+        path: VfsPath,
+        modified_ms: Option<i64>,
+        show_hidden: bool,
+    ) -> crate::assistant::memory::Remembered {
+        crate::assistant::memory::Remembered {
+            seq: 0,
+            tool: "list_folder".to_owned(),
+            args: "{}".to_owned(),
+            path: path.as_path().to_path_buf(),
+            show_hidden,
+            modified_ms,
+            at_ms: 100,
+            text: "2 entries".to_owned(),
+        }
+    }
+
+    /// A test runtime for the async seams.
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
     }
 
     /// A watch task that subscribed before a newer generation replaced it must
@@ -1475,5 +1516,338 @@ mod tests {
             Msg::Reply(Reply::CommandFailed { what }) => panic!("the task failed: {what}"),
             _ => panic!("the runner answered with an unexpected message"),
         }
+    }
+
+    /// A failed call and a content call leave nothing for the next turn; a
+    /// metadata call keeps its text without the human-facing step label and
+    /// with the folder's modified time taken when it was remembered.
+    #[test]
+    fn remembered_keeps_only_metadata_without_the_label_and_with_its_modified_time() {
+        let vfs = provider_from(FakePlatform::builder().dir("home").dir("home/docs").build());
+        let runtime = test_runtime();
+        let scope = fake_path("home");
+        let request = ai_host::ToolRequest {
+            id: StepId::from_bytes([1; 16]),
+            tool: "list_folder".to_owned(),
+            arguments: r#"{"label":"Listing the folder"}"#.to_owned(),
+            capability: Capability::ReadListing,
+        };
+        let result = ai_host::ToolResult {
+            id: request.id.clone(),
+            content: "docs/".to_owned(),
+            is_error: false,
+            content_bytes: 0,
+            path: None,
+        };
+
+        let skipped = runtime.block_on(async {
+            let failed = ai_host::ToolResult {
+                is_error: true,
+                ..result.clone()
+            };
+            let content = ai_host::ToolRequest {
+                tool: "read_file".to_owned(),
+                ..request.clone()
+            };
+            (
+                super::remembered(&vfs, &scope, false, &request, &failed).await,
+                super::remembered(&vfs, &scope, false, &content, &result).await,
+            )
+        });
+        assert!(skipped.0.is_none(), "a failed call is not kept");
+        assert!(skipped.1.is_none(), "a content call is not kept");
+
+        let modified_ms = runtime.block_on(async {
+            vfs.stat(&scope)
+                .await
+                .expect("the folder can be statted")
+                .modified_at
+                .expect("the fake reports a modified time")
+                .as_millis()
+        });
+        let kept = runtime.block_on(super::remembered(&vfs, &scope, true, &request, &result));
+        let kept = kept.expect("the metadata result is kept");
+        assert_eq!(kept.args, "{}", "the step label is not part of the call");
+        assert_eq!(kept.path, scope.as_path());
+        assert_eq!(kept.text, "docs/");
+        assert!(kept.show_hidden, "the flag at the time is kept");
+        assert_eq!(
+            kept.modified_ms,
+            Some(modified_ms),
+            "the modified time was taken when the result was kept"
+        );
+    }
+
+    /// An untouched result is shown in full; the journal clearing it drops the
+    /// stale text, so the model cannot quote figures from it.
+    #[test]
+    fn check_earlier_keeps_an_unchanged_result_and_clears_a_journal_change() {
+        let vfs = provider_from(FakePlatform::builder().dir("home").dir("home/docs").build());
+        let runtime = test_runtime();
+        let target = fake_path("home/docs");
+        let modified_ms = runtime.block_on(async {
+            vfs.stat(&target)
+                .await
+                .expect("the folder can be statted")
+                .modified_at
+                .expect("the fake reports a modified time")
+                .as_millis()
+        });
+
+        let unchanged = runtime.block_on(async {
+            check_earlier(
+                &vfs,
+                vec![EarlierCheck {
+                    entry: kept_result(target.clone(), Some(modified_ms), false),
+                    journal_changed: false,
+                }],
+                false,
+            )
+            .await
+        });
+        assert_eq!(unchanged.len(), 1);
+        assert_eq!(unchanged[0].freshness, ai_host::Freshness::Unchanged);
+        assert_eq!(unchanged[0].text, "2 entries");
+        assert_eq!(unchanged[0].tool, "list_folder");
+        assert_eq!(unchanged[0].args, "{}");
+
+        let changed = runtime.block_on(async {
+            check_earlier(
+                &vfs,
+                vec![EarlierCheck {
+                    entry: kept_result(target, Some(modified_ms), false),
+                    journal_changed: true,
+                }],
+                false,
+            )
+            .await
+        });
+        assert_eq!(changed[0].freshness, ai_host::Freshness::Changed);
+        assert!(changed[0].text.is_empty(), "the stale text is withheld");
+    }
+
+    /// A moved modified time, a different hidden flag and a vanished path each
+    /// mark a result changed even when the journal heard nothing.
+    #[test]
+    fn check_earlier_marks_changed_time_hidden_flag_and_missing_path() {
+        let vfs = provider_from(FakePlatform::builder().dir("home").dir("home/docs").build());
+        let runtime = test_runtime();
+        let target = fake_path("home/docs");
+        let modified_ms = runtime.block_on(async {
+            vfs.stat(&target)
+                .await
+                .expect("the folder can be statted")
+                .modified_at
+                .expect("the fake reports a modified time")
+                .as_millis()
+        });
+        let cases = vec![
+            (
+                "modified time",
+                target.clone(),
+                Some(modified_ms + 1),
+                false,
+                false,
+            ),
+            (
+                "hidden flag",
+                target.clone(),
+                Some(modified_ms),
+                false,
+                true,
+            ),
+            (
+                "missing path",
+                fake_path("home/gone"),
+                Some(modified_ms),
+                false,
+                false,
+            ),
+        ];
+
+        for (why, path, modified, entry_hidden, now_hidden) in cases {
+            let results = runtime.block_on(async {
+                check_earlier(
+                    &vfs,
+                    vec![EarlierCheck {
+                        entry: kept_result(path, modified, entry_hidden),
+                        journal_changed: false,
+                    }],
+                    now_hidden,
+                )
+                .await
+            });
+            assert_eq!(results[0].freshness, ai_host::Freshness::Changed, "{why}");
+            assert!(results[0].text.is_empty(), "{why} withholds the text");
+        }
+    }
+
+    /// A selected file that grew, is not text, or cannot be read is left out
+    /// with a warning; every file that goes out is one Privacy record, in
+    /// selection order.
+    #[test]
+    fn read_attachments_warns_and_sends_only_readable_files_in_order() {
+        let too_large = vec![b'x'; view_model::attachment::MAX_TEXT_ATTACHMENT_BYTES as usize + 1];
+        let platform = FakePlatform::builder()
+            .dir("home")
+            .file("home/first.txt", b"hello")
+            .file("home/large.txt", &too_large)
+            .file("home/nul.txt", b"a\0b")
+            .file("home/bad.txt", &[0xff, 0xfe])
+            .file("home/denied.txt", b"secret")
+            .deny("home/denied.txt")
+            .file("home/again.txt", b"world")
+            .file("home/photo.png", b"png-bytes")
+            .build();
+        let vfs = provider_from(platform);
+        let runtime = test_runtime();
+        let (sink, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let request = |name: &str, kind| AttachmentRequest {
+            path: fake_path(&format!("home/{name}")),
+            name: name.to_owned(),
+            kind,
+        };
+        let requests = vec![
+            request("first.txt", AttachmentKind::Text),
+            request("large.txt", AttachmentKind::Text),
+            request("nul.txt", AttachmentKind::Text),
+            request("bad.txt", AttachmentKind::Text),
+            request("denied.txt", AttachmentKind::Text),
+            request("again.txt", AttachmentKind::Text),
+            request("photo.png", AttachmentKind::Image(ImageType::Png)),
+        ];
+
+        let sent = runtime.block_on(read_attachments(&vfs, &requests, &sink));
+        let names: Vec<&str> = sent.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["first.txt", "again.txt", "photo.png"],
+            "the sent files keep the selection order"
+        );
+        assert_eq!(sent[0].bytes, b"hello");
+        assert_eq!(sent[2].bytes, b"png-bytes");
+
+        let mut warnings = Vec::new();
+        let mut privacy = Vec::new();
+        while let Ok(message) = replies.try_recv() {
+            match message {
+                Msg::Reply(Reply::AssistantWarning(text)) => warnings.push(text),
+                Msg::Reply(Reply::AssistantPrivacy { path, bytes }) => {
+                    privacy.push((path.unwrap_or_default(), bytes))
+                }
+                other => {
+                    let _ = other;
+                    panic!("unexpected reply while reading attachments")
+                }
+            }
+        }
+        warnings.sort();
+        let read_error: Vec<&String> = warnings
+            .iter()
+            .filter(|warning| warning.starts_with("denied.txt could not be attached:"))
+            .collect();
+        assert_eq!(read_error.len(), 1, "the read error was reported");
+        warnings.retain(|warning| !warning.starts_with("denied.txt could not be attached:"));
+        assert_eq!(
+            warnings,
+            vec![
+                "bad.txt is not a text file, and no model reads this type, so it was not sent."
+                    .to_owned(),
+                "large.txt is now too large to attach and was not sent.".to_owned(),
+                "nul.txt is not a text file, and no model reads this type, so it was not sent."
+                    .to_owned(),
+            ],
+            "each skipped file says why"
+        );
+        privacy.sort_by(|left, right| left.0.cmp(&right.0));
+        let records: Vec<String> = privacy
+            .iter()
+            .map(|(path, bytes)| format!("{path}:{bytes}"))
+            .collect();
+        assert_eq!(records.len(), 3, "one Privacy record per sent file");
+        // The record carries the host's path separator.
+        let tail = |name: &str, bytes: u64| format!("{}{name}:{bytes}", std::path::MAIN_SEPARATOR);
+        assert!(records[0].ends_with(&tail("again.txt", 5)), "{records:?}");
+        assert!(records[1].ends_with(&tail("first.txt", 5)), "{records:?}");
+        assert!(records[2].ends_with(&tail("photo.png", 9)), "{records:?}");
+    }
+
+    /// An approved Plan announces every path it touched before its outcomes
+    /// reach the model, so the next turn can mark old results changed.
+    #[test]
+    fn an_approved_plan_announces_the_paths_it_touched() {
+        let platform = FakePlatform::builder()
+            .dir("home")
+            .file("home/note.txt", b"note")
+            .build();
+        let vfs = provider_from(platform);
+        let runtime = test_runtime();
+        let (sink, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let (reply, reply_rx) = tokio::sync::oneshot::channel();
+        let scope = fake_path("home");
+        let plan = ai_host::ApprovedPlan {
+            id: view_model::assistant::PlanId::from_bytes([3; 16]),
+            scope: scope.clone(),
+            operations: vec![
+                ai_host::tools::plan::PlanOperation::CreateFolder {
+                    parent: scope.clone(),
+                    name: "planned".to_owned(),
+                },
+                ai_host::tools::plan::PlanOperation::Rename {
+                    source: fake_path("home/note.txt"),
+                    new_name: "renamed.txt".to_owned(),
+                },
+            ],
+            decision: view_model::assistant::ApprovalDecision::Approve,
+        };
+
+        run(
+            Command::AssistantRunPlan {
+                plan: Box::new(plan),
+                reply,
+            },
+            RunnerCtx::new(vfs, runtime.handle().clone()),
+            sink,
+        );
+        let mut changed = None;
+        runtime.block_on(async {
+            loop {
+                let message = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+                    .await
+                    .expect("a reply within the timeout")
+                    .expect("one message");
+                let done = matches!(&message, Msg::Reply(Reply::AssistantServed));
+                if let Msg::Reply(Reply::AssistantChanged { paths }) = message {
+                    changed = Some(paths);
+                }
+                if done {
+                    break;
+                }
+            }
+        });
+        let outcomes = runtime
+            .block_on(reply_rx)
+            .expect("the plan answered before the turn continued");
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| matches!(outcome, ai_host::tools::plan::PlanOutcome::Done(_))),
+            "both operations ran: {outcomes:?}"
+        );
+        let mut paths: Vec<String> = changed
+            .expect("the paths were announced")
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        paths.sort();
+        let mut expected = vec![
+            scope.as_path().to_path_buf(),
+            fake_path("home/note.txt").as_path().to_path_buf(),
+        ]
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(paths, expected);
     }
 }

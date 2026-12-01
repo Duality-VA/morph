@@ -34,6 +34,9 @@ fn allowed_skip(capabilities: &Capabilities, case: &str) -> bool {
         "copy_skips_a_special_file_without_opening_it" => !capabilities.special_files,
         // Only the in-memory fake can inject a failing platform call.
         "write_failures_clean_up_and_keep_old_bytes" => !capabilities.faults,
+        // Only the in-memory fake overrides `supports_disk_space`; the real
+        // platform keeps the SPI default for this case.
+        "disk_space_reports_volume_and_clamps_free_bytes" => true,
         _ => false,
     }
 }
@@ -60,7 +63,7 @@ fn contract_suite_passes_on_real_disk() {
     if capable && capabilities.operations && capabilities.cross_device && capabilities.special_files
     {
         // The real-disk factory never fills the maintainer's Trash, and only
-        // the in-memory fake can inject a failing platform call, so those two
+        // the in-memory fake can inject a failing platform call, so those three
         // cases are the only acceptable skips on such a host.
         for (case, reason) in &report.skipped {
             assert!(
@@ -68,6 +71,7 @@ fn contract_suite_passes_on_real_disk() {
                     *case,
                     "trash_removes_the_entry_from_its_folder"
                         | "write_failures_clean_up_and_keep_old_bytes"
+                        | "disk_space_reports_volume_and_clamps_free_bytes"
                 ),
                 "unexpected skip of `{case}`: {reason}"
             );

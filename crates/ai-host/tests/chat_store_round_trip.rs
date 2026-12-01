@@ -163,6 +163,37 @@ proptest! {
     }
 
     #[test]
+    fn save_and_load_keeps_all_approval_row_fields(conversation in conversation()) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let store = ChatStore::new(dir.path(), Redactor::new([SECRET.to_owned()]));
+        let row = ApprovalRow {
+            description: "Move draft.txt to Archive".to_owned(),
+            outside: None,
+            verb: Some("Move".to_owned()),
+            subject: Some("draft.txt".to_owned()),
+            to: Some("Archive/draft.txt".to_owned()),
+            detail: Some("4 KiB".to_owned()),
+        };
+        let mut conversation = conversation;
+        conversation.timeline = vec![TimelineItem::Approval(ApprovalCard {
+            id: DecisionId::from_bytes([6; 16]),
+            title: "Approve this plan".to_owned(),
+            rows: vec![row.clone()],
+            decision: Some(ApprovalDecision::Approve),
+            outcomes: vec!["done".to_owned()],
+        })];
+
+        store.save(&conversation).expect("save");
+        let loaded = store.load(&conversation.id).expect("load");
+
+        let Some(TimelineItem::Approval(card)) = loaded.timeline.first() else {
+            panic!("the approval card was lost");
+        };
+        prop_assert_eq!(card.rows.len(), 1);
+        prop_assert_eq!(&card.rows[0], &row);
+    }
+
+    #[test]
     fn a_saved_file_never_contains_the_key(conversation in conversation()) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let store = ChatStore::new(dir.path(), Redactor::new([SECRET.to_owned()]));

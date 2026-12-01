@@ -2,14 +2,24 @@
 //!
 //! Task 16.3: each decision button, a stale and a replayed `DecisionId`, the
 //! decided state, per-operation outcomes, the grant audit card and `Revoke`.
+//! The later tests drive the dock and the transcript through the public
+//! reducer and a headless frame, without touching process-local state.
 
+use iced::widget::text;
+use iced_test::core::{Settings, Size};
+use iced_test::simulator::Simulator;
+use view_host::Assets;
+use view_host::frame::assistant::state::CardPart;
 use view_host::frame::assistant::{
     KeyOutcome, PanelEffect, PanelFocus, PanelMessage, PanelScreen, PanelState,
 };
 use view_host::frame::keymap::{KeyChord, KeyName, Mods};
+use view_host::frame::message::FrameMessage;
 use view_host::frame::state::{DisplaySettings, FrameState};
+use view_host::frame::view;
 use view_model::assistant::{
-    ApprovalCard, ApprovalDecision, ApprovalRow, Capability, DecisionId, TimelineItem,
+    ApprovalCard, ApprovalDecision, ApprovalRow, Capability, Connection, ConnectionId, DecisionId,
+    Provider, TimelineItem,
 };
 
 fn panel() -> FrameState {
@@ -48,6 +58,39 @@ fn timeline_card(state: &FrameState) -> &ApprovalCard {
             _ => None,
         })
         .expect("an approval card")
+}
+
+/// The footer of the dock: drawn only when a card waits above the composer.
+const DOCK_HINT: &str = "↑↓ choose  ·  Enter confirm  ·  1–4 pick";
+
+fn connected_panel() -> FrameState {
+    let mut state = panel();
+    view_host::frame::assistant::reduce(
+        &mut state,
+        PanelMessage::ConnectionsChanged {
+            connections: vec![Connection {
+                id: ConnectionId::from_bytes([1; 16]),
+                label: "Work".to_owned(),
+                provider: Provider::OpenAi,
+                base_url: String::new(),
+                model_id: "alpha-model".to_owned(),
+            }],
+            active: Some(ConnectionId::from_bytes([1; 16])),
+        },
+    );
+    state
+}
+
+fn simulator<'a>(state: &'a FrameState, assets: &'a Assets) -> Simulator<'a, FrameMessage> {
+    Simulator::with_size(
+        Settings::default(),
+        Size::new(1200.0, 760.0),
+        view(state, assets, text("view area").into(), |message| message),
+    )
+}
+
+fn dock_visible(state: &FrameState, assets: &Assets) -> bool {
+    simulator(state, assets).find(DOCK_HINT).is_ok()
 }
 
 #[test]
@@ -354,4 +397,161 @@ fn verb_counts_keep_the_order_the_verbs_first_appear() {
         plan.verb_counts(),
         vec![("Create folder".to_owned(), 2), ("Move".to_owned(), 2)]
     );
+}
+
+#[test]
+fn the_dock_is_shown_only_for_an_open_card_on_the_chat_screen() {
+    let assets = Assets::load().expect("assets");
+    let mut state = connected_panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(card(1)));
+    assert!(state.assistant.open_card().is_some());
+    assert!(dock_visible(&state, &assets), "a waiting card must dock");
+
+    view_host::frame::assistant::reduce(
+        &mut state,
+        PanelMessage::CardDecision {
+            id: id1(),
+            decision: ApprovalDecision::Approve,
+        },
+    );
+    assert!(state.assistant.open_card().is_none());
+    assert!(
+        !dock_visible(&state, &assets),
+        "a decided card leaves the dock"
+    );
+
+    let mut history = connected_panel();
+    view_host::frame::assistant::reduce(&mut history, PanelMessage::TurnApproval(card(1)));
+    view_host::frame::assistant::reduce(&mut history, PanelMessage::OpenHistory);
+    assert_eq!(history.assistant.screen, PanelScreen::History);
+    assert!(!dock_visible(&history, &assets), "History has no dock");
+    view_host::frame::assistant::reduce(&mut history, PanelMessage::Escape);
+    assert!(dock_visible(&history, &assets), "Chat brings the dock back");
+
+    let mut closed = connected_panel();
+    view_host::frame::assistant::reduce(&mut closed, PanelMessage::TurnApproval(card(1)));
+    view_host::frame::assistant::reduce(&mut closed, PanelMessage::Toggle);
+    assert!(!closed.assistant.open);
+    assert!(
+        !dock_visible(&closed, &assets),
+        "a closed panel has no dock"
+    );
+}
+
+#[test]
+fn a_plan_dock_offers_four_answers_and_an_install_dock_two() {
+    let assets = Assets::load().expect("assets");
+    let mut state = connected_panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(card(1)));
+    assert_eq!(timeline_card(&state).options().len(), 4);
+    let mut ui = simulator(&state, &assets);
+    for label in [
+        "Approve",
+        "Approve for this session",
+        "Always for this folder",
+        "Deny",
+    ] {
+        assert!(ui.find(label).is_ok(), "{label} in the plan dock");
+    }
+
+    let mut install = card(1);
+    install.title = "Install plugin photo-tags".to_owned();
+    let mut installed = connected_panel();
+    view_host::frame::assistant::reduce(&mut installed, PanelMessage::TurnApproval(install));
+    assert_eq!(
+        timeline_card(&installed).options(),
+        vec![ApprovalDecision::Approve, ApprovalDecision::Deny]
+    );
+    let mut ui = simulator(&installed, &assets);
+    for label in ["Approve", "Deny"] {
+        assert!(ui.find(label).is_ok(), "{label} in the install dock");
+    }
+    for label in ["Approve for this session", "Always for this folder"] {
+        assert!(
+            ui.find(label).is_err(),
+            "{label} has no meaning for an install"
+        );
+    }
+}
+
+#[test]
+fn a_pending_card_puts_only_its_waiting_note_in_the_transcript() {
+    let assets = Assets::load().expect("assets");
+    let mut state = connected_panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(card(1)));
+    assert!(timeline_card(&state).is_open());
+
+    let note = format!("{} · waiting for your answer below", card(1).title);
+    let mut ui = simulator(&state, &assets);
+    assert!(ui.find(note.as_str()).is_ok(), "the waiting note");
+    assert!(
+        ui.find("✓ 0 succeeded").is_err(),
+        "a waiting card has no result part"
+    );
+    assert!(
+        ui.find("✗ 0 failed").is_err(),
+        "a waiting card has no result part"
+    );
+}
+
+#[test]
+fn an_answered_card_counts_done_failed_and_not_run() {
+    let assets = Assets::load().expect("assets");
+    let mut state = connected_panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(card(1)));
+    let mut decided = card(1);
+    decided.decision = Some(ApprovalDecision::Approve);
+    decided.outcomes = vec![
+        "ok: Moved a.jpg".to_owned(),
+        "failed: no space".to_owned(),
+        "not run".to_owned(),
+        "ok: Moved b.jpg".to_owned(),
+    ];
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(decided));
+
+    let card = timeline_card(&state);
+    assert_eq!(card.decision, Some(ApprovalDecision::Approve));
+    assert_eq!(card.outcomes.len(), 4);
+    let mut ui = simulator(&state, &assets);
+    for label in ["✓ 2 succeeded", "✗ 1 failed", "1 not run"] {
+        assert!(ui.find(label).is_ok(), "{label} in the result part");
+    }
+    assert!(ui.find(DOCK_HINT).is_err(), "the card is no longer waiting");
+}
+
+#[test]
+fn card_part_toggled_opens_and_closes_each_part_for_its_card() {
+    let mut state = panel();
+    view_host::frame::assistant::reduce(&mut state, PanelMessage::TurnApproval(card(1)));
+    view_host::frame::assistant::reduce(
+        &mut state,
+        PanelMessage::CardDecision {
+            id: id1(),
+            decision: ApprovalDecision::Approve,
+        },
+    );
+
+    for part in [CardPart::Proposal, CardPart::Result] {
+        assert!(!state.assistant.card_part_open(id1(), part));
+        let effects = view_host::frame::assistant::reduce(
+            &mut state,
+            PanelMessage::CardPartToggled { id: id1(), part },
+        );
+        assert!(effects.is_empty());
+        assert!(state.assistant.card_part_open(id1(), part));
+        assert!(
+            !state
+                .assistant
+                .card_part_open(DecisionId::from_bytes([9; 16]), part),
+            "a toggle belongs to one card"
+        );
+
+        let effects = view_host::frame::assistant::reduce(
+            &mut state,
+            PanelMessage::CardPartToggled { id: id1(), part },
+        );
+        assert!(effects.is_empty());
+        assert!(!state.assistant.card_part_open(id1(), part));
+    }
+    assert!(state.assistant.opened_card_parts.is_empty());
 }

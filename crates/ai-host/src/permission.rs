@@ -396,12 +396,14 @@ mod tests {
         let ids: std::collections::HashSet<_> = (0..200).map(|_| fresh_decision_id()).collect();
         assert_eq!(ids.len(), 200);
         // Two gates stand for two Turns; their first cards must differ.
+        // A real absolute path, because `/lab` is not absolute on Windows.
+        let lab = std::env::temp_dir().join("morph-ai-lab");
         let first = PermissionGate::new(
-            engine_core::VfsPath::new(engine_core::ProviderId::new("local"), "/lab").expect("abs"),
+            engine_core::VfsPath::new(engine_core::ProviderId::new("local"), &lab).expect("abs"),
             Mode::Assist,
         );
         let second = PermissionGate::new(
-            engine_core::VfsPath::new(engine_core::ProviderId::new("local"), "/lab").expect("abs"),
+            engine_core::VfsPath::new(engine_core::ProviderId::new("local"), &lab).expect("abs"),
             Mode::Assist,
         );
         assert_ne!(first.mint_decision(), second.mint_decision());

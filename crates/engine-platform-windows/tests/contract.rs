@@ -34,6 +34,9 @@ fn capability_is_absent(capabilities: Capabilities, name: &str) -> bool {
         "cross_device" => !capabilities.cross_device,
         "trash" => !capabilities.trash,
         "faults" => !capabilities.faults,
+        // `WindowsPlatform` keeps the SPI default for `disk_space`, so the
+        // case is skipped with a reason rather than passed by accident.
+        "disk_space" => true,
         _ => false,
     }
 }

@@ -814,6 +814,58 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_saved_before_approval_split_fields_still_loads() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let id = ConversationId::from_bytes([9; 16]);
+        let store = ChatStore::new(dir.path(), Redactor::new(Vec::new()));
+        let legacy = format!(
+            r#"{{
+                "version": 1,
+                "id": "{id_text}",
+                "title": "Old plan",
+                "mode": "assist",
+                "messages": [],
+                "timeline": [
+                    {{
+                        "Approval": {{
+                            "id": "03030303030303030303030303030303",
+                            "title": "Approve this plan",
+                            "rows": [
+                                {{
+                                    "description": "Read the plan",
+                                    "outside": null
+                                }}
+                            ],
+                            "decision": null,
+                            "outcomes": []
+                        }}
+                    }}
+                ],
+                "created_at_ms": 100,
+                "changed_at_ms": 200
+            }}"#,
+            id_text = uuid_text(&id)
+        );
+        fs::create_dir_all(&store.chats).expect("the chats directory");
+        fs::write(store.path_for(&id).expect("a path"), legacy).expect("write a legacy chat");
+
+        let loaded = store.load(&id).expect("a legacy chat loads");
+        assert_eq!(loaded.id, id);
+        assert_eq!(loaded.title, "Old plan");
+        let Some(TimelineItem::Approval(card)) = loaded.timeline.first() else {
+            panic!("the approval card was lost");
+        };
+        assert_eq!(card.rows.len(), 1);
+        let row = &card.rows[0];
+        assert_eq!(row.description, "Read the plan");
+        assert_eq!(row.outside, None);
+        assert_eq!(row.verb, None);
+        assert_eq!(row.subject, None);
+        assert_eq!(row.to, None);
+        assert_eq!(row.detail, None);
+    }
+
+    #[test]
     fn paths_stay_below_the_root() {
         let store = ChatStore::new("/data", Redactor::new(Vec::new()));
         let id = ConversationId::from_bytes([9; 16]);

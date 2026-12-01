@@ -99,10 +99,7 @@ pub(crate) fn restore(path: &Path) -> PlatformResult<()> {
             .filter(|item| item.original_path() == plain)
             .max_by_key(|item| item.time_deleted)
             .ok_or(PlatformError::NotFound)?;
-        trash::os_limited::restore_all([newest]).map_err(|err| match err {
-            trash::Error::RestoreCollision { .. } => PlatformError::AlreadyExists,
-            other => from_trash_error(&other),
-        })
+        trash::os_limited::restore_all([newest]).map_err(from_restore_error)
     });
     attempt.unwrap_or_else(|_| {
         Err(PlatformError::Io {
@@ -110,6 +107,15 @@ pub(crate) fn restore(path: &Path) -> PlatformResult<()> {
             message: "the Recycle Bin could not be opened from this thread".to_owned(),
         })
     })
+}
+
+/// Maps a restore error: a collision means an entry already sits at the
+/// original path, so it is the one case that is not in the shared table.
+fn from_restore_error(err: trash::Error) -> PlatformError {
+    match err {
+        trash::Error::RestoreCollision { .. } => PlatformError::AlreadyExists,
+        other => from_trash_error(&other),
+    }
 }
 
 /// Maps one [`trash::Error`] to a [`PlatformError`], per the table of design
@@ -191,6 +197,15 @@ mod tests {
             original: PathBuf::from(r"C:\gone"),
         };
         assert_eq!(from_trash_error(&err), PlatformError::NotFound);
+    }
+
+    #[test]
+    fn a_restore_collision_is_already_exists() {
+        let err = trash::Error::RestoreCollision {
+            path: PathBuf::from(r"C:\already-there"),
+            remaining_items: vec![],
+        };
+        assert_eq!(from_restore_error(err), PlatformError::AlreadyExists);
     }
 
     #[test]

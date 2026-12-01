@@ -402,6 +402,20 @@ mod tests {
             other => panic!("expected Unsupported(write_file), got {other:?}"),
         }
 
+        let restored = block_on(provider.restore_from_trash(&path));
+        match restored {
+            Err(EngineError::Unsupported { operation }) => {
+                assert_eq!(operation, "restore_from_trash")
+            }
+            other => panic!("expected Unsupported(restore_from_trash), got {other:?}"),
+        }
+
+        let space = block_on(provider.disk_space(&path));
+        match space {
+            Err(EngineError::Unsupported { operation }) => assert_eq!(operation, "disk_space"),
+            other => panic!("expected Unsupported(disk_space), got {other:?}"),
+        }
+
         let started = block_on(provider.start(OperationRequest {
             kind: OperationKind::Trash,
             sources: vec![path.clone()],

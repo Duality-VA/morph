@@ -430,7 +430,10 @@ mod tests {
         let settings = parse("theme = \"dark\"\n").expect("parses");
         assert_eq!(settings.assistant, AssistantSettings::default());
         assert!(!settings.assistant.open);
-        assert_eq!(settings.assistant.width, 380);
+        assert_eq!(
+            settings.assistant.width,
+            view_host::frame::assistant::PANEL_DEFAULT_WIDTH
+        );
     }
 
     #[test]

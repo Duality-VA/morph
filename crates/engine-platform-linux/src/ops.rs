@@ -338,6 +338,22 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn disk_space_of_a_file_path_reports_its_volume() {
+        let dir = TempDir::new().expect("a temp dir");
+        let file = dir.path().join("file.txt");
+        fs::write(&file, b"x").expect("test setup: write the file");
+
+        // `statvfs` takes any path on a volume, not only its root. The total
+        // must match the parent's; the available figure can change between
+        // the two calls on a busy machine, so it is bounded, not compared.
+        let from_file = disk_space(&file).expect("statvfs on a regular file");
+        let from_dir = disk_space(dir.path()).expect("statvfs on its parent");
+        assert!(from_file.total > 0);
+        assert!(from_file.available <= from_file.total);
+        assert_eq!(from_file.total, from_dir.total);
+    }
+
     use super::*;
     use crate::platform::PATH_MAX;
 

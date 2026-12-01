@@ -1437,8 +1437,14 @@ pub fn settings_after_save(state: &AppState) -> Settings {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use ai_host::provider::FakeModel;
+    use engine_core::{Entry, EntryId, EntryKind, ProviderId, VfsPath};
     use proptest::prelude::*;
     use view_model::assistant::Mode;
+    use view_model::attachment::{AttachmentKind, ImageType, InputSupport, Verdict};
+    use view_model::selection::Selection;
 
     use super::*;
 
@@ -1524,6 +1530,9 @@ mod tests {
         state.settings.assistant.connections =
             vec![settings::ConnectionSetting::from_connection(&connection)];
         state.settings.assistant.active_connection = Some(settings::id_text(connection.id));
+        // The file on disk already holds the connection, as it does once a
+        // connection has been saved; the removal is what changes it.
+        state.settings_stored = state.settings.clone();
 
         let commands = reply(
             &mut state,
@@ -1547,5 +1556,308 @@ mod tests {
                 .any(|command| matches!(command, Command::StoreSettings { .. })),
             "the removal was not persisted"
         );
+    }
+
+    fn test_handle() -> ai_host::AssistantHandle {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime to start the assistant");
+        let (handle, _events) = runtime
+            .block_on(async { ai_host::start(Arc::new(FakeModel::with_script(Vec::new()))) });
+        handle
+    }
+
+    fn path(name: &str) -> VfsPath {
+        VfsPath::new(
+            ProviderId::new(crate::engine::PROVIDER_ID),
+            std::env::temp_dir().join(format!("morph-attachments/{name}")),
+        )
+        .expect("an absolute path")
+    }
+
+    fn entry(index: usize, name: String, kind: EntryKind, size: Option<u64>) -> Entry {
+        Entry {
+            id: EntryId::new(format!("entry-{index}")),
+            path: path(&name),
+            display_name: name,
+            kind,
+            size,
+            modified_at: None,
+            created_at: None,
+            accessed_at: None,
+            readonly: false,
+            hidden: false,
+            symlink_target: None,
+        }
+    }
+
+    /// A Shell with an open Location, a connected model and the given
+    /// selected entries, so `plan_selection` and `start_turn_with` see the
+    /// same state the panel draws.
+    fn shell(
+        handle: ai_host::AssistantHandle,
+        entries: Vec<(plugin_host::SessionId, Entry)>,
+        inputs: InputSupport,
+    ) -> AppState {
+        let root = std::env::temp_dir().join("morph-attachments-tests");
+        let config_dir = crate::config::ConfigDir {
+            root: root.clone(),
+            data_dir: root.join("data"),
+            settings_file: root.join("settings.toml"),
+            user_plugins: root.join("plugins"),
+        };
+        let mut state = AppState::new(Vec::new(), config_dir);
+        state.assistant.handle = Some(handle);
+        state.location = Some(
+            VfsPath::new(
+                ProviderId::new(crate::engine::PROVIDER_ID),
+                root.join("scope"),
+            )
+            .expect("an absolute path"),
+        );
+        let connection = Connection {
+            id: ConnectionId::from_bytes([3; 16]),
+            label: "Test model".to_owned(),
+            provider: view_model::assistant::Provider::OpenAi,
+            base_url: "http://127.0.0.1".to_owned(),
+            model_id: "test-model".to_owned(),
+        };
+        state
+            .frame
+            .assistant
+            .chat
+            .set_connections(vec![connection.clone()], Some(connection.id));
+        state.frame.assistant.screen = PanelScreen::Chat;
+        state.frame.assistant.inputs = inputs;
+        state.frame.assistant.inputs_known = true;
+        state.entries.location = entries;
+        state.selection = Selection::from_parts(
+            state
+                .entries
+                .location
+                .iter()
+                .map(|(id, _)| view_model::action::SessionId::from(id.clone())),
+            None,
+            None,
+        );
+        state
+    }
+
+    #[test]
+    fn annotated_names_state_what_happened_to_every_selected_entry() {
+        let plan = vec![
+            PlannedSelection {
+                name: "note.txt".to_owned(),
+                verdict: Verdict::Send(AttachmentKind::Text),
+                request: Some(crate::command::AttachmentRequest {
+                    path: path("note.txt"),
+                    name: "note.txt".to_owned(),
+                    kind: AttachmentKind::Text,
+                }),
+            },
+            PlannedSelection {
+                name: "picture.png".to_owned(),
+                verdict: Verdict::Unsupported(AttachmentKind::Image(ImageType::Png)),
+                request: None,
+            },
+            PlannedSelection {
+                name: "docs".to_owned(),
+                verdict: Verdict::ByPath,
+                request: None,
+            },
+        ];
+
+        assert_eq!(
+            annotated_names(&plan),
+            [
+                "note.txt  [attached]",
+                "picture.png  [not supported: this model does not read images]",
+                "docs  [read by path]",
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_context_items_emits_no_message_when_the_list_is_unchanged() {
+        let mut state = shell(
+            test_handle(),
+            vec![(
+                plugin_host::SessionId::new("one"),
+                entry(0, "note.txt".to_owned(), EntryKind::File, Some(4)),
+            )],
+            InputSupport::default(),
+        );
+
+        sync_context_items(&mut state);
+
+        assert_eq!(state.frame.assistant.context_items.len(), 1);
+        assert_eq!(state.frame.assistant.context_items[0].name, "note.txt");
+        let before = state.frame.assistant.context_items.clone();
+        assert!(
+            sync_context_items(&mut state).is_empty(),
+            "the same list must not be sent twice"
+        );
+        assert_eq!(state.frame.assistant.context_items, before);
+    }
+
+    #[test]
+    fn sync_context_items_caps_the_panel_at_two_hundred_items() {
+        let entries: Vec<_> = (0..205)
+            .map(|index| {
+                (
+                    plugin_host::SessionId::new(format!("entry-{index}")),
+                    entry(index, format!("f{index}.txt"), EntryKind::File, Some(1)),
+                )
+            })
+            .collect();
+        let mut state = shell(test_handle(), entries, InputSupport::default());
+
+        sync_context_items(&mut state);
+
+        let items = &state.frame.assistant.context_items;
+        assert_eq!(items.len(), MAX_CONTEXT_ITEMS);
+        assert_eq!(items.first().map(|item| item.name.as_str()), Some("f0.txt"));
+        assert_eq!(
+            items.last().map(|item| item.name.as_str()),
+            Some("f199.txt"),
+            "the cap keeps the first two hundred in view order"
+        );
+    }
+
+    fn size() -> impl Strategy<Value = Option<u64>> {
+        prop_oneof![
+            Just(None),
+            (0u64..4_096).prop_map(Some),
+            (90_000u64..120_000).prop_map(Some),
+            (260_000u64..300_000).prop_map(Some),
+            (10_500_000u64..11_000_000).prop_map(Some),
+        ]
+    }
+
+    fn inputs() -> impl Strategy<Value = InputSupport> {
+        let images = prop::collection::vec(
+            prop_oneof![
+                Just(ImageType::Png),
+                Just(ImageType::Jpeg),
+                Just(ImageType::Gif),
+                Just(ImageType::Webp),
+            ],
+            0..5,
+        );
+        (images, any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+            |(images, pdf, audio, video)| InputSupport {
+                images,
+                pdf,
+                audio,
+                video,
+            },
+        )
+    }
+
+    // Feature: ai-panel, Property 5: attachments are exactly the panel's
+    // attached files
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_shell_sends_exactly_the_files_the_panel_marks_attached(
+            candidates in prop::collection::vec((0u8..8, size(), any::<bool>()), 1..12),
+            support in inputs(),
+        ) {
+            let extensions = ["txt", "pdf", "png", "jpg", "mp3", "mp4", "zip", ""];
+            let entries: Vec<_> = candidates
+                .into_iter()
+                .enumerate()
+                .map(|(index, (extension, bytes, folder))| {
+                    let suffix = extensions[extension as usize];
+                    let name = if suffix.is_empty() {
+                        format!("f{index}")
+                    } else {
+                        format!("f{index}.{suffix}")
+                    };
+                    let kind = if folder {
+                        EntryKind::Directory
+                    } else {
+                        EntryKind::File
+                    };
+                    (
+                        plugin_host::SessionId::new(format!("s-{index}")),
+                        entry(index, name, kind, bytes),
+                    )
+                })
+                .collect();
+            let mut state = shell(test_handle(), entries, support);
+            sync_context_items(&mut state);
+
+            let verdicts = state.frame.assistant.context_verdicts();
+            let expected_notes: Vec<String> = state
+                .frame
+                .assistant
+                .context_items
+                .iter()
+                .zip(&verdicts)
+                .map(|(item, verdict)| {
+                    let note = verdict.reason().unwrap_or_else(|| "attached".to_owned());
+                    format!("{}  [{note}]", item.name)
+                })
+                .collect();
+            let attached: Vec<_> = state
+                .frame
+                .assistant
+                .context_items
+                .iter()
+                .zip(&verdicts)
+                .filter(|(_, verdict)| verdict.is_sent())
+                .collect();
+            let expected_names: Vec<String> =
+                attached.iter().map(|(item, _)| item.name.clone()).collect();
+            let expected_kinds: Vec<AttachmentKind> = verdicts
+                .iter()
+                .filter_map(|verdict| match verdict {
+                    Verdict::Send(kind) => Some(*kind),
+                    _ => None,
+                })
+                .collect();
+            let expected_paths: Vec<_> = attached
+                .iter()
+                .map(|(item, _)| {
+                    state
+                        .entries
+                        .location
+                        .iter()
+                        .find(|(id, _)| id.as_str() == item.key)
+                        .map(|(_, entry)| entry.path.clone())
+                        .expect("the panel item names a live entry")
+                })
+                .collect();
+
+            let commands = start_turn_with(&mut state, false);
+            let (attachments, notes) = commands
+                .into_iter()
+                .find_map(|command| match command {
+                    Command::AssistantStartTurn { attachments, context, .. } => {
+                        Some((attachments, context.selected_names))
+                    }
+                    _ => None,
+                })
+                .expect("the Turn was started");
+
+            prop_assert_eq!(notes, expected_notes, "the model saw each verdict");
+            prop_assert_eq!(
+                attachments.iter().map(|request| request.name.clone()).collect::<Vec<_>>(),
+                expected_names,
+                "the Shell sent other files than the panel marked attached"
+            );
+            prop_assert_eq!(
+                attachments.iter().map(|request| request.path.clone()).collect::<Vec<_>>(),
+                expected_paths,
+                "an attachment pointed at another file"
+            );
+            prop_assert_eq!(
+                attachments.iter().map(|request| request.kind).collect::<Vec<_>>(),
+                expected_kinds
+            );
+        }
     }
 }

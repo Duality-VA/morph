@@ -2807,4 +2807,33 @@ mod tests {
             assert!(crate::frame::assistant::state::PANEL_MIN_WIDTH >= 300);
         }
     }
+
+    #[test]
+    fn effort_hints_cover_the_known_catalog_spellings() {
+        for (level, hint) in [
+            ("default", "Provider default"),
+            ("none", "Fastest, little reasoning"),
+            ("minimal", "Fastest, little reasoning"),
+            ("low", "Quick, light reasoning"),
+            ("medium", "Balanced speed and depth"),
+            ("high", "Deeper reasoning"),
+            ("xhigh", "Deepest reasoning, slowest"),
+            ("max", "Deepest reasoning, slowest"),
+        ] {
+            assert_eq!(effort_hint(level), Some(hint), "hint for {level}");
+        }
+        for level in ["", "custom", "DEFAULT", "balanced"] {
+            assert_eq!(effort_hint(level), None, "no hint for {level}");
+        }
+    }
+
+    #[test]
+    fn effort_levels_fall_back_only_without_a_catalog() {
+        let mut state =
+            crate::frame::state::FrameState::new(crate::frame::state::DisplaySettings::default());
+        assert_eq!(effort_levels(&state), vec!["default"]);
+
+        state.assistant.efforts = vec!["low".to_owned(), "custom".to_owned(), "high".to_owned()];
+        assert_eq!(effort_levels(&state), vec!["low", "custom", "high"]);
+    }
 }

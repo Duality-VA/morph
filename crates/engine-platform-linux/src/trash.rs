@@ -247,15 +247,22 @@ fn current_uid() -> u32 {
 pub(crate) fn restore(path: &Path) -> PlatformResult<()> {
     reject_overlong(path)?;
     let items = trash::os_limited::list().map_err(platform_error)?;
-    let newest = items
-        .into_iter()
-        .filter(|item| item.original_path() == path)
-        .max_by_key(|item| item.time_deleted)
-        .ok_or(PlatformError::NotFound)?;
+    let newest = newest_from(items, path).ok_or(PlatformError::NotFound)?;
     trash::os_limited::restore_all([newest]).map_err(|error| match error {
         trash::Error::RestoreCollision { .. } => PlatformError::AlreadyExists,
         other => platform_error(other),
     })
+}
+
+/// The newest listed item whose recorded original path is `path`.
+///
+/// `trash::os_limited::list` returns items in no particular order, so the
+/// deletion time is the only ordering (design §8.3).
+fn newest_from(items: Vec<trash::TrashItem>, path: &Path) -> Option<trash::TrashItem> {
+    items
+        .into_iter()
+        .filter(|item| item.original_path() == path)
+        .max_by_key(|item| item.time_deleted)
 }
 
 /// Maps a `trash` error to the SPI's error type (design §8.3 table).
@@ -568,6 +575,31 @@ mod tests {
                 message: "no home trash".to_owned()
             }
         );
+    }
+
+    /// Several Trash items from one path, with distinct deletion times: only
+    /// the newest is chosen, and an unrelated item is not.
+    #[test]
+    fn newest_from_chooses_the_latest_twin_for_the_original_path() {
+        let item = |id: &str, name: &str, time_deleted| trash::TrashItem {
+            id: OsString::from(id),
+            name: OsString::from(name),
+            original_parent: PathBuf::from("/fixture"),
+            time_deleted,
+        };
+        let older = item("twin.txt.trashinfo", "twin.txt", 1_000);
+        let newer = item("twin.txt.2.trashinfo", "twin.txt", 2_000);
+        let other = item("other.txt.trashinfo", "other.txt", 3_000);
+
+        let chosen = newest_from(
+            vec![newer.clone(), other, older],
+            Path::new("/fixture/twin.txt"),
+        )
+        .expect("two items came from the path");
+        assert_eq!(chosen.id, newer.id);
+        assert_eq!(chosen.time_deleted, 2_000);
+
+        assert!(newest_from(vec![newer], Path::new("/fixture/gone.txt")).is_none());
     }
 
     #[test]

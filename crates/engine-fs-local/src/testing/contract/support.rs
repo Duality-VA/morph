@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engine_core::{
-    ChangeEvent, DirectoryPage, EngineError, Entry, EntryId, EntryKind, FileReadResult,
+    ChangeEvent, DirectoryPage, DiskSpace, EngineError, Entry, EntryId, EntryKind, FileReadResult,
     ListOptions, OperationEvent, OperationRequest, OperationSummary, ProviderId, ReadOptions, Vfs,
     VfsPath, WatchHandle,
 };
@@ -19,7 +19,7 @@ use engine_core::{
 use crate::provider::LocalFs;
 use crate::spi::PlatformFs;
 use crate::testing::{
-    CountingPlatform, Fixture, FixtureChange, FixtureEnv, FixtureFactory, GatedPlatform,
+    CountingPlatform, Fixture, FixtureChange, FixtureEnv, FixtureFactory, GatedPlatform, PlatformOp,
 };
 
 /// What every case returns. `Err` carries the failure message.
@@ -130,6 +130,76 @@ impl<P: PlatformFs> Drop for Harness<P> {
     fn drop(&mut self) {
         self.observed.gate().release();
     }
+}
+
+/// Capacity is reported for the volume holding the path, and the provider
+/// clamps a platform's available figure to the volume's total.
+pub(super) async fn disk_space_reports_volume_and_clamps_free_bytes<F: FixtureFactory>(
+    factory: &F,
+) -> CaseResult {
+    let fixture = Fixture::new()
+        .dir("a")
+        .file("a/x.txt", b"x")
+        .other_device("other")
+        .volume("a", 1_000, 400)
+        .volume("other", 2_000, 5_000);
+    let h = Harness::new(factory, &fixture);
+
+    let root_space = DiskSpace {
+        total_bytes: 1_000,
+        free_bytes: 400,
+    };
+    let root = h.root_vpath()?;
+    ensure_eq(
+        h.fs()
+            .disk_space(&root)
+            .await
+            .map_err(|e| format!("disk_space of {root} failed: {e}"))?,
+        root_space,
+        "disk_space of the fixture root",
+    )?;
+    let file = h.vpath("a/x.txt")?;
+    ensure_eq(
+        h.fs()
+            .disk_space(&file)
+            .await
+            .map_err(|e| format!("disk_space of {file} failed: {e}"))?,
+        root_space,
+        "disk_space of a file on the root volume",
+    )?;
+    let other = h.vpath("other")?;
+    ensure_eq(
+        h.fs()
+            .disk_space(&other)
+            .await
+            .map_err(|e| format!("disk_space of {other} failed: {e}"))?,
+        DiskSpace {
+            total_bytes: 2_000,
+            free_bytes: 2_000,
+        },
+        "disk_space of the other device, with the free figure clamped",
+    )?;
+    ensure_eq(
+        h.counting().paths(PlatformOp::DiskSpace),
+        vec![h.native(""), h.native("a/x.txt"), h.native("other")],
+        "the paths passed to the platform",
+    )?;
+
+    h.counting().clear();
+    let foreign = h.foreign_vpath("a/x.txt")?;
+    expect_invalid_path(
+        h.fs().disk_space(&foreign).await,
+        &[PROVIDER, OTHER_PROVIDER],
+        "disk_space of a foreign path",
+    )?;
+    ensure_eq(
+        h.counting().count(PlatformOp::DiskSpace),
+        0,
+        "disk_space calls for a foreign path",
+    )?;
+
+    let missing = h.vpath("missing")?;
+    expect_not_found(h.fs().disk_space(&missing).await, &missing, "disk_space")
 }
 
 /// `Ok` when `condition` holds, otherwise `Err` with the message from `what`.

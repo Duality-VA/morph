@@ -4,14 +4,17 @@
 //! **Validates: Requirements 11.5, 22.4**
 
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 
 use ai_host::agent::{self, Platform, TurnContext, TurnEnd, TurnEvent, TurnInput};
 use ai_host::provider::{
-    ApprovalDecision, ApprovalRequest, ConnectionSecret, FakeModel, FakeScriptItem, SecretString,
-    ToolEnvironment, ToolRequest, ToolResult, TurnCancellation,
+    ApprovalDecision, ApprovalRequest, ConnectionSecret, FakeModel, FakeScriptItem, ModelDiscovery,
+    ProviderClient, ProviderError, ProviderEvent, ProviderResult, ProviderStream, ProviderTurn,
+    SecretString, ToolEnvironment, ToolRequest, ToolResult, ToolSpec, TurnCancellation,
 };
 use async_trait::async_trait;
 use engine_core::{ProviderId, VfsPath};
+use futures::StreamExt;
 use proptest::prelude::*;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::unbounded_channel;
@@ -93,6 +96,119 @@ fn input(script: Vec<FakeScriptItem>) -> (TurnInput, Arc<FakeModel>) {
         },
         Arc::new(FakeModel::with_script(script)),
     )
+}
+
+/// How the stream ends once it has requested cancellation from inside a poll.
+#[derive(Debug, Clone, Copy)]
+enum RaceEnding {
+    /// The stream ends with `None`.
+    WithoutEvent,
+    /// The stream ends with `Failed`.
+    Failed,
+}
+
+/// Cancels from inside the stream's first poll, after the agent's biased
+/// select has checked the token. That reaches the cancellation guards on the
+/// `None` and `Failed` arms rather than the select's cancellation branch.
+struct CancelWhileEnding(RaceEnding);
+
+#[async_trait]
+impl ProviderClient for CancelWhileEnding {
+    async fn test_connection(
+        &self,
+        _connection: &ConnectionSecret,
+    ) -> ProviderResult<ModelDiscovery> {
+        Ok(ModelDiscovery {
+            models: Vec::new(),
+            listing_supported: true,
+            suggested_default: None,
+        })
+    }
+
+    fn run_turn(
+        &self,
+        _request: ProviderTurn,
+        _tools: Vec<ToolSpec>,
+        _environment: Arc<dyn ToolEnvironment>,
+        cancellation: TurnCancellation,
+    ) -> Box<dyn ProviderStream> {
+        Box::new(EndingStream {
+            cancellation,
+            ending: self.0,
+        })
+    }
+}
+
+struct EndingStream {
+    cancellation: TurnCancellation,
+    ending: RaceEnding,
+}
+
+impl ProviderStream for EndingStream {
+    fn into_events(self: Box<Self>) -> futures::stream::BoxStream<'static, ProviderEvent> {
+        let Self {
+            cancellation,
+            ending,
+        } = *self;
+        let mut polled = false;
+        futures::stream::poll_fn(move |_cx| {
+            if polled {
+                return Poll::Ready(None);
+            }
+            polled = true;
+            cancellation.cancel();
+            Poll::Ready(match ending {
+                RaceEnding::WithoutEvent => None,
+                RaceEnding::Failed => Some(ProviderEvent::Failed(ProviderError::IncompleteStream)),
+            })
+        })
+        .boxed()
+    }
+}
+
+fn run_ending_race(ending: RaceEnding) -> Vec<TurnEvent> {
+    let (input, _fake) = input(Vec::new());
+    let cancellation = TurnCancellation::new();
+    let (sender, mut receiver) = unbounded_channel();
+    runtime().block_on(agent::run(
+        input,
+        Arc::new(CancelWhileEnding(ending)),
+        cancellation,
+        sender,
+    ));
+
+    let mut events = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    events
+}
+
+fn assert_stopped_without_error(events: &[TurnEvent]) {
+    let ended: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Ended(end) => Some(*end),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, vec![TurnEnd::Stopped]);
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, TurnEvent::Error(_))),
+        "a stop must not emit an error card: {events:?}"
+    );
+}
+
+#[test]
+fn cancel_racing_a_stream_that_ends_without_an_event_stops_without_an_error() {
+    assert_stopped_without_error(&run_ending_race(RaceEnding::WithoutEvent));
+}
+
+#[test]
+fn cancel_racing_a_stream_that_ends_with_failed_stops_without_an_error() {
+    assert_stopped_without_error(&run_ending_race(RaceEnding::Failed));
 }
 
 proptest! {

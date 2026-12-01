@@ -386,6 +386,60 @@ mod tests {
     }
 
     #[test]
+    fn tool_specs_wire_the_typed_schemas_and_capabilities() {
+        let assist = tool_specs(Mode::Assist);
+        for (name, capability, schema) in [
+            (
+                "list_folder",
+                Capability::ReadListing,
+                canonical_schema::<ListFolderArgs>(),
+            ),
+            (
+                "stat",
+                Capability::ReadListing,
+                canonical_schema::<StatArgs>(),
+            ),
+            (
+                "read_file",
+                Capability::ReadContents,
+                canonical_schema::<ReadFileArgs>(),
+            ),
+            (
+                "find",
+                Capability::ReadListing,
+                canonical_schema::<FindArgs>(),
+            ),
+            (
+                "disk_space",
+                Capability::ReadListing,
+                canonical_schema::<DiskSpaceArgs>(),
+            ),
+            (
+                "search_text",
+                Capability::ReadContents,
+                canonical_schema::<SearchTextArgs>(),
+            ),
+            (
+                "summarize",
+                Capability::ReadListing,
+                canonical_schema::<SummarizeArgs>(),
+            ),
+            (
+                "propose_plan",
+                Capability::ModifyFiles,
+                canonical_schema::<ProposePlanArgs>(),
+            ),
+        ] {
+            let spec = assist
+                .iter()
+                .find(|spec| spec.name == name)
+                .expect("tool spec");
+            assert_eq!(spec.capability, capability, "{name} capability");
+            assert_eq!(spec.schema, schema, "{name} schema");
+        }
+    }
+
+    #[test]
     fn assist_offers_a_plan_and_plugin_mode_does_not() {
         let assist: Vec<String> = tool_specs(Mode::Assist)
             .into_iter()

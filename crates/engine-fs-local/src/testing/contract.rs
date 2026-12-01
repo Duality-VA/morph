@@ -11,6 +11,7 @@
 //! | Case | Needs |
 //! |---|---|
 //! | `roots_have_ids_kind_and_provider` | `controlled_roots` for exact counts |
+//! | `disk_space_reports_volume_and_clamps_free_bytes` | `supports_disk_space` |
 //! | `paging_covers_directory_exactly` | |
 //! | `paging_exact_multiple_has_no_empty_page` | |
 //! | `hidden_filter_fills_full_pages` | |
@@ -121,6 +122,8 @@ enum Need {
     Trash,
     /// The factory can inject a platform failure for the write-cleanup case.
     Faults,
+    /// The factory's platform implements `PlatformFs::disk_space`.
+    DiskSpace,
 }
 
 impl Need {
@@ -136,10 +139,11 @@ impl Need {
             Self::CrossDevice => "cross_device",
             Self::Trash => "trash",
             Self::Faults => "faults",
+            Self::DiskSpace => "disk_space",
         }
     }
 
-    fn is_met_by(self, capabilities: &Capabilities) -> bool {
+    fn is_met_by<F: FixtureFactory>(self, capabilities: &Capabilities, factory: &F) -> bool {
         match self {
             Self::Symlinks => capabilities.symlinks,
             Self::SymlinkTraversal => capabilities.symlink_traversal,
@@ -151,6 +155,7 @@ impl Need {
             Self::CrossDevice => capabilities.cross_device,
             Self::Trash => capabilities.trash,
             Self::Faults => capabilities.faults,
+            Self::DiskSpace => factory.supports_disk_space(),
         }
     }
 }
@@ -182,12 +187,21 @@ impl Runner {
     /// Runs `body` unless the factory lacks a capability in `needs`, in which
     /// case the case is recorded as skipped. A failure, or a panic from the
     /// factory or the platform, ends the suite with a panic that names `name`.
-    fn case(&mut self, name: &'static str, needs: &[Need], body: impl Future<Output = CaseResult>) {
-        if let Some(missing) = needs.iter().find(|n| !n.is_met_by(&self.capabilities)) {
+    fn case<F: FixtureFactory>(
+        &mut self,
+        factory: &F,
+        name: &'static str,
+        needs: &[Need],
+        body: impl Future<Output = CaseResult>,
+    ) {
+        if let Some(missing) = needs
+            .iter()
+            .find(|n| !n.is_met_by(&self.capabilities, factory))
+        {
             self.report.skip(
                 name,
                 format!(
-                    "the factory does not report the `{}` capability",
+                    "the factory does not support the `{}` capability",
                     missing.name()
                 ),
             );
@@ -205,7 +219,7 @@ impl Runner {
 /// identifier.
 macro_rules! case {
     ($runner:ident, $factory:ident, [$($need:expr),*], $name:ident) => {
-        $runner.case(stringify!($name), &[$($need),*], cases::$name($factory))
+        $runner.case($factory, stringify!($name), &[$($need),*], cases::$name($factory))
     };
 }
 
@@ -254,11 +268,18 @@ macro_rules! case {
 ///                 }
 ///             };
 ///         }
+///         for (path, space) in fixture.volumes() {
+///             builder = builder.volume(path, space.total, space.available);
+///         }
 ///         FixtureEnv::new(builder.build(), FakePlatform::root())
 ///     }
 ///
 ///     fn capabilities(&self) -> Capabilities {
 ///         Capabilities::all()
+///     }
+///
+///     fn supports_disk_space(&self) -> bool {
+///         true
 ///     }
 ///
 ///     fn apply(
@@ -641,6 +662,12 @@ pub fn run_contract_suite<F: FixtureFactory>(factory: &F) -> SuiteReport {
         [Need::Operations, Need::Faults],
         write_failures_clean_up_and_keep_old_bytes
     );
+    runner.case(
+        factory,
+        "disk_space_reports_volume_and_clamps_free_bytes",
+        &[Need::DiskSpace],
+        support::disk_space_reports_volume_and_clamps_free_bytes(factory),
+    );
 
     runner.report
 }
@@ -651,7 +678,7 @@ mod tests {
     use crate::testing::{FakePlatform, Fault, Fixture, FixtureChange, FixtureEnv, FixtureNode};
 
     /// Every case, in the order the suite runs them.
-    const ALL: [&str; 72] = [
+    const ALL: [&str; 73] = [
         "roots_have_ids_kind_and_provider",
         "paging_covers_directory_exactly",
         "paging_exact_multiple_has_no_empty_page",
@@ -724,10 +751,11 @@ mod tests {
         "write_enforces_the_one_mib_limit",
         "write_foreign_parent_never_reaches_the_platform",
         "write_failures_clean_up_and_keep_old_bytes",
+        "disk_space_reports_volume_and_clamps_free_bytes",
     ];
 
     /// The cases that need a capability.
-    const NEEDS_CAPABILITY: [&str; 57] = [
+    const NEEDS_CAPABILITY: [&str; 58] = [
         "symlinks_reported_not_followed",
         "denied_path_is_permission_denied",
         "identity_through_symlinked_dir_matches",
@@ -785,6 +813,7 @@ mod tests {
         "write_enforces_the_one_mib_limit",
         "write_foreign_parent_never_reaches_the_platform",
         "write_failures_clean_up_and_keep_old_bytes",
+        "disk_space_reports_volume_and_clamps_free_bytes",
     ];
 
     /// A factory over `FakePlatform` that reports the capabilities it is given.
@@ -796,6 +825,8 @@ mod tests {
         batch_sizes: Vec<usize>,
         /// Whether enumerated entries carry metadata.
         with_metadata: bool,
+        /// Whether the case that queries capacity runs.
+        supports_disk_space: bool,
     }
 
     impl FixtureFactory for Factory {
@@ -832,11 +863,20 @@ mod tests {
                     }
                 };
             }
+            if !self.ignore_fixture {
+                for (path, space) in fixture.volumes() {
+                    builder = builder.volume(path, space.total, space.available);
+                }
+            }
             FixtureEnv::new(builder.build(), FakePlatform::root())
         }
 
         fn capabilities(&self) -> Capabilities {
             self.capabilities
+        }
+
+        fn supports_disk_space(&self) -> bool {
+            self.supports_disk_space
         }
 
         fn apply(
@@ -859,6 +899,7 @@ mod tests {
             ignore_fixture: false,
             batch_sizes: Vec::new(),
             with_metadata: true,
+            supports_disk_space: true,
         }
     }
 
@@ -871,7 +912,9 @@ mod tests {
 
     #[test]
     fn a_missing_capability_skips_the_case_with_a_reason() {
-        let report = run_contract_suite(&factory(Capabilities::none()));
+        let mut limited = factory(Capabilities::none());
+        limited.supports_disk_space = false;
+        let report = run_contract_suite(&limited);
 
         let skipped: Vec<&str> = report.skipped.iter().map(|(name, _)| *name).collect();
         assert_eq!(skipped, NEEDS_CAPABILITY, "skipped cases, in run order");
