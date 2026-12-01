@@ -6,6 +6,7 @@
 
 mod support;
 
+mod boundary;
 mod clipboard_rules;
 mod diagnostics;
 mod fields;
@@ -33,6 +34,7 @@ mod scenario_recording;
 mod scenario_rename_new_folder;
 mod scenario_renamed_expanded;
 mod scenario_render_raises;
+mod selection;
 mod selection_rules;
 mod settings;
 mod startup;

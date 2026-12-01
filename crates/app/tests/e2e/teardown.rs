@@ -21,10 +21,11 @@ use crate::support::{fake_path, fixtures};
 #[test]
 fn teardown_ends_within_five_seconds_with_a_hung_worker_and_a_held_operation() {
     let module = fixtures::slow_root().join("slow-render").join("slow.lua");
-    // The read limit is left far above the teardown deadline, so the worker
-    // stays blocked instead of timing out (Requirement 14.4).
+    // The read limit is left far above the wait and teardown deadlines, so the
+    // worker stays blocked instead of timing out (Requirement 14.4). Twelve
+    // seconds outlasts the 5 s wait plus the 5 s teardown budget with slack.
     bounded_read_hooks::set_limit(Duration::from_secs(60));
-    bounded_read_hooks::hang_on(&module, Duration::from_secs(4));
+    bounded_read_hooks::hang_on(&module, Duration::from_secs(12));
 
     let base = FakePlatform::builder()
         .dir("home")
@@ -57,8 +58,6 @@ fn teardown_ends_within_five_seconds_with_a_hung_worker_and_a_held_operation() {
         gated.gate().wait_for_waiter(Duration::from_secs(2)),
         "the operation reached the blocked read"
     );
-    // Give the plugin worker time to enter its hung `require` read.
-    std::thread::sleep(Duration::from_millis(300));
     assert!(
         driver.state().running.is_some(),
         "an operation is still running"
@@ -79,6 +78,16 @@ fn teardown_ends_within_five_seconds_with_a_hung_worker_and_a_held_operation() {
             },
         },
     ));
+
+    // Wait until the worker is inside its hung `require` read. The driver has
+    // to keep pumping messages here: the render is requested by a plugin
+    // response, which can arrive after the progress `send` has settled. A bare
+    // spin left that response unread under full-suite load, so the worker never
+    // entered the read and teardown had nothing to detach.
+    let entered = driver.wait_until_within(Duration::from_secs(5), |_| {
+        bounded_read_hooks::hangs_started() > 0
+    });
+    assert!(entered, "the worker never entered its hung read");
 
     let commands = teardown::begin(driver.state_mut());
     driver.run_commands(commands);

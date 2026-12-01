@@ -1,0 +1,27 @@
+{
+  "columns": [
+    {
+      "align": "start",
+      "field": "name",
+      "width": 3
+    },
+    {
+      "align": "end",
+      "field": "size",
+      "width": 1
+    },
+    {
+      "align": "start",
+      "field": "kind",
+      "label": "Type",
+      "width": 1
+    },
+    {
+      "align": "start",
+      "field": "modified",
+      "width": 1
+    }
+  ],
+  "folders_first": true,
+  "type": "table"
+}

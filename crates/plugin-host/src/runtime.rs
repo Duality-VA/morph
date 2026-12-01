@@ -81,6 +81,14 @@ pub struct RuntimeConfig {
     /// Overrides the 100 ms render spacing. Only with `test-hooks`.
     #[cfg(feature = "test-hooks")]
     pub test_render_spacing: Option<std::time::Duration>,
+    /// Multiplies every Phase's wall-clock limit. Only with `test-hooks`.
+    ///
+    /// A test that does real work under a Phase budget is otherwise racing a
+    /// bound meant for release builds: building 5,000 nodes fills 33 ms of the
+    /// 50 ms `render` budget in a debug build, so a loaded machine rejects the
+    /// call by time before the definition budget can reject it.
+    #[cfg(feature = "test-hooks")]
+    pub test_wall_clock_scale: Option<u32>,
 }
 
 impl std::fmt::Debug for RuntimeConfig {
@@ -223,6 +231,7 @@ pub(crate) struct TestConfig {
     #[cfg(feature = "test-hooks")]
     pub(crate) fault: Option<TestFault>,
     pub(crate) render_spacing: Option<std::time::Duration>,
+    pub(crate) wall_clock_scale: Option<u32>,
 }
 
 struct PluginMeta {
@@ -825,6 +834,7 @@ fn test_config(config: &RuntimeConfig, plugin: &PluginId) -> TestConfig {
             hooks: config.test_hooks,
             fault: config.test_faults.get(plugin.as_str()).copied(),
             render_spacing: config.test_render_spacing,
+            wall_clock_scale: config.test_wall_clock_scale,
         }
     }
     #[cfg(not(feature = "test-hooks"))]
@@ -833,6 +843,7 @@ fn test_config(config: &RuntimeConfig, plugin: &PluginId) -> TestConfig {
         TestConfig {
             hooks: false,
             render_spacing: None,
+            wall_clock_scale: None,
         }
     }
 }

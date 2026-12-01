@@ -1,0 +1,34 @@
+{
+  "1": {
+    "1": {
+      "label": "by tag",
+      "on_press": {
+        "by": "tag",
+        "type": "group"
+      },
+      "style": "secondary",
+      "type": "button"
+    },
+    "2": {
+      "label": "no grouping",
+      "on_press": {
+        "by": "none",
+        "type": "group"
+      },
+      "style": "primary",
+      "type": "button"
+    },
+    "align": "start",
+    "type": "row"
+  },
+  "2": {
+    "badges": "fields.tags",
+    "folders_first": true,
+    "subtitle": "fields.excerpt",
+    "tile": "md",
+    "title": "fields.title",
+    "type": "grid"
+  },
+  "align": "start",
+  "type": "column"
+}

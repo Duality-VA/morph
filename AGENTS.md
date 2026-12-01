@@ -9,6 +9,9 @@
   **before running Windows tests** or touching `tests/windows/` or `tests/vm/`: how
   Windows tests reach the developer's Windows machine through `hc`, the Recycle Bin
   test group, and the QEMU VM fallback with its invariants. Do not rebuild the VM.
+- [Property-test evidence](docs/references/property-test-evidence.md) — the property
+  test from MOR-17 to MOR-25 that caught a defect the unit tests missed, with the
+  shrunk input and fixing commit, plus the candidates that remain unconfirmed.
 
 ## Windows tests
 

@@ -2,7 +2,7 @@
 
 > The file explorer where every view is a plugin — including the default one.
 
-- **Status:** Early development — the application shell runs; the folder views and the default explorer plugin are still in progress.
+- **Status:** Early development — the application shell runs; the two shipped plugins (`default-explorer` and `notes`) work in the automated tests on Windows and Linux; the manual window run is not observed yet.
 
 ---
 
@@ -162,36 +162,52 @@ These will be resolved in the technical specifications as they are written:
 
 ## Project status
 
-**Current phase:** documentation and architecture baseline.
+The application shell, the plugin runtime, the view-model layer and the view
+templates are in place, and two Lua plugins ship with the project:
+[`default-explorer`](plugins/default-explorer/README.md) — the Details, Tree and
+Icons views — and [`notes`](plugins/notes/README.md) — a Cards view for Markdown
+notes, with a front-matter scraper and by-tag grouping.
 
-- [x] Agree on the product vision and architecture
-- [x] Create the initial README and agent documentation
-- [x] Write the engine core specification
-- [x] Initialize the Cargo workspace and crate skeletons
-- [x] Add the Nix flake and Makefile build scaffolding
-- [ ] Write the view and plugin specifications
-- [ ] Write the task breakdown
-- [ ] Scaffold the Rust/Iced application
-- [ ] Implement the Lua plugin runtime and plugin API
-- [ ] Ship the default explorer as a plugin
-- [ ] Add additional views and validate extensibility
-- [ ] Test, polish, and prepare the demo
+Automated tests on Windows and Linux observe the plugin loading, the three
+default-explorer views, the notes selection and cards, the scans, the goldens, and the
+boundary and selection flows. No window Acceptance_Run has been recorded for this
+change, so a capability is marked working only where a test or a run observed it.
+
+| Capability | Status |
+|---|---|
+| Opening a folder and listing its files in Details, Tree and Icons (`default-explorer`) | Working in the automated tests (Windows and Linux); the window run is not observed |
+| Automatic switch to the notes Cards view when at least half of a folder is Markdown | Working for an all-Markdown and a half-Markdown folder in the automated tests (Windows and Linux) |
+| Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows and Linux) |
+| Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows and Linux) for the fixture views; the manual run in the four shipped views is not recorded |
+
+Platforms observed for this change: Windows (1533 automated tests, 0 failures) and
+Linux (1541, 0 failures), both through the full workspace suite. No manual window
+Acceptance_Run has been recorded yet, so the POC acceptance steps that need a person
+at the window — Requirements 28.1, 28.3, 28.5–28.11 and 28.16 — are **not claimed**
+here, and the story is not marked accepted until they are recorded.
+
+Not part of this change: the timeline plugin, the demo video, the GitHub mirror and
+the submission write-up.
 
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — guidance and reference links for AI agents working in this repository
 - [Engine specification](docs/specs/engine.md) — core filesystem data layer for Linux and Windows
+- [Plugin specification](docs/specs/plugin.md) — plugin packages, the Public_API, the Sandbox and the budgets
+- [Default explorer plugin](plugins/default-explorer/README.md) — the three shipped default views
+- [Notes plugin](plugins/notes/README.md) — the Cards view and its front-matter scraper
 - [Project structure reference](docs/references/project-structure.md) — base workspace and folder layout
 - [docs/references/](docs/references/) — project references and supporting material, populated as development progresses
-- `idea1.md` — an earlier exploratory draft kept locally for context; where it conflicts with this README, this README takes precedence
+- `idea1.md` (not committed) — an earlier exploratory draft; where it conflicts with this README, this README takes precedence
 
 Documentation and specifications will be added incrementally as the project develops.
 
 ## Getting started
 
-Morph is a Rust workspace and builds from a clean checkout with `cargo`. The window
-currently opens with a loading frame; the folder listing and views arrive with the
-remaining shell and plugin work.
+Morph is a Rust workspace and builds from a clean checkout with `cargo`. The launch
+command for the shipped plugins is `cargo run -p morph` in the debug profile: a debug
+build searches the repository's `plugins/` directory, so `default-explorer` and
+`notes` load without a copy step.
 
 ### Prerequisites
 
@@ -238,6 +254,15 @@ cargo run -p morph
 (`morph.exe` on Windows). `make test` runs the workspace tests; on Windows use
 `cargo test --workspace`.
 
+### Performance check
+
+The 10,000-entry performance checks are `#[ignore]` so that a normal test run skips
+them, and they are meaningful only in a release profile. Run the scoped command:
+
+```bash
+cargo test --release -p morph --test shipped_performance -- --ignored
+```
+
 ### Where plugins are looked up
 
 Morph searches these directories in order and keeps the first plugin it finds for a
@@ -245,9 +270,20 @@ given id:
 
 1. `plugins/` next to the executable — `target/debug/plugins` for a local debug
    build, or `<install dir>/plugins` for a packaged one.
-2. The repository's `plugins/` directory, in development builds only.
+2. The repository's `plugins/` directory, in debug builds only.
 3. The per-user plugin directory: `~/.config/morph/plugins` on Linux,
    `%APPDATA%\morph\plugins` on Windows.
+
+### Known limitations
+
+Release builds (`cargo build --release -p morph`) and `make package` contain no
+shipped plugins. The repository's `plugins/` directory is searched in debug builds
+only (`crates/app/src/config.rs`), and a package holds only the binary. Such a build
+finds `default-explorer` and `notes` only when a `plugins/` directory sits beside the
+executable or they are installed in the per-user `plugins/` directory beside
+`settings.toml`. Adding a copy step is not part of this change: Requirement 29.7 puts
+it out of scope, and the acceptance decision is recorded in the
+[completion report](docs/references/mor-26-completion-report.md).
 
 ### Settings
 
