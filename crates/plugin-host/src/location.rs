@@ -802,7 +802,7 @@ impl Runtime {
     /// Replies for an ended Location_Session or View_Instance are ignored, and
     /// so is every reply from a worker generation that was replaced at runtime.
     pub fn observe(&mut self, response: &Response) -> Vec<LocationEvent> {
-        if self.response_is_stale(&response.plugin, response.seq) {
+        if self.response_is_stale(&response.plugin, response.slot, response.seq) {
             return Vec::new();
         }
         if self.take_addition(&response.plugin, response.seq) {
@@ -1048,7 +1048,7 @@ impl Runtime {
         }
     }
 
-    fn rescore_plugin(&mut self, plugin: &PluginId) -> Vec<LocationEvent> {
+    pub(crate) fn rescore_plugin(&mut self, plugin: &PluginId) -> Vec<LocationEvent> {
         let Some(session) = self.location.session.as_ref() else {
             return Vec::new();
         };
@@ -1104,7 +1104,7 @@ impl Runtime {
         Vec::new()
     }
 
-    fn decide(&mut self) -> Vec<LocationEvent> {
+    pub(crate) fn decide(&mut self) -> Vec<LocationEvent> {
         let Some(session) = self.location.session.as_ref() else {
             return Vec::new();
         };

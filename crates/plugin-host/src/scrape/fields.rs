@@ -8,9 +8,9 @@ use super::{ScrapedFields, ScrapedValue};
 use crate::convert::source::{KeyShape, Shape, Source};
 
 /// The largest accepted `text` or `list` item.
-pub(crate) const TEXT_LIMIT: usize = 1_024;
+pub(crate) const TEXT_LIMIT: usize = crate::limits::FIELD_TEXT_BYTES;
 /// The most items a `list` may hold.
-pub(crate) const LIST_LIMIT: usize = 32;
+pub(crate) const LIST_LIMIT: usize = crate::limits::FIELD_LIST_ITEMS;
 
 /// Why one returned key was dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

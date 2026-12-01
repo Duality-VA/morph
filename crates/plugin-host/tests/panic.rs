@@ -181,6 +181,7 @@ fn start_cannot_hang_when_a_worker_dies_before_the_loop() {
     faults.insert("exit-before".to_owned(), TestFault::ExitBeforeLoop);
     let config = RuntimeConfig {
         plugin_roots: vec![root],
+        user_root: None,
         fs: None,
         zone: None,
         test_hooks: true,

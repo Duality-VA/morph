@@ -33,6 +33,7 @@ pub mod error;
 mod fmt_api;
 mod fs_api;
 mod instance;
+pub mod limits;
 pub mod location;
 pub mod manifest;
 mod model;
@@ -72,8 +73,8 @@ pub use protocol::{
     Seq, SkipReason, StateChange, UpdateRequest,
 };
 pub use runtime::{
-    FsAccess, JoinOutcome, JoinRecord, LoadStatus, PluginInfo, Responses, Runtime, RuntimeConfig,
-    ShutdownReport,
+    FsAccess, JoinOutcome, JoinRecord, LoadStatus, PluginInfo, PluginSource, Responses, Runtime,
+    RuntimeConfig, ShutdownReport,
 };
 #[cfg(feature = "test-hooks")]
 pub use runtime::{

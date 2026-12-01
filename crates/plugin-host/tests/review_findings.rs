@@ -514,6 +514,7 @@ fn a_view_is_not_chosen_while_another_plugin_is_pending() {
     // other plugin is still pending: no view may be chosen yet.
     let error = Response {
         plugin: bad.plugin.clone(),
+        slot: plugin_host::protocol::Slot::Saved,
         seq: bad.seq,
         result: Err(RuntimeError::Protocol {
             plugin: bad.plugin.clone(),

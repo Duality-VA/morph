@@ -18,12 +18,12 @@ use crate::sandbox::SandboxContext;
 use crate::session::{IdTable, SessionId};
 
 /// `fs.list` hides the engine's cursor behind these tokens (B-19).
-const DEFAULT_LIMIT: i64 = 500;
-const MAX_LIMIT: i64 = 1_000;
+const DEFAULT_LIMIT: i64 = crate::limits::FS_LIST_DEFAULT_LIMIT;
+const MAX_LIMIT: i64 = crate::limits::FS_LIST_MAX_LIMIT;
 /// One `fs.read` call may ask for at most this many bytes (requirement 12.4).
-const MAX_READ_BYTES: i64 = 1024 * 1024;
+const MAX_READ_BYTES: i64 = crate::limits::FS_READ_MAX_BYTES;
 /// How long one Fs_Api call may block its worker (requirement 10.10).
-const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+const CALL_TIMEOUT: Duration = Duration::from_millis(crate::limits::FS_CALL_TIMEOUT_MS);
 
 /// Installs the locked `fs` table.
 pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {

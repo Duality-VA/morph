@@ -17,11 +17,11 @@ use super::path::ElementPath;
 use super::source::{KeyShape, Shape, Source};
 
 /// The most Elements one Definition may hold (Requirement 13.1).
-pub(crate) const ELEMENT_LIMIT: usize = 5_000;
+pub(crate) const ELEMENT_LIMIT: usize = crate::limits::DEFINITION_MAX_NODES;
 /// The deepest level an Element may sit at; the root is level 1 (Requirement 13.2).
-pub(crate) const DEPTH_LIMIT: usize = 32;
+pub(crate) const DEPTH_LIMIT: usize = crate::limits::DEFINITION_MAX_DEPTH;
 /// The largest string property, column label, option value, group id or member id.
-pub(crate) const STRING_LIMIT: usize = 4_096;
+pub(crate) const STRING_LIMIT: usize = crate::limits::DEFINITION_TEXT_BYTES;
 
 /// Why a warning was recorded. The variants are stable identifiers: the
 /// variable part of a warning (the value found, the size) travels in

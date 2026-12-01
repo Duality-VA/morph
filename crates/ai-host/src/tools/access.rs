@@ -343,9 +343,8 @@ fn decode_project(
         }
         "set_manifest" => {
             let args: SetManifestArgs = decode_args(arguments)?;
-            let manifest = PluginPath::try_from("plugin.toml".to_owned()).map_err(|message| {
-                ToolInputError::InvalidArguments { message }
-            })?;
+            let manifest = PluginPath::try_from("plugin.toml".to_owned())
+                .map_err(|message| ToolInputError::InvalidArguments { message })?;
             let targets = under_draft(&manifest);
             return Ok(Call::Project {
                 access: edit(targets, open_root, true),

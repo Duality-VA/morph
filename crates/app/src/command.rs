@@ -500,6 +500,7 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 .spawn(move || {
                     let config = RuntimeConfig {
                         plugin_roots: crate::config::plugin_directories(&roots, &user_plugins),
+                        user_root: Some(user_plugins.clone()),
                         fs: Some(FsAccess { vfs, handle }),
                         ..RuntimeConfig::default()
                     };

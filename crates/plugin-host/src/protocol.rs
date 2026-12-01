@@ -240,11 +240,28 @@ pub enum SkipReason {
     NoUpdate,
 }
 
-/// One answer from a worker.
-#[derive(Debug)]
+/// Which worker slot a response comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Slot {
+    /// The Saved_Plugin's worker.
+    #[default]
+    Saved,
+    /// The Draft_Plugin's worker.
+    Draft,
+    /// A one-shot Preview_Worker.
+    Preview,
+}
+
+/// A plugin id and the slot whose worker carries the message.
+pub(crate) type PluginKey = (PluginId, Slot);
+
+/// One reply or typed error from a worker.
+#[derive(Clone, Debug)]
 pub struct Response {
     /// The plugin that answered.
     pub plugin: PluginId,
+    /// The slot whose worker answered.
+    pub slot: Slot,
     /// The request's sequence number.
     pub seq: Seq,
     /// The reply or the typed error.

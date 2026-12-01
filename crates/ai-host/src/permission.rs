@@ -274,9 +274,11 @@ impl PermissionGate {
                 if access.needs_project && access.project_root.is_none() {
                     return refusal(NO_PROJECT);
                 }
-                if let Some(target) = access.project_root.as_ref().and_then(|root| {
-                    access.targets.iter().find(|target| !target.is_within(root))
-                }) {
+                if let Some(target) = access
+                    .project_root
+                    .as_ref()
+                    .and_then(|root| access.targets.iter().find(|target| !target.is_within(root)))
+                {
                     return refusal(&format!(
                         "Path not allowed in a plugin: {}",
                         target.display()

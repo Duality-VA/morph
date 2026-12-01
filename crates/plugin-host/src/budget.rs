@@ -14,16 +14,17 @@ use std::time::{Duration, Instant};
 use mlua::{HookTriggers, Lua, VmState};
 
 /// The Lua memory limit for one plugin (`plugin.md` §14).
-pub(crate) const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MEMORY_LIMIT_BYTES: usize = crate::limits::LUA_MEMORY_BYTES;
 
 /// How often the instruction hook fires.
 pub(crate) const HOOK_INTERVAL: u32 = 10_000;
 
 /// The time one `update` or `scrape.run` call may spend blocked in `fs.*`.
-pub(crate) const FS_TOTAL_LIMIT: Duration = Duration::from_secs(2);
+pub(crate) const FS_TOTAL_LIMIT: Duration =
+    Duration::from_millis(crate::limits::FS_CALL_TIMEOUT_MS);
 
 /// The bytes one `run` call may read through `fs.read` in total.
-pub(crate) const READ_TOTAL_LIMIT: u64 = 4 * 1024 * 1024;
+pub(crate) const READ_TOTAL_LIMIT: u64 = crate::limits::SCRAPE_READ_BUDGET_BYTES;
 
 /// The plugin entry point being executed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

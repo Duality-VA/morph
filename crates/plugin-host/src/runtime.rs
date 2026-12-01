@@ -16,6 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::diagnostics::{Diagnostic, DiagnosticStore, Severity};
 use crate::discovery::{PreparedPlugin, discover};
 use crate::error::RuntimeError;
+use crate::location::LocationEvent;
 use crate::manifest::{Manifest, PluginId};
 use crate::protocol::{Envelope, Message, Request, Response, Seq};
 use crate::view::ViewInfo;
@@ -62,6 +63,8 @@ impl std::fmt::Debug for FsAccess {
 pub struct RuntimeConfig {
     /// Ordered plugin roots; earlier roots win on duplicate ids.
     pub plugin_roots: Vec<PathBuf>,
+    /// The User_Plugin_Directory, when the Shell has one (Requirement 12.8).
+    pub user_root: Option<PathBuf>,
     /// Filesystem access for `fs.*`; `None` makes every call return `Unsupported`.
     pub fs: Option<FsAccess>,
     /// The zone `fmt.date` formats in. `None` means UTC.
@@ -124,6 +127,20 @@ pub struct PluginInfo {
     pub dir: PathBuf,
     /// The current load state.
     pub status: LoadStatus,
+    /// Where the plugin's directory of origin lies (Requirement 12.8).
+    pub source: PluginSource,
+}
+
+/// Where a registered plugin comes from (Requirement 12.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluginSource {
+    /// Found in a Plugin_Directory other than the User_Plugin_Directory;
+    /// read-only.
+    Bundled,
+    /// Its directory lies directly inside `RuntimeConfig::user_root`.
+    User,
+    /// Added at runtime from any other directory (tests, development).
+    Runtime,
 }
 
 /// The result of joining one worker.
@@ -206,7 +223,7 @@ pub(crate) struct Shared {
 
 /// The default Data cap: 100,000 entries, about 42 MiB of Lua state at the
 /// measured 442–460 bytes per entry, leaving room for plugin state.
-pub(crate) const DATA_ENTRY_CAP: usize = 100_000;
+pub(crate) const DATA_ENTRY_CAP: usize = crate::limits::DATA_MAX_ENTRIES;
 
 /// The configured Data entry cap, test-overridable with `test-hooks`.
 fn data_entry_cap(config: &RuntimeConfig) -> usize {
@@ -243,6 +260,7 @@ struct PluginMeta {
     dir: PathBuf,
     test: TestConfig,
     origin: PluginOrigin,
+    source: PluginSource,
 }
 
 /// Where a plugin entered the runtime.
@@ -254,8 +272,22 @@ pub(crate) enum PluginOrigin {
     Runtime,
 }
 
-/// What [`Runtime::add_plugin`] does with an id that is already registered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The source of a plugin directory, derived without a filesystem call.
+fn source_for(
+    dir: &std::path::Path,
+    user_root: Option<&std::path::Path>,
+    runtime: bool,
+) -> PluginSource {
+    if user_root.is_some_and(|root| dir.parent() == Some(root)) {
+        PluginSource::User
+    } else if runtime {
+        PluginSource::Runtime
+    } else {
+        PluginSource::Bundled
+    }
+}
+
+/// What [`Runtime::add_plugin`] does with an id that is already registered.#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DuplicateDecision {
     /// The id is free.
     Accept,
@@ -303,14 +335,14 @@ pub struct Runtime {
     /// The configuration this runtime started with, reused for added plugins.
     config: RuntimeConfig,
     responses: UnboundedSender<Response>,
-    seqs: BTreeMap<PluginId, u64>,
+    seqs: BTreeMap<crate::protocol::PluginKey, u64>,
     /// The outstanding `Load` Sequence_Number of each runtime-added plugin.
     additions: BTreeMap<PluginId, Seq>,
     /// The highest sequence number that belongs to a retired generation.
     ///
     /// Any response at or below this watermark was issued to a worker that is
     /// no longer current, so it is ignored.
-    stale: BTreeMap<PluginId, u64>,
+    stale: BTreeMap<crate::protocol::PluginKey, u64>,
     pub(crate) instances: crate::instance::InstanceIds,
     pub(crate) pending: BTreeMap<(PluginId, Seq), crate::location::Pending>,
     pub(crate) scrape_cache: crate::scrape::cache::ScrapeCache,
@@ -348,6 +380,7 @@ impl Runtime {
             }
             plugins.push(PluginMeta {
                 manifest: discovered.manifest,
+                source: source_for(&discovered.dir, config.user_root.as_deref(), false),
                 dir: discovered.dir,
                 test: test_config(&config, &id),
                 origin: PluginOrigin::Startup,
@@ -381,7 +414,7 @@ impl Runtime {
 
         for meta in &plugins {
             let id = meta.manifest.id().clone();
-            seqs.insert(id.clone(), 0);
+            seqs.insert((id.clone(), crate::protocol::Slot::Saved), 0);
             shared
                 .generations
                 .lock()
@@ -397,6 +430,7 @@ impl Runtime {
                 SpawnOptions {
                     test,
                     generation: 0,
+                    slot: crate::protocol::Slot::Saved,
                 },
             ) {
                 Ok((sender, join)) => {
@@ -483,16 +517,19 @@ impl Runtime {
             .find(|meta| meta.manifest.id() == &id)
         {
             meta.manifest = plugin.manifest;
+            meta.source = source_for(&plugin.dir, self.config.user_root.as_deref(), true);
             meta.dir = plugin.dir;
             meta.test = test;
         } else {
             self.plugins.push(PluginMeta {
                 manifest: plugin.manifest,
+                source: source_for(&plugin.dir, self.config.user_root.as_deref(), true),
                 dir: plugin.dir,
                 test,
                 origin: PluginOrigin::Runtime,
             });
-            self.seqs.insert(id.clone(), 0);
+            self.seqs
+                .insert((id.clone(), crate::protocol::Slot::Saved), 0);
             self.shared
                 .generations
                 .lock()
@@ -518,7 +555,11 @@ impl Runtime {
             entry,
             Arc::clone(&self.shared),
             self.responses.clone(),
-            SpawnOptions { test, generation },
+            SpawnOptions {
+                test,
+                generation,
+                slot: crate::protocol::Slot::Saved,
+            },
         ) {
             Ok(spawned) => spawned,
             Err(error) => {
@@ -540,6 +581,114 @@ impl Runtime {
         let seq = self.send(&id, Request::Load)?;
         self.additions.insert(id, seq);
         Ok(seq)
+    }
+
+    /// Replaces the registered plugin of `plugin`'s id with a new worker
+    /// generation, whatever its status (Requirement 12.4).
+    ///
+    /// Refuses a Bundled plugin and an unknown id. The load result arrives as
+    /// `LocationEvent::PluginAdded`.
+    pub fn replace_plugin(&mut self, plugin: PreparedPlugin) -> Result<Seq, RuntimeError> {
+        let id = plugin.manifest.id().clone();
+        let Some(index) = self
+            .plugins
+            .iter()
+            .position(|meta| meta.manifest.id() == &id)
+        else {
+            return Err(protocol(&id, "unknown plugin"));
+        };
+        if self.plugins[index].source == PluginSource::Bundled {
+            return Err(protocol(&id, "a bundled plugin cannot be replaced"));
+        }
+        self.retire(&id);
+        self.bump_generation(&id);
+        let test = test_config(&self.config, &id);
+        {
+            let meta = &mut self.plugins[index];
+            meta.manifest = plugin.manifest;
+            meta.source = source_for(&plugin.dir, self.config.user_root.as_deref(), true);
+            meta.dir = plugin.dir;
+            meta.test = test;
+        }
+        self.register_diagnostics(&id, &plugin.warnings);
+        let meta = &self.plugins[index];
+        let dir = meta.dir.clone();
+        let entry = meta.manifest.entry().to_owned();
+        let test = meta.test;
+        let generation = self.generation(&id);
+        self.set_status(&id, LoadStatus::Loading);
+        let (sender, join) = match worker::spawn(
+            id.clone(),
+            dir,
+            entry,
+            Arc::clone(&self.shared),
+            self.responses.clone(),
+            SpawnOptions {
+                test,
+                generation,
+                slot: crate::protocol::Slot::Saved,
+            },
+        ) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                mark_failed(
+                    &self.shared,
+                    &id,
+                    format!("cannot spawn the worker: {error}"),
+                );
+                return Err(protocol(&id, format!("cannot spawn the worker: {error}")));
+            }
+        };
+        self.workers.insert(
+            id.clone(),
+            Worker {
+                sender,
+                join: Some(join),
+            },
+        );
+        let seq = self.send(&id, Request::Load)?;
+        self.additions.insert(id, seq);
+        Ok(seq)
+    }
+
+    /// Stops and unregisters a User or Runtime plugin (Requirement 12.5).
+    ///
+    /// Refuses a Bundled plugin. The returned events carry the updated offered
+    /// list, with the plugin.md §8 step 3 fallback when the active view
+    /// disappears.
+    pub fn remove_plugin(&mut self, plugin: &PluginId) -> Result<Vec<LocationEvent>, RuntimeError> {
+        let Some(index) = self
+            .plugins
+            .iter()
+            .position(|meta| meta.manifest.id() == plugin)
+        else {
+            return Err(protocol(plugin, "unknown plugin"));
+        };
+        if self.plugins[index].source == PluginSource::Bundled {
+            return Err(protocol(plugin, "a bundled plugin cannot be removed"));
+        }
+        self.retire(plugin);
+        self.bump_generation(plugin);
+        self.plugins.remove(index);
+        self.shared
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin);
+        self.shared
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin);
+        {
+            let mut scrapers = self
+                .shared
+                .scrapers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            scrapers.retain(|address, _| address.plugin() != plugin);
+        }
+        Ok(self.rescore_plugin(plugin))
     }
 
     /// Records a prepared plugin's unknown-key warnings.
@@ -571,14 +720,18 @@ impl Runtime {
     /// ignored from now on.
     fn retire(&mut self, plugin: &PluginId) {
         if let Some(mut worker) = self.workers.remove(plugin) {
-            let counter = self.seqs.entry(plugin.clone()).or_insert(0);
+            let counter = self
+                .seqs
+                .entry((plugin.clone(), crate::protocol::Slot::Saved))
+                .or_insert(0);
             *counter += 1;
             let seq = Seq::new(*counter);
             let _ = worker.sender.send(Message::Request(Envelope {
                 seq,
                 request: Request::Shutdown,
             }));
-            self.stale.insert(plugin.clone(), seq.get());
+            self.stale
+                .insert((plugin.clone(), crate::protocol::Slot::Saved), seq.get());
             if let Some(join) = worker.join.take() {
                 self.retired.push(RetiredWorker {
                     plugin: plugin.clone(),
@@ -615,9 +768,14 @@ impl Runtime {
     }
 
     /// Whether `seq` belongs to the current generation of `plugin`.
-    pub(crate) fn response_is_stale(&self, plugin: &PluginId, seq: Seq) -> bool {
+    pub(crate) fn response_is_stale(
+        &self,
+        plugin: &PluginId,
+        slot: crate::protocol::Slot,
+        seq: Seq,
+    ) -> bool {
         self.stale
-            .get(plugin)
+            .get(&(plugin.clone(), slot))
             .is_some_and(|watermark| seq.get() <= *watermark)
     }
 
@@ -675,13 +833,24 @@ impl Runtime {
                     manifest: meta.manifest.clone(),
                     dir: meta.dir.clone(),
                     status,
+                    source: meta.source,
                 }
             })
             .collect()
     }
 
-    /// Assigns the next sequence number and queues `request`.
+    /// Assigns the next sequence number and queues `request` for the saved slot.
     pub fn send(&mut self, plugin: &PluginId, request: Request) -> Result<Seq, RuntimeError> {
+        self.send_slot(plugin, crate::protocol::Slot::Saved, request)
+    }
+
+    /// Assigns the next sequence number for `slot` and queues `request`.
+    pub(crate) fn send_slot(
+        &mut self,
+        plugin: &PluginId,
+        slot: crate::protocol::Slot,
+        request: Request,
+    ) -> Result<Seq, RuntimeError> {
         let Some(worker) = self.workers.get(plugin) else {
             return Err(protocol(plugin, "unknown plugin"));
         };
@@ -692,7 +861,7 @@ impl Runtime {
             return Err(protocol(plugin, "worker has stopped"));
         }
 
-        let counter = self.seqs.entry(plugin.clone()).or_insert(0);
+        let counter = self.seqs.entry((plugin.clone(), slot)).or_insert(0);
         *counter += 1;
         let seq = Seq::new(*counter);
         worker
@@ -977,7 +1146,11 @@ impl Runtime {
             entry,
             Arc::clone(&self.shared),
             self.responses.clone(),
-            SpawnOptions { test, generation },
+            SpawnOptions {
+                test,
+                generation,
+                slot: crate::protocol::Slot::Saved,
+            },
         )
         .map_err(|error| protocol(plugin, format!("cannot respawn the worker: {error}")))?;
 
@@ -1052,7 +1225,10 @@ impl Runtime {
             if worker.join.as_ref().is_some_and(JoinHandle::is_finished) {
                 continue;
             }
-            let counter = self.seqs.entry(id.clone()).or_insert(0);
+            let counter = self
+                .seqs
+                .entry((id.clone(), crate::protocol::Slot::Saved))
+                .or_insert(0);
             *counter += 1;
             let _ = worker.sender.send(Message::Request(Envelope {
                 seq: Seq::new(*counter),

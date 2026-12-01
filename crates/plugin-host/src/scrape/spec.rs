@@ -71,9 +71,10 @@ pub(crate) fn validate(scrape: &Table) -> Result<ScrapeDeclaration, String> {
             return Err(format!("`fields` declares {name:?} twice"));
         }
     }
-    if fields.is_empty() || fields.len() > 16 {
+    if fields.is_empty() || fields.len() > crate::limits::VIEW_MAX_FIELDS {
         return Err(format!(
-            "`fields` must declare 1 to 16 fields, found {}",
+            "`fields` must declare 1 to {} fields, found {}",
+            crate::limits::VIEW_MAX_FIELDS,
             fields.len()
         ));
     }

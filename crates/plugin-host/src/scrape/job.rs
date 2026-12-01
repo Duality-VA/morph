@@ -12,7 +12,7 @@ pub(crate) const BATCH_SIZE: usize = 25;
 /// Consecutive `run` failures that stop a job.
 pub(crate) const FAILURE_LIMIT: u8 = 20;
 /// The most `run` calls one job makes.
-pub(crate) const RUN_LIMIT: u32 = 5_000;
+pub(crate) const RUN_LIMIT: u32 = crate::limits::SCRAPE_MAX_ENTRIES;
 
 /// The scrape work of one View_Instance.
 #[derive(Debug, Default)]

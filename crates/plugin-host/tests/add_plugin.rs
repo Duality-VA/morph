@@ -459,6 +459,7 @@ fn a_stale_generation_cannot_overwrite_the_replacement() {
     // A late response from the retired generation is ignored entirely.
     let stale = Response {
         plugin: broken.clone(),
+        slot: plugin_host::protocol::Slot::Saved,
         seq: stale_seq,
         result: Err(RuntimeError::Load {
             plugin: broken.clone(),

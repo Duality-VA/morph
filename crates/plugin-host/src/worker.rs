@@ -43,6 +43,8 @@ pub(crate) struct SpawnOptions {
     pub(crate) test: TestConfig,
     /// The worker's generation; an older generation must not write shared state.
     pub(crate) generation: u64,
+    /// Which slot's responses this worker sends.
+    pub(crate) slot: crate::protocol::Slot,
 }
 
 pub(crate) fn spawn(
@@ -237,6 +239,7 @@ fn run(
         for superseded in crate::schedule::collapse_renders(&mut queue) {
             let _ = responses.send(Response {
                 plugin: plugin.clone(),
+                slot: options.slot,
                 seq: superseded.envelope.seq,
                 result: Ok(Reply::Skipped {
                     reason: SkipReason::Superseded,
@@ -258,6 +261,7 @@ fn run(
         {
             let _ = responses.send(Response {
                 plugin: plugin.clone(),
+                slot: options.slot,
                 seq: superseded.envelope.seq,
                 result: Ok(Reply::Skipped {
                     reason: SkipReason::Superseded,
@@ -292,6 +296,7 @@ fn run(
                 if let Some((_, superseded)) = parked.take() {
                     let _ = responses.send(Response {
                         plugin: plugin.clone(),
+                        slot: options.slot,
                         seq: superseded.envelope.seq,
                         result: Ok(Reply::Skipped {
                             reason: SkipReason::Superseded,
@@ -336,6 +341,7 @@ fn run(
             for remaining in remaining {
                 let _ = responses.send(Response {
                     plugin: plugin.clone(),
+                    slot: options.slot,
                     seq: remaining.envelope.seq,
                     result: Err(protocol(&plugin, "runtime is shutting down")),
                 });
@@ -346,6 +352,7 @@ fn run(
             let result = Err(protocol(&plugin, "runtime is shutting down"));
             let _ = responses.send(Response {
                 plugin: plugin.clone(),
+                slot: options.slot,
                 seq,
                 result,
             });
@@ -361,6 +368,7 @@ fn run(
                 let stopping = matches!(&result, Ok(Reply::Stopped));
                 let _ = responses.send(Response {
                     plugin: plugin.clone(),
+                    slot: options.slot,
                     seq,
                     result,
                 });
@@ -373,6 +381,7 @@ fn run(
                 let error = protocol(&plugin, format!("worker panicked: {message}"));
                 let _ = responses.send(Response {
                     plugin: plugin.clone(),
+                    slot: options.slot,
                     seq,
                     result: Err(error),
                 });
