@@ -142,3 +142,176 @@ pub struct ProjectEvent {
     /// When it happened, in milliseconds since the Unix epoch.
     pub at_ms: i64,
 }
+
+/// One row of the Plugin_Landing list (Requirement 13.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginRow {
+    /// The plugin id.
+    pub id: String,
+    /// The display name.
+    pub name: String,
+    /// Where it comes from.
+    pub origin: PluginOrigin,
+    /// How its load went.
+    pub load: PluginLoad,
+    /// The view titles.
+    pub view_titles: Vec<String>,
+    /// Whether a Draft exists for it.
+    pub has_draft: bool,
+}
+
+/// The project header (Requirement 15.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHeader {
+    /// The plugin id.
+    pub id: String,
+    /// The display name.
+    pub name: String,
+    /// Draft, Saved or Unsaved changes.
+    pub status: ProjectStatus,
+    /// How many errors the newest reload reported.
+    pub errors: usize,
+    /// Whether Revert is available.
+    pub ever_saved: bool,
+}
+
+/// The fixed Starter_Prompts of Requirement 14.1, in display order.
+pub const STARTER_PROMPTS: [&str; 6] = [
+    "Group files by type",
+    "Show images as a grid",
+    "Extract data from these spreadsheets",
+    "Show folder item counts",
+    "Show documents with their titles and page counts",
+    "Make cards for each subfolder",
+];
+
+/// Derives a plugin id from a display name (Requirement 13.6).
+pub fn derive_id(name: &str, taken: &std::collections::BTreeSet<String>) -> String {
+    let mut base = String::new();
+    let mut last_dash = false;
+    for character in name.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_lowercase() || character.is_ascii_digit() {
+            base.push(character);
+            last_dash = false;
+        } else if !last_dash {
+            base.push('-');
+            last_dash = true;
+        }
+    }
+    let base = base.trim_matches('-').to_owned();
+    let base = if base.is_empty() {
+        "plugin".to_owned()
+    } else {
+        base
+    };
+    if !taken.contains(&base) {
+        return cut_id(&base, 64);
+    }
+    let mut n = 2u32;
+    loop {
+        let suffix = format!("-{n}");
+        let cut = cut_id(&base, 64 - suffix.len());
+        let candidate = format!("{cut}{suffix}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// `<source>-copy`, or the first free `<source>-copy-<n>` (Requirement 13.5).
+pub fn fork_id(source: &str, taken: &std::collections::BTreeSet<String>) -> String {
+    let base = format!("{source}-copy");
+    if !taken.contains(&base) {
+        return cut_id(&base, 64);
+    }
+    let mut n = 2u32;
+    loop {
+        let suffix = format!("-{n}");
+        let candidate = format!("{}{}", cut_id(&base, 64 - suffix.len()), suffix);
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn cut_id(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Whether `id` matches plugin.md §5.2, for the id tests.
+    fn assistant_plugin_id_valid(id: &str) -> bool {
+        let count = id.chars().count();
+        (1..=64).contains(&count)
+            && !id.starts_with('-')
+            && !id.ends_with('-')
+            && id.chars().all(|character| {
+                character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+            })
+    }
+
+    #[test]
+    fn a_name_becomes_a_plugin_id() {
+        let taken = BTreeSet::new();
+        assert_eq!(derive_id("Bills View", &taken), "bills-view");
+        assert_eq!(derive_id("  --Hello, World!  ", &taken), "hello-world");
+        assert_eq!(derive_id("", &taken), "plugin");
+        assert_eq!(derive_id("!!!", &taken), "plugin");
+    }
+
+    #[test]
+    fn a_taken_id_gets_the_smallest_suffix() {
+        let mut taken = BTreeSet::new();
+        taken.insert("bills".to_owned());
+        assert_eq!(derive_id("Bills", &taken), "bills-2");
+        taken.insert("bills-2".to_owned());
+        assert_eq!(derive_id("Bills", &taken), "bills-3");
+    }
+
+    #[test]
+    fn a_fork_id_is_copy_or_the_first_free_copy() {
+        let mut taken = BTreeSet::new();
+        assert_eq!(fork_id("notes", &taken), "notes-copy");
+        taken.insert("notes-copy".to_owned());
+        assert_eq!(fork_id("notes", &taken), "notes-copy-2");
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        // Feature: plugin-mode, Property 5: Plugin ids, plugin paths and Tool arguments decode only when valid
+        #[test]
+        fn every_derived_id_is_valid_and_free(
+            name in any::<String>(),
+            extra in prop::collection::vec("[a-z0-9-]{1,20}", 0..5),
+        ) {
+            let taken: BTreeSet<String> = extra.into_iter().collect();
+            let id = derive_id(&name, &taken);
+            prop_assert!(id.len() <= 64);
+            prop_assert!(assistant_plugin_id_valid(&id));
+            prop_assert!(!taken.contains(&id));
+        }
+
+        // Feature: plugin-mode, Property 5: Plugin ids, plugin paths and Tool arguments decode only when valid
+        #[test]
+        fn every_fork_id_is_valid_and_free(
+            source in "[a-z0-9][a-z0-9-]{0,40}",
+            extra in prop::collection::vec("[a-z0-9-]{1,20}", 0..5),
+        ) {
+            let taken: BTreeSet<String> = extra.into_iter().collect();
+            let id = fork_id(&source, &taken);
+            prop_assert!(id.len() <= 64);
+            prop_assert!(assistant_plugin_id_valid(&id));
+            prop_assert!(!taken.contains(&id));
+        }
+    }
+}

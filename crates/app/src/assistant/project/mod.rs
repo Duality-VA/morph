@@ -136,6 +136,110 @@ pub struct WaitingReport {
     pub reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
 }
 
+/// The Plugin_Landing rows, sorted by id (Requirement 13.3).
+pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::PluginRow> {
+    let Some(runtime) = state.plugin.as_ref() else {
+        return Vec::new();
+    };
+    let views = runtime.views();
+    let mut rows: Vec<view_model::project::PluginRow> = runtime
+        .plugins()
+        .into_iter()
+        .map(|info| {
+            let titles: Vec<String> = views
+                .iter()
+                .filter(|view| view.address.plugin() == &info.id)
+                .map(|view| view.title.clone())
+                .collect();
+            let has_draft = state
+                .assistant
+                .project
+                .session
+                .open
+                .as_ref()
+                .is_some_and(|open| open.plugin.as_str() == info.id.as_str())
+                && state
+                    .assistant
+                    .project
+                    .records
+                    .contains_key(info.id.as_str());
+            view_model::project::PluginRow {
+                id: info.id.as_str().to_owned(),
+                name: info.manifest.name().to_owned(),
+                origin: origin_of(state, &info),
+                load: load_of(&info.status),
+                view_titles: titles,
+                has_draft,
+            }
+        })
+        .collect();
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    rows
+}
+
+/// The open project's header, or `None` when no project is open (Requirement 15.2).
+pub fn project_header(
+    state: &crate::state::AppState,
+) -> Option<view_model::project::ProjectHeader> {
+    let open = state.assistant.project.session.open.as_ref()?;
+    let record = state.assistant.project.records.get(open.plugin.as_str());
+    let name = state
+        .plugin
+        .as_ref()
+        .and_then(|runtime| {
+            runtime
+                .plugins()
+                .into_iter()
+                .find(|info| info.id.as_str() == open.plugin.as_str())
+                .map(|info| info.manifest.name().to_owned())
+        })
+        .unwrap_or_else(|| open.plugin.as_str().to_owned());
+    Some(view_model::project::ProjectHeader {
+        id: open.plugin.as_str().to_owned(),
+        name,
+        status: state
+            .assistant
+            .project
+            .status
+            .unwrap_or(view_model::project::ProjectStatus::Draft),
+        errors: 0,
+        ever_saved: record.is_some_and(|record| record.saved_hash.is_some()),
+    })
+}
+
+fn origin_of(
+    state: &crate::state::AppState,
+    info: &plugin_host::PluginInfo,
+) -> view_model::project::PluginOrigin {
+    use plugin_host::PluginSource;
+    use view_model::project::PluginOrigin;
+    match info.source {
+        PluginSource::Bundled => PluginOrigin::Bundled,
+        PluginSource::User | PluginSource::Runtime => {
+            if state
+                .assistant
+                .project
+                .records
+                .contains_key(info.id.as_str())
+            {
+                PluginOrigin::Generated
+            } else {
+                PluginOrigin::Yours
+            }
+        }
+    }
+}
+
+fn load_of(status: &plugin_host::LoadStatus) -> view_model::project::PluginLoad {
+    use plugin_host::LoadStatus;
+    use view_model::project::PluginLoad;
+    match status {
+        LoadStatus::Loaded => PluginLoad::Loaded,
+        LoadStatus::Loading => PluginLoad::Loading,
+        LoadStatus::Failed { .. } | LoadStatus::Stopped => PluginLoad::Failed,
+    }
+}
+
 fn vfs_path(path: &std::path::Path) -> VfsPath {
     VfsPath::new(ProviderId::new(crate::engine::PROVIDER_ID), path)
         .or_else(|_| {

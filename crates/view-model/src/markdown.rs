@@ -842,7 +842,7 @@ let x = 1;
             .map(|column| format!("c{column}"))
             .collect::<Vec<_>>()
             .join(" | ");
-        let separator = vec!["---"; MAX_TABLE_COLUMNS].join(" | ");
+        let separator = ["---"; MAX_TABLE_COLUMNS].join(" | ");
         let row = |number: usize| {
             (0..MAX_TABLE_COLUMNS)
                 .map(|column| format!("r{number}c{column}"))
