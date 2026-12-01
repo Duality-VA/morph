@@ -15,7 +15,7 @@ passed.
 | Step | Platform | Date | Result |
 |---|---|---|---|
 | 28.1 real window, real folder, real files | — | — | not observed (manual) |
-| 28.2 default-explorer is a Lua plugin discovered and loaded through the Runtime; Global_Scan_Test passes | Windows | 2026-11-30 | observed: `shipped_plugins` (8 tests) and `global_scan` (33 tests) pass; the `golden` target (12 tests, 5 shipped-golden comparisons), notes examples (28) and notes properties (7) also pass |
+| 28.2 default-explorer is a Lua plugin discovered and loaded through the Runtime; Global_Scan_Test passes | Windows, Linux | 2026-11-30 | observed: `shipped_plugins` (8 tests) and `global_scan` (33 tests) pass; the `golden` target (12 tests, 5 shipped-golden comparisons), notes examples (28) and notes properties (7) also pass |
 | 28.3 notes is a separate plugin and `cards` looks different | — | — | not observed (manual) |
 | 28.4 engine-core and Discovery/Worker/Sandbox source scan | Windows | 2026-11-30 | observed: `boundary_scan` (4 tests) passes |
 | 28.5 multi-select with keyboard and pointer in the four views | — | — | not observed (manual) |
@@ -33,16 +33,16 @@ passed.
 | `cargo fmt --all` (no diff) | Windows | observed 2026-11-30: exit 0 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Windows | observed 2026-11-30: exit 0 (two pre-existing `engine-platform-linux` manifest warnings, not compiler lints) |
 | `cargo test --workspace` | Windows | observed 2026-11-30: exit 0; 128 e2e, 160 plugin-host library tests, 207 view-host, every target green |
-| 31.3 the golden, global-scan, boundary-scan, boundary and selection tests run in `cargo test --workspace` | Windows | observed: `--list` lists them; the workspace run passed |
-| 31.4 the Performance_Check is ignored by default; the README and module docs give the literal scoped command | Windows | observed: `readme_claims` (5 tests); the plain workspace run reports 8 ignored, 2 of them the `shipped_performance` target |
+| 31.3 the golden, global-scan, boundary-scan, boundary and selection tests run in `cargo test --workspace` | Windows and Linux | observed: `--list` lists them; the workspace run passed |
+| 31.4 the Performance_Check is ignored by default; the README and module docs give the literal scoped command | Windows and Linux | observed: `readme_claims` (7 tests); the plain workspace run reports 8 ignored, 2 of them the `shipped_performance` target |
 | 31.6 the shipped plugins and Demo_Fixtures add no crate or dependency; only the app's `iced_test` dev-dependency (N25) | Windows | observed by the `Cargo.toml` diff |
 | 31.7 `.kiro/` and every file under it are tracked | Windows | observed: 66 files tracked, `git check-ignore` reports none |
 | the same three gates | Linux | observed 2026-11-30 (Fedora 45): `cargo test --workspace` exit 0, 1541 passed, 0 failed, 8 ignored; the reviewer's independent Linux run also had `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` at exit 0 |
 
-Automated acceptance (33.2), Windows: `plugin-host` (global scan 33, goldens 12,
+Automated acceptance (33.2), Windows and Linux: `plugin-host` (global scan 33, goldens 12,
 shipped plugins 8, notes examples 28, notes properties 7, fixtures 5, attributes 4),
 `engine-core` boundary scan (4), and the `morph` e2e filter for the boundary (5) and
-selection (6) tests. The full e2e target (128) was run by the workspace gate. The
+selection (7) tests. The full e2e target (128) was run by the workspace gate. The
 Performance_Check is listed by `--list` and ignored by a plain run.
 
 ## Performance (Requirement 26)

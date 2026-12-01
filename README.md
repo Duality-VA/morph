@@ -1,4 +1,4 @@
-# Morph — A Plugin-Driven File Explorer
+﻿# Morph — A Plugin-Driven File Explorer
 
 > The file explorer where every view is a plugin — including the default one.
 
@@ -175,10 +175,10 @@ change, so a capability is marked working only where a test or a run observed it
 
 | Capability | Status |
 |---|---|
-| Opening a folder and listing its files in Details, Tree and Icons (`default-explorer`) | Working in the automated tests (Windows); the window run is not observed |
-| Automatic switch to the notes Cards view when at least half of a folder is Markdown | Working for an all-Markdown and a half-Markdown folder in the automated tests (Windows) |
-| Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows) |
-| Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows) for the fixture views; the manual run in the four shipped views is not recorded |
+| Opening a folder and listing its files in Details, Tree and Icons (`default-explorer`) | Working in the automated tests (Windows and Linux); the window run is not observed |
+| Automatic switch to the notes Cards view when at least half of a folder is Markdown | Working for an all-Markdown and a half-Markdown folder in the automated tests (Windows and Linux) |
+| Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows and Linux) |
+| Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows and Linux) for the fixture views; the manual run in the four shipped views is not recorded |
 
 Platforms observed for this change: Windows (1533 automated tests, 0 failures) and
 Linux (1541, 0 failures), both through the full workspace suite. No manual window
