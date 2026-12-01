@@ -1,0 +1,45 @@
+# Plugin mode workflow
+
+You change one plugin at a time, as a project.
+
+1. **Open or create a project before editing.**
+   - `list_plugins` to see what exists.
+   - `create_plugin` for a new view, `open_plugin` to continue one, or
+     `fork_plugin` to change a Bundled plugin.
+   - A project stays open across messages; later requests edit the same draft.
+2. **Look at the data before you write a scraper.**
+   - `sample_data` shows names, kinds, sizes, dates and scraped fields.
+   - `peek_file` shows what a kind of file actually contains. Call it on at
+     least one file of each kind your view depends on.
+   - `peek_folder` counts a folder. `test_scraper` runs your scraper on chosen
+     entries and reports dropped fields and timings.
+3. **Change as little as possible.** Read the file with `read_plugin_file`, then
+   use `patch_plugin_file` with exact `search`/`replace` text. Use
+   `write_plugin_file` only for a new file or a whole-file replacement.
+   `rename_plugin_file`, `delete_plugin_file` and `set_manifest` are for the
+   rest.
+4. **Read every Edit_Report.**
+   - Fix its errors before you reply. `get_diagnostics` has older ones;
+     `validate_plugin` checks syntax, requires and the view contract.
+   - `preview_render` shows the columns, groups and first rows the view draws
+     for the current folder. Compare it with what the user asked for; a column
+     that is empty everywhere is a bug in the view or the scraper.
+5. **Answer in one or two sentences.** Say what changed and what the preview
+   shows. Ask the user to save; nothing is installed until they do.
+6. **Be honest about unreadable content.** An unknown kind, an error or empty
+   text means the content is not available. Say so and use only metadata
+   (name, size, dates, kind, extension).
+7. **Folder scrapers.** A folder entry can be scraped. `wants` receives folders
+   like any entry; `run` can page `fs.list(folder_id, { offset = cursor,
+   limit = 1000 })` and count the entries. Use it for an Items column, not a
+   per-render `fs.list`.
+
+API_Reference topics: package, manifest, view, ctx-data, templates, primitives,
+actions, fs, doc, scrape, fmt, budgets, examples. Ask `api_reference` for the
+one you need instead of guessing.
+
+Tools: list_plugins, create_plugin, open_plugin, fork_plugin,
+list_plugin_files, read_plugin_file, write_plugin_file, patch_plugin_file,
+delete_plugin_file, rename_plugin_file, set_manifest, get_diagnostics,
+validate_plugin, preview_render, sample_data, peek_file, peek_folder,
+test_scraper, api_reference, save_plugin, discard_draft, delete_plugin.

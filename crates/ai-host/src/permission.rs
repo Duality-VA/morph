@@ -23,7 +23,15 @@ use view_model::assistant::{
 
 use crate::provider::{ApprovalRequest, ToolRequest};
 use crate::tools::plan::{ApprovedPlan, Plan};
-use crate::tools::plugin::{self, PluginInstallPermit, PluginProposal};
+
+/// The answer a project Tool gets when nothing is open (Requirement 1.9).
+pub const NO_PROJECT: &str =
+    "No plugin project is open. Call create_plugin, open_plugin or fork_plugin first.";
+
+/// The answer a denied read or write card leaves the model.
+pub const DENIED_READ: &str = "The user denied the request";
+/// The answer a denied Save or delete card leaves the model.
+pub const DENIED_WRITE: &str = "The user denied the request";
 
 /// How long a Grant lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,6 +72,11 @@ pub struct ToolAccess {
     pub symlink: bool,
     /// The typed arguments, for the audit record.
     pub arguments: String,
+    /// The open project's Draft_Directory, or the Drafts root for a call that
+    /// creates or opens one.
+    pub project_root: Option<VfsPath>,
+    /// Whether the call reads or changes the open project.
+    pub needs_project: bool,
 }
 
 /// The gate's answer.
@@ -111,7 +124,6 @@ pub struct PermissionGate {
     folder_grants: Vec<Grant>,
     approved: Vec<ApprovedPlan>,
     offered: HashMap<DecisionId, Plan>,
-    offered_installs: HashMap<DecisionId, PluginProposal>,
 }
 
 impl PermissionGate {
@@ -124,7 +136,6 @@ impl PermissionGate {
             folder_grants: Vec::new(),
             approved: Vec::new(),
             offered: HashMap::new(),
-            offered_installs: HashMap::new(),
         }
     }
 
@@ -201,32 +212,6 @@ impl PermissionGate {
         approved
     }
 
-    /// Stores `proposal` behind a new decision id and returns its card.
-    pub fn offer_install(&mut self, proposal: &PluginProposal, target: &VfsPath) -> ApprovalCard {
-        let id = self.mint_decision();
-        self.offered_installs.insert(id, proposal.clone());
-        plugin::card(proposal, target, id)
-    }
-
-    /// Resolves an offered install. A stale id yields `None`.
-    pub fn approve_install(
-        &mut self,
-        id: DecisionId,
-        decision: ApprovalDecision,
-        conversation: view_model::assistant::ConversationId,
-    ) -> Option<PluginInstallPermit> {
-        let proposal = self.offered_installs.remove(&id)?;
-        if decision == ApprovalDecision::Deny {
-            return None;
-        }
-        let install_id = view_model::assistant::InstallId::from_bytes(*id.as_bytes());
-        Some(PluginInstallPermit::approved(
-            &proposal,
-            install_id,
-            conversation,
-        ))
-    }
-
     /// Classifies one call.
     pub fn decide(&self, access: &ToolAccess) -> GateDecision {
         let refusal = |reason: &str| {
@@ -236,7 +221,10 @@ impl PermissionGate {
         };
 
         if access.capability == Capability::WritePlugin && self.mode == Mode::Assist {
-            return refusal("Assist mode cannot write plugins");
+            return refusal("Plugin tools are not available in Assist mode");
+        }
+        if access.capability == Capability::EditDraft && self.mode == Mode::Assist {
+            return refusal("Plugin tools are not available in Assist mode");
         }
         if access.capability == Capability::ModifyFiles && self.mode == Mode::Plugin {
             return refusal("Plugin mode cannot modify files");
@@ -265,22 +253,47 @@ impl PermissionGate {
                     GateDecision::Ask(self.modify_card(access))
                 }
             }
-            Capability::WritePlugin => {
-                if self.covered_by_plan(access) {
-                    GateDecision::Allow(AllowedCall {
-                        request: request_of(access),
-                    })
-                } else {
-                    GateDecision::Refuse(Refusal {
-                        reason: "plugin installation is not approved".to_owned(),
-                    })
+            Capability::WritePlugin => GateDecision::Ask(ApprovalRequest {
+                card: ApprovalCard {
+                    id: self.mint_decision(),
+                    title: format!("Approve {}", access.tool),
+                    rows: access
+                        .targets
+                        .iter()
+                        .map(|target| ApprovalRow {
+                            description: target.display(),
+                            outside: None,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    decision: None,
+                    outcomes: Vec::new(),
+                },
+            }),
+            Capability::EditDraft => {
+                if access.needs_project && access.project_root.is_none() {
+                    return refusal(NO_PROJECT);
                 }
+                if let Some(target) = access.project_root.as_ref().and_then(|root| {
+                    access.targets.iter().find(|target| !target.is_within(root))
+                }) {
+                    return refusal(&format!(
+                        "Path not allowed in a plugin: {}",
+                        target.display()
+                    ));
+                }
+                GateDecision::Allow(AllowedCall {
+                    request: request_of(access),
+                })
             }
         }
     }
 
     fn matches_grant(&self, access: &ToolAccess) -> bool {
-        if access.capability == Capability::WritePlugin {
+        if matches!(
+            access.capability,
+            Capability::WritePlugin | Capability::EditDraft
+        ) {
             return false;
         }
         self.session_grants
@@ -384,12 +397,14 @@ fn request_of(access: &ToolAccess) -> ToolRequest {
         tool: access.tool.clone(),
         arguments: access.arguments.clone(),
         capability: access.capability,
+        last_edit: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn no_two_cards_ever_share_an_id_whichever_turn_or_gate_made_them() {
@@ -432,6 +447,8 @@ mod tests {
             hidden: false,
             symlink: false,
             arguments: "{}".to_owned(),
+            project_root: None,
+            needs_project: false,
         }
     }
 
@@ -485,5 +502,122 @@ mod tests {
             gate.decide(&access(Capability::ModifyFiles, target("b"))),
             GateDecision::Ask(_)
         ));
+    }
+
+    fn drafts_root() -> VfsPath {
+        VfsPath::new(
+            ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-drafts"),
+        )
+        .expect("absolute")
+    }
+
+    fn draft_dir() -> VfsPath {
+        drafts_root().join("demo").expect("a plugin id")
+    }
+
+    fn project_access(
+        capability: Capability,
+        targets: Vec<VfsPath>,
+        root: Option<VfsPath>,
+        needs_project: bool,
+    ) -> ToolAccess {
+        ToolAccess {
+            id: view_model::assistant::StepId::from_bytes([3; 16]),
+            tool: "write_plugin_file".to_owned(),
+            capability,
+            targets,
+            kind: None,
+            hidden: false,
+            symlink: false,
+            arguments: "{}".to_owned(),
+            project_root: root,
+            needs_project,
+        }
+    }
+
+    fn target_forms() -> impl proptest::prelude::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop_oneof![
+            Just("../demo/init.lua".to_owned()),
+            Just("../../escape.lua".to_owned()),
+            Just("/etc/passwd".to_owned()),
+            Just("plugin-drafts/x/../y/init.lua".to_owned()),
+            Just("views/../init.lua".to_owned()),
+            "[a-z0-9/._-]{0,30}",
+            "[A-Za-z0-9/._ -]{0,30}",
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(100))]
+
+        // Feature: plugin-mode, Property 8: The gate never approves Draft edits outside the Draft, and always asks for Save and delete
+        #[test]
+        fn a_draft_edit_is_allowed_only_inside_the_draft(
+            raw in target_forms(),
+            needs_project in proptest::prelude::any::<bool>(),
+        ) {
+            use proptest::prelude::*;
+            let gate = PermissionGate::new(
+                VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute"),
+                Mode::Plugin,
+            );
+            let joined = draft_dir().join(&raw).ok();
+            let target = joined.unwrap_or_else(draft_dir);
+            let access = project_access(
+                Capability::EditDraft,
+                vec![target.clone()],
+                Some(draft_dir()),
+                needs_project,
+            );
+            let decision = gate.decide(&access);
+            if target.is_within(&draft_dir()) {
+                prop_assert!(matches!(decision, GateDecision::Allow(_)), "{raw:?}");
+            } else {
+                prop_assert!(matches!(decision, GateDecision::Refuse(_)), "{raw:?}");
+            }
+        }
+
+        // Feature: plugin-mode, Property 8: The gate never approves Draft edits outside the Draft, and always asks for Save and delete
+        #[test]
+        fn a_closed_project_refuses_file_edits_but_lists_plugins(_seed in 0u8..16) {
+            let gate = PermissionGate::new(
+                VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute"),
+                Mode::Plugin,
+            );
+            let access =
+                project_access(Capability::EditDraft, Vec::new(), None, true);
+            match gate.decide(&access) {
+                GateDecision::Refuse(refusal) => {
+                    prop_assert_eq!(refusal.reason, NO_PROJECT);
+                }
+                other => prop_assert!(false, "expected a refusal, got {other:?}"),
+            }
+        }
+
+        // Feature: plugin-mode, Property 8: The gate never approves Draft edits outside the Draft, and always asks for Save and delete
+        #[test]
+        fn save_and_delete_always_ask_and_assist_refuses(_seed in 0u8..16) {
+            let plugin = PermissionGate::new(
+                VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute"),
+                Mode::Plugin,
+            );
+            let access = project_access(
+                Capability::WritePlugin,
+                vec![draft_dir()],
+                Some(draft_dir()),
+                false,
+            );
+            prop_assert!(matches!(plugin.decide(&access), GateDecision::Ask(_)));
+
+            let assist = PermissionGate::new(
+                VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute"),
+                Mode::Assist,
+            );
+            prop_assert!(matches!(assist.decide(&access), GateDecision::Refuse(_)));
+            let edit = project_access(Capability::EditDraft, Vec::new(), None, false);
+            prop_assert!(matches!(assist.decide(&edit), GateDecision::Refuse(_)));
+        }
     }
 }

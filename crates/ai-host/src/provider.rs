@@ -24,7 +24,6 @@ use view_model::assistant::{
 };
 
 use crate::tools::plan::{ApprovedPlan, PlanOutcome};
-use crate::tools::plugin::PluginInstallPermit;
 
 pub use view_model::assistant::ApprovalDecision;
 
@@ -390,6 +389,9 @@ pub struct ToolRequest {
     pub arguments: String,
     /// The capability the gate allowed.
     pub capability: Capability,
+    /// Whether this is the last Edit_Tool call of one model response; the Shell
+    /// attaches the full Edit_Report to that call (Requirement 9.3).
+    pub last_edit: bool,
 }
 
 /// The Shell's answer to one [`ToolRequest`].
@@ -427,11 +429,20 @@ pub trait ToolEnvironment: Send + Sync {
     /// select, not a parameter here.
     async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision;
 
-    /// The folder generated plugins install into and the plugin ids the
-    /// Plugin_Runtime already knows. `None` means this build cannot install a
-    /// plugin, and `propose_plugin` then returns a reason instead of a card.
-    fn plugin_context(&self) -> Option<PluginContext> {
-        None
+    /// Runs one project Tool the gate already allowed.
+    ///
+    /// The default body keeps the Shell compiling before it implements the
+    /// bridge; a build without a project answers exactly as a closed one does.
+    async fn project(&self, call: crate::project::ProjectCall) -> crate::project::ProjectOutcome {
+        crate::project::ProjectOutcome::Result(ToolResult {
+            id: call.step,
+            content:
+                "No plugin project is open. Call create_plugin, open_plugin or fork_plugin first."
+                    .to_owned(),
+            is_error: true,
+            content_bytes: 0,
+            path: None,
+        })
     }
 
     /// Runs an approved Plan. The default runs nothing, which only happens in
@@ -439,34 +450,6 @@ pub trait ToolEnvironment: Send + Sync {
     async fn run_plan(&self, plan: &ApprovedPlan) -> Vec<PlanOutcome> {
         vec![PlanOutcome::NotRun; plan.operations.len()]
     }
-
-    /// Writes one approved install and returns its load result.
-    async fn install_plugin(
-        &self,
-        id: StepId,
-        permit: &PluginInstallPermit,
-        files: &[(String, String)],
-    ) -> ToolResult {
-        let _ = files;
-        ToolResult {
-            id,
-            content: "plugin installation is not available".to_owned(),
-            is_error: true,
-            content_bytes: 0,
-            path: Some(permit.root.display()),
-        }
-    }
-}
-
-/// What `propose_plugin` needs from the Shell before a card exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginContext {
-    /// The User_Plugin_Directory.
-    pub root: engine_core::VfsPath,
-    /// The plugin ids the Plugin_Runtime and the disk already know.
-    pub known_ids: Vec<String>,
-    /// The Conversation that offers the install.
-    pub conversation: view_model::assistant::ConversationId,
 }
 
 /// A cheap, cloneable cancellation token for one Turn.
@@ -614,7 +597,7 @@ impl ProviderClient for FakeModel {
     ) -> Box<dyn ProviderStream> {
         Box::new(FakeStream {
             state: FakeState {
-                items: self.script.clone().into_iter(),
+                items: self.script.clone().into(),
                 environment,
                 cancellation,
                 next_step: 0,
@@ -632,11 +615,11 @@ struct FakeStream {
 }
 
 struct FakeState {
-    items: std::vec::IntoIter<FakeScriptItem>,
+    items: std::collections::VecDeque<FakeScriptItem>,
     environment: Arc<dyn ToolEnvironment>,
     cancellation: TurnCancellation,
     next_step: u8,
-    pending: Option<(StepId, String, String, Capability)>,
+    pending: Option<(StepId, String, String, Capability, bool)>,
     done: bool,
     finished: bool,
 }
@@ -649,12 +632,13 @@ impl ProviderStream for FakeStream {
                 return None;
             }
 
-            if let Some((id, tool, arguments, capability)) = state.pending.take() {
+            if let Some((id, tool, arguments, capability, last_edit)) = state.pending.take() {
                 let request = ToolRequest {
                     id,
                     tool: tool.clone(),
                     arguments,
                     capability,
+                    last_edit,
                 };
                 let environment = Arc::clone(&state.environment);
                 let cancellation = state.cancellation.clone();
@@ -687,7 +671,7 @@ impl ProviderStream for FakeStream {
                 }
             }
 
-            let Some(item) = state.items.next() else {
+            let Some(item) = state.items.pop_front() else {
                 state.finished = true;
                 return Some((ProviderEvent::Finished, state));
             };
@@ -715,7 +699,11 @@ impl ProviderStream for FakeStream {
                 } => {
                     let id = StepId::from_bytes([state.next_step; 16]);
                     state.next_step = state.next_step.wrapping_add(1);
-                    state.pending = Some((id, tool.clone(), arguments, capability));
+                    let last_edit = !state.items.iter().any(|item| {
+                        matches!(item, FakeScriptItem::ToolCall { tool, .. }
+                            if crate::tools::project::is_edit_tool(tool))
+                    });
+                    state.pending = Some((id, tool.clone(), arguments, capability, last_edit));
                     Some((ProviderEvent::StepStarted { id, tool, label }, state))
                 }
             }

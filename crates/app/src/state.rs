@@ -325,8 +325,6 @@ pub struct AssistantState {
         view_model::assistant::DecisionId,
         tokio::sync::oneshot::Sender<view_model::assistant::ApprovalDecision>,
     >,
-    /// The install whose load result is still outstanding.
-    pub pending_install: Option<crate::assistant::plugins::PendingInstall>,
     /// The Session_Grants this process holds.
     pub session_grants: Vec<ai_host::Grant>,
     /// The Privacy_Log of this session.
@@ -336,10 +334,6 @@ pub struct AssistantState {
     pub memory: crate::assistant::memory::Memory,
     /// The conversation `memory` belongs to; a different one starts it afresh.
     pub memory_conversation: Option<view_model::assistant::ConversationId>,
-    /// Every plugin id this process installed, with the Conversation that owns
-    /// it, so an ownership check can never be faked by a view (Requirement
-    /// 24.16).
-    pub installs: Vec<(view_model::assistant::ConversationId, String)>,
 }
 
 /// The one value the `Update_Function` owns.

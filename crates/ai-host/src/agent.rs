@@ -106,6 +106,8 @@ pub struct TurnContext {
     pub show_hidden: bool,
     /// What earlier turns of this conversation found out, oldest first.
     pub earlier: Vec<EarlierResult>,
+    /// The open Plugin_Project's edit permission, or a closed session.
+    pub project: crate::project::ProjectSession,
 }
 
 /// Everything one run needs that does not come from the provider.
@@ -224,6 +226,7 @@ pub async fn run(
         cancellation.clone(),
         events.clone(),
         input.context.show_hidden,
+        input.context.project.clone(),
     ));
     let request = ProviderTurn {
         connection: input.connection,
@@ -423,7 +426,28 @@ fn fallback_label(tool: &str) -> String {
         "disk_space" => "Checking disk space".to_owned(),
         "search_text" => "Searching file contents".to_owned(),
         "propose_plan" => "Preparing a plan".to_owned(),
-        "propose_plugin" => "Preparing a plugin".to_owned(),
+        "list_plugins" => "Listing plugins".to_owned(),
+        "create_plugin" => "Creating a plugin".to_owned(),
+        "open_plugin" => "Opening a plugin".to_owned(),
+        "fork_plugin" => "Forking a plugin".to_owned(),
+        "list_plugin_files" => "Listing plugin files".to_owned(),
+        "read_plugin_file" => "Reading a plugin file".to_owned(),
+        "write_plugin_file" => "Writing a plugin file".to_owned(),
+        "patch_plugin_file" => "Patching a plugin file".to_owned(),
+        "delete_plugin_file" => "Deleting a plugin file".to_owned(),
+        "rename_plugin_file" => "Renaming a plugin file".to_owned(),
+        "set_manifest" => "Editing the manifest".to_owned(),
+        "get_diagnostics" => "Reading diagnostics".to_owned(),
+        "validate_plugin" => "Validating the plugin".to_owned(),
+        "preview_render" => "Previewing the view".to_owned(),
+        "sample_data" => "Sampling the folder".to_owned(),
+        "peek_file" => "Peeking at a file".to_owned(),
+        "peek_folder" => "Peeking at a folder".to_owned(),
+        "test_scraper" => "Testing the scraper".to_owned(),
+        "api_reference" => "Reading the API reference".to_owned(),
+        "save_plugin" => "Saving the plugin".to_owned(),
+        "discard_draft" => "Discarding the draft".to_owned(),
+        "delete_plugin" => "Deleting the plugin".to_owned(),
         other => format!("Using {other}"),
     };
     label.chars().take(60).collect()

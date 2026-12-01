@@ -1,9 +1,9 @@
 //! Threading scenario (Requirements 31.1, 31.2, 31.3).
 //!
-//! Task 20.5: one Plugin-mode Turn proposes a plugin and one Assist Turn runs a
-//! Plan. Every `Vfs`, store, key and provider call must happen away from the
-//! thread that drives the Update_Function; the recording engine fails the test
-//! when it does not (`HeadlessDriver::settle` asserts it after every message).
+//! Task 20.5: one Assist Turn runs a Plan. Every `Vfs`, store, key and provider
+//! call must happen away from the thread that drives the Update_Function; the
+//! recording engine fails the test when it does not
+//! (`HeadlessDriver::settle` asserts it after every message).
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use ai_host::provider::{FakeModel, FakeScriptItem, ModelDiscovery, ModelOption};
 use morph::message::Msg;
 use view_host::FrameMessage;
 use view_host::frame::assistant::{PanelMessage, PanelScreen};
-use view_model::assistant::{ApprovalDecision, Capability, Mode, Provider, TimelineItem};
+use view_model::assistant::{ApprovalDecision, Capability, Provider, TimelineItem};
 
 use crate::support::driver::HeadlessDriver;
 use crate::support::{fake_path, open_path};
@@ -69,7 +69,7 @@ fn idle(state: &morph::state::AppState) -> bool {
 }
 
 #[test]
-fn a_plan_and_a_plugin_install_keep_every_effect_off_the_update_thread() {
+fn a_plan_keeps_every_effect_off_the_update_thread() {
     let mut driver = HeadlessDriver::fake().expect("a driver");
     driver.use_assistant_provider(Arc::new(FakeModel::new(
         vec![
@@ -124,64 +124,9 @@ fn a_plan_and_a_plugin_install_keep_every_effect_off_the_update_thread() {
         "the plan ran on the engine"
     );
 
-    // One Plugin Turn with an approved install: the write happens on the
-    // runtime, and the load diagnostics come back to the model.
-    let mut plugins = HeadlessDriver::fake().expect("a driver");
-    plugins.use_assistant_provider(Arc::new(FakeModel::new(
-        vec![
-            FakeScriptItem::ToolCall {
-                tool: "propose_plugin".to_owned(),
-                arguments: concat!(
-                    r#"{"id":"threading-fixture","files":["#,
-                    r#"{"path":"plugin.toml","content":"id = \"threading-fixture\"\nname = \"Threading\"\nversion = \"0.1.0\"\napi_version = \"1\"\nentry = \"init.lua\"\n"},"#,
-                    r#"{"path":"init.lua","content":"return { views = {} }\n"}],"#,
-                    r#""views":[{"id":"cards","title":"Cards"}]}"#
-                )
-                .to_owned(),
-                label: Some("Installing".to_owned()),
-                capability: Capability::WritePlugin,
-            },
-            FakeScriptItem::Text("Installed.".to_owned()),
-            FakeScriptItem::Finish,
-        ],
-        discovery(),
-    )));
-    plugins.use_memory_key_store();
-    plugins.boot();
-    open_path(&mut plugins, &fake_path("home"));
-    connect(&mut plugins);
-    send(&mut plugins, PanelMessage::ModeChanged(Mode::Plugin));
-    assert_eq!(plugins.state().frame.assistant.chat.mode(), Mode::Plugin);
-    send(
-        &mut plugins,
-        PanelMessage::ComposerChanged("Make me a view".to_owned()),
-    );
-    send(&mut plugins, PanelMessage::SendPressed);
-    plugins.wait_until(|state| {
-        state
-            .frame
-            .assistant
-            .chat
-            .conversation
-            .timeline
-            .iter()
-            .any(|item| matches!(item, TimelineItem::Approval(card) if card.is_open()))
-    });
-    let card = open_card(&plugins).expect("the install card");
-    assert!(card.title.starts_with("Install plugin"));
-    send(
-        &mut plugins,
-        PanelMessage::CardDecision {
-            id: card.id,
-            decision: ApprovalDecision::Approve,
-        },
-    );
-    plugins.wait_until(idle);
-
     // `settle` already asserted that no engine call happened on the driving
-    // thread; this makes the claim explicit for both drivers.
+    // thread; this makes the claim explicit.
     assert!(driver.vfs_calls_on_driving_thread().is_empty());
-    assert!(plugins.vfs_calls_on_driving_thread().is_empty());
     assert!(
         !driver.vfs_log().calls().is_empty(),
         "the plan reached the engine"

@@ -69,17 +69,6 @@ pub enum Msg {
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<Vec<ai_host::PlanOutcome>>,
     },
-    /// One approved plugin install the gated Turn asks the Shell to write.
-    AssistantInstallRequest {
-        /// The Turn that asked.
-        turn: view_model::assistant::TurnId,
-        /// The immutable install permit.
-        permit: Box<ai_host::PluginInstallPermit>,
-        /// The files the approved proposal carries.
-        files: Vec<(String, String)>,
-        /// The reply the Turn waits on.
-        reply: tokio::sync::oneshot::Sender<ai_host::ToolResult>,
-    },
     /// The outcome of an asynchronous Command.
     Reply(Reply),
     /// An Iced lifecycle event.
@@ -278,13 +267,6 @@ pub enum Reply {
         /// The entry and its resolved path, absent when it no longer exists.
         result: std::result::Result<Option<(VfsPath, Entry)>, String>,
     },
-    /// One approved install was written and prepared.
-    AssistantPrepared {
-        /// The plugin id.
-        plugin_id: String,
-        /// The prepared package, or its diagnostics.
-        prepared: std::result::Result<Box<plugin_host::PreparedPlugin>, Vec<String>>,
-    },
     /// The inline code spans that resolve inside the scope.
     AssistantLinksResolved(Vec<String>),
     /// The History list the Chat_Store loaded.
@@ -375,6 +357,7 @@ mod tests {
                 mode: view_model::assistant::Mode::Assist,
                 messages: Vec::new(),
                 timeline: Vec::new(),
+                project: None,
                 created_at_ms: 0,
                 changed_at_ms: 0,
             }))

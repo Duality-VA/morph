@@ -658,9 +658,15 @@ mod tests {
                 "Deny"
             ]
         );
-        let mut install = card(1);
-        install.title = "Install plugin photo-tags".to_owned();
-        assert_eq!(labels(&install), vec!["Approve", "Deny"]);
+        for title in [
+            "Save plugin photo-tags",
+            "Delete plugin photo-tags",
+            "Discard draft",
+        ] {
+            let mut card = card(1);
+            card.title = title.to_owned();
+            assert_eq!(labels(&card), vec!["Approve", "Deny"], "{title}");
+        }
     }
 
     #[test]

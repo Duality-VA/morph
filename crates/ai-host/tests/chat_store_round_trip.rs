@@ -12,6 +12,7 @@ use view_model::assistant::{
     ErrorAction, ErrorCard, Message, MessageRole, MessageStatus, Mode, Step, StepId, StepOutcome,
     StepSummary, SuccessAction, SuccessActionKind, SuccessCard, TimelineItem,
 };
+use view_model::project::{ProjectEvent, ProjectEventKind};
 
 const SECRET: &str = "sk-secretkey0123456789";
 
@@ -121,6 +122,48 @@ fn timeline_item() -> impl Strategy<Value = TimelineItem> {
             })
         }),
         text().prop_map(TimelineItem::Warning),
+        (
+            prop_oneof![
+                Just(0u8),
+                Just(1u8),
+                Just(2u8),
+                Just(3u8),
+                Just(4u8),
+                Just(5u8),
+                Just(6u8),
+                Just(7u8),
+                Just(8u8),
+                Just(9u8),
+                Just(10u8),
+                Just(11u8),
+                Just(12u8),
+            ],
+            text(),
+            prop::option::of(text()),
+            any::<i64>(),
+        )
+            .prop_map(
+                |(kind, text, diff, at_ms)| TimelineItem::Project(ProjectEvent {
+                    kind: [
+                        ProjectEventKind::Created,
+                        ProjectEventKind::Forked,
+                        ProjectEventKind::Opened,
+                        ProjectEventKind::Edited,
+                        ProjectEventKind::Added,
+                        ProjectEventKind::Removed,
+                        ProjectEventKind::Renamed,
+                        ProjectEventKind::Manifest,
+                        ProjectEventKind::Reloaded,
+                        ProjectEventKind::Preview,
+                        ProjectEventKind::Saved,
+                        ProjectEventKind::Reverted,
+                        ProjectEventKind::Discarded,
+                    ][usize::from(kind)],
+                    text,
+                    diff,
+                    at_ms,
+                })
+            ),
     ]
 }
 
@@ -131,16 +174,18 @@ fn conversation() -> impl Strategy<Value = Conversation> {
         any::<bool>(),
         prop::collection::vec(message(), 0..4),
         prop::collection::vec(timeline_item(), 0..6),
+        prop::option::of(text()),
         any::<i64>(),
         any::<i64>(),
     )
         .prop_map(
-            |(id, title, plugin, messages, timeline, created, changed)| Conversation {
+            |(id, title, plugin, messages, timeline, project, created, changed)| Conversation {
                 id: ConversationId::from_bytes(id),
                 title,
                 mode: if plugin { Mode::Plugin } else { Mode::Assist },
                 messages,
                 timeline,
+                project,
                 created_at_ms: created,
                 changed_at_ms: changed,
             },

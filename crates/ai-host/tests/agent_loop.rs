@@ -17,7 +17,7 @@ use engine_core::{ProviderId, VfsPath};
 use tokio::sync::{Notify, mpsc::unbounded_channel};
 use view_model::assistant::{
     Capability, Connection, ConnectionId, Conversation, ConversationId, ErrorAction, Message,
-    MessageRole, MessageStatus, Mode, Provider, StepId, TurnId,
+    MessageRole, MessageStatus, Mode, Provider, TurnId,
 };
 
 fn conversation() -> Conversation {
@@ -32,14 +32,22 @@ fn conversation() -> Conversation {
             created_at_ms: 0,
         }],
         timeline: Vec::new(),
+        project: None,
         created_at_ms: 0,
         changed_at_ms: 0,
     }
 }
 
 fn context() -> TurnContext {
+    let scope =
+        VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path");
     TurnContext {
-        scope: VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path"),
+        project: ai_host::project::ProjectSession {
+            drafts_root: scope.clone(),
+            user_plugins: scope.clone(),
+            open: None,
+        },
+        scope,
         display_path: std::env::temp_dir().display().to_string(),
         mode: Mode::Assist,
         platform: Platform::host(),
@@ -333,13 +341,7 @@ async fn every_failure_card_is_typed_and_secret_free() {
 #[derive(Default)]
 struct Scripted {
     calls: AtomicUsize,
-    refusals: AtomicUsize,
     decisions: Mutex<VecDeque<ApprovalDecision>>,
-    /// How many install attempts still fail.
-    install_failures: AtomicUsize,
-    /// The install results in order.
-    installs: Mutex<Vec<String>>,
-    plugin: Mutex<Option<ai_host::PluginContext>>,
     /// A gate that makes the approval wait until the test releases it.
     hold: Option<(Arc<Notify>, Arc<Notify>)>,
 }
@@ -348,18 +350,6 @@ impl Scripted {
     fn with_decisions(decisions: Vec<ApprovalDecision>) -> Self {
         Self {
             decisions: Mutex::new(decisions.into()),
-            ..Self::default()
-        }
-    }
-
-    fn with_plugin(root: &str, known: &[&str]) -> Self {
-        let context = ai_host::PluginContext {
-            root: VfsPath::new(ProviderId::new("local"), root).expect("absolute"),
-            known_ids: known.iter().map(|id| (*id).to_owned()).collect(),
-            conversation: ConversationId::from_bytes([9; 16]),
-        };
-        Self {
-            plugin: Mutex::new(Some(context)),
             ..Self::default()
         }
     }
@@ -389,49 +379,6 @@ impl ToolEnvironment for Scripted {
             .pop_front()
             .unwrap_or(ApprovalDecision::Deny)
     }
-
-    fn plugin_context(&self) -> Option<ai_host::PluginContext> {
-        self.plugin.lock().expect("the plugin context").clone()
-    }
-
-    async fn install_plugin(
-        &self,
-        id: StepId,
-        permit: &ai_host::PluginInstallPermit,
-        _files: &[(String, String)],
-    ) -> ToolResult {
-        self.refusals.fetch_add(1, Ordering::SeqCst);
-        let remaining = self.install_failures.load(Ordering::SeqCst);
-        self.installs
-            .lock()
-            .expect("the install list")
-            .push(format!("{} repair={}", permit.id, permit.repairs()));
-        if remaining > 0 {
-            self.install_failures.store(remaining - 1, Ordering::SeqCst);
-            return ToolResult {
-                id,
-                content: "load failed: init.lua:3: unexpected symbol".to_owned(),
-                is_error: true,
-                content_bytes: 0,
-                path: Some(permit.root.display().to_string()),
-            };
-        }
-        ToolResult {
-            id,
-            content: "loaded with 1 view".to_owned(),
-            is_error: false,
-            content_bytes: 0,
-            path: Some(permit.root.display().to_string()),
-        }
-    }
-}
-
-/// The folder an install test writes into, absolute on every host.
-fn plugins_root() -> String {
-    std::env::temp_dir()
-        .join("morph-ai-plugins")
-        .display()
-        .to_string()
 }
 
 fn plan_call() -> FakeScriptItem {
@@ -440,17 +387,6 @@ fn plan_call() -> FakeScriptItem {
         arguments: r#"{"operations":[{"kind":"trash","source":"old.log"}]}"#.to_owned(),
         label: Some("Trashing".to_owned()),
         capability: Capability::ModifyFiles,
-    }
-}
-
-fn plugin_call(id: &str) -> FakeScriptItem {
-    FakeScriptItem::ToolCall {
-        tool: "propose_plugin".to_owned(),
-        arguments: format!(
-            r#"{{"id":"{id}","files":[{{"path":"plugin.toml","content":"id = \"{id}\""}},{{"path":"init.lua","content":"return {{}}"}}],"views":[{{"id":"cards","title":"Cards"}}]}}"#
-        ),
-        label: Some("Installing".to_owned()),
-        capability: Capability::WritePlugin,
     }
 }
 
@@ -683,89 +619,4 @@ fn retry_rebuilds_from_completed_work_only() {
         "the user's question is resent"
     );
     assert_eq!(messages.len(), 3);
-}
-
-// ---------------------------------------------------------------------------
-// Task 18.7: bounded Repair_Attempts
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_failed_load_feeds_diagnostics_back_and_repairs_without_a_new_card() {
-    let (mut input, model) = input(vec![
-        plugin_call("notes"),
-        plugin_call("notes"),
-        plugin_call("notes"),
-        FakeScriptItem::Finish,
-    ]);
-    input.context.mode = Mode::Plugin;
-    let environment = Arc::new(Scripted {
-        decisions: Mutex::new(VecDeque::from([ApprovalDecision::Approve])),
-        ..Scripted::with_plugin(&plugins_root(), &[])
-    });
-    environment.install_failures.store(2, Ordering::SeqCst);
-    input.environment = Arc::clone(&environment) as Arc<dyn ToolEnvironment>;
-
-    let events = run(input, model).await;
-
-    let cards = events
-        .iter()
-        .filter(|event| matches!(event, TurnEvent::Approval(_)))
-        .count();
-    assert_eq!(cards, 2, "one install card and its decided update");
-    let installs = environment.installs.lock().expect("installs").clone();
-    assert_eq!(
-        installs,
-        vec![
-            "notes repair=0".to_owned(),
-            "notes repair=1".to_owned(),
-            "notes repair=2".to_owned()
-        ],
-        "the diagnostics feed a rewrite of the same approved folder"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, TurnEvent::Ended(TurnEnd::Complete))),
-        "the corrected package loads"
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, TurnEvent::Error(_))),
-        "a successful repair shows no error card"
-    );
-}
-
-#[tokio::test]
-async fn the_fourth_failed_load_ends_with_one_error_card() {
-    let script = (0..5).map(|_| plugin_call("notes")).collect::<Vec<_>>();
-    let (mut input, model) = input(script);
-    input.context.mode = Mode::Plugin;
-    let environment = Arc::new(Scripted {
-        decisions: Mutex::new(VecDeque::from([ApprovalDecision::Approve])),
-        ..Scripted::with_plugin(&plugins_root(), &[])
-    });
-    environment.install_failures.store(99, Ordering::SeqCst);
-    input.environment = Arc::clone(&environment) as Arc<dyn ToolEnvironment>;
-
-    let events = run(input, model).await;
-
-    let errors: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            TurnEvent::Error(card) => Some(card.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(errors.len(), 1, "exactly one error card after the limit");
-    assert!(errors[0].message.contains("init.lua:3"));
-    assert!(
-        errors[0].message.contains(&plugins_root()),
-        "the folder path"
-    );
-    assert_eq!(
-        environment.refusals.load(Ordering::SeqCst),
-        4,
-        "the initial write plus three repairs"
-    );
 }

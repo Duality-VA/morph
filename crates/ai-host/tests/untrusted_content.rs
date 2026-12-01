@@ -28,6 +28,8 @@ fn access(capability: Capability, text: &str) -> ToolAccess {
         symlink: false,
         // Untrusted text sits in the arguments; policy never reads it.
         arguments: text.to_owned(),
+        project_root: None,
+        needs_project: false,
     }
 }
 

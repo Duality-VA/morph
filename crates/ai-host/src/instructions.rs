@@ -9,15 +9,18 @@
 use view_model::assistant::Mode;
 use view_model::markdown::SUPPORTED_CONSTRUCTS;
 
-/// The built-in plugin skills, used in Plugin mode only.
-pub const PLUGIN_API_MD: &str = include_str!("../instructions/plugin-api.md");
+/// The Plugin-mode workflow, sent with every Plugin-mode request.
+pub const PLUGIN_WORKFLOW_MD: &str = include_str!("../instructions/plugin-workflow.md");
 
-/// The sandbox rules for generated plugins.
-pub const PLUGIN_SANDBOX_MD: &str = include_str!("../instructions/plugin-sandbox.md");
+/// The compact API summary, sent with every Plugin-mode request.
+pub const PLUGIN_SUMMARY_MD: &str = include_str!("../instructions/plugin-summary.md");
 
-/// The Plugin_Skills text.
+/// The most bytes the workflow and the summary may take together (PD-11).
+pub const PLUGIN_TEXT_LIMIT: usize = 8 * 1024;
+
+/// The Plugin-mode Instruction_Set text, without user instructions.
 pub fn plugin_skills() -> String {
-    format!("{PLUGIN_API_MD}\n\n{PLUGIN_SANDBOX_MD}")
+    format!("{PLUGIN_WORKFLOW_MD}\n\n{PLUGIN_SUMMARY_MD}")
 }
 
 /// The built-in instructions.
@@ -57,7 +60,7 @@ pub fn compile(
     // spends its whole turn searching the person's disk for documentation and
     // never reaches `propose_plugin`.
     if mode == Mode::Plugin {
-        for section in [PLUGIN_API_MD, PLUGIN_SANDBOX_MD] {
+        for section in [PLUGIN_WORKFLOW_MD, PLUGIN_SUMMARY_MD] {
             text.push_str("\n\n");
             text.push_str(section.trim_end());
         }
@@ -233,14 +236,20 @@ mod tests {
     use view_model::markdown::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
 
     fn context_with(earlier: Vec<crate::agent::EarlierResult>) -> crate::agent::TurnContext {
+        let scope = engine_core::VfsPath::new(
+            engine_core::ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-lab"),
+        )
+        .expect("absolute");
         crate::agent::TurnContext {
             // A real absolute path: `/lab` is not absolute on Windows, where a
             // path needs a drive or UNC prefix.
-            scope: engine_core::VfsPath::new(
-                engine_core::ProviderId::new("local"),
-                std::env::temp_dir().join("morph-ai-lab"),
-            )
-            .expect("absolute"),
+            project: crate::project::ProjectSession {
+                drafts_root: scope.clone(),
+                user_plugins: scope.clone(),
+                open: None,
+            },
+            scope,
             display_path: "lab".to_owned(),
             mode: Mode::Assist,
             platform: crate::agent::Platform::Linux,
@@ -420,10 +429,20 @@ mod tests {
     #[test]
     fn plugin_mode_carries_the_plugin_documentation_itself() {
         let plugin = compile(Mode::Plugin, None, None);
-        assert!(plugin.text.contains("# Plugin API"));
-        assert!(plugin.text.contains("# Plugin sandbox"));
+        assert!(plugin.text.contains("# Plugin mode workflow"));
+        assert!(plugin.text.contains("# Plugin API summary"));
         assert!(plugin.text.contains("ui.table"));
         let assist = compile(Mode::Assist, None, None);
-        assert!(!assist.text.contains("# Plugin API"));
+        assert!(!assist.text.contains("# Plugin mode workflow"));
+    }
+
+    #[test]
+    fn the_plugin_text_stays_within_the_eight_kib_limit() {
+        let text = plugin_skills();
+        assert!(
+            text.len() <= PLUGIN_TEXT_LIMIT,
+            "the workflow and summary take {} bytes",
+            text.len()
+        );
     }
 }

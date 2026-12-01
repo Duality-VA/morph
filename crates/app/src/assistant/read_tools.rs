@@ -1061,6 +1061,7 @@ mod tests {
             tool: tool.to_owned(),
             arguments: arguments.to_owned(),
             capability: Capability::ReadListing,
+            last_edit: false,
         }
     }
 

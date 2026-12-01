@@ -941,7 +941,13 @@ fn loggable_arguments(arguments: &serde_json::Value) -> String {
 
 /// The decoded call a dispatch policy sees.
 fn decode_tool_arguments(tool: &str, arguments: &str) -> Result<serde_json::Value, String> {
-    use crate::tools::plugin::ProposePluginArgs;
+    use crate::tools::project::args::{
+        ApiReferenceArgs, CreatePluginArgs, DeletePluginArgs, DeletePluginFileArgs,
+        DiscardDraftArgs, ForkPluginArgs, GetDiagnosticsArgs, ListPluginFilesArgs, ListPluginsArgs,
+        OpenPluginArgs, PatchPluginFileArgs, PeekFileArgs, PeekFolderArgs, PreviewRenderArgs,
+        ReadPluginFileArgs, RenamePluginFileArgs, SampleDataArgs, SavePluginArgs, SetManifestArgs,
+        TestScraperArgs, ValidatePluginArgs, WritePluginFileArgs,
+    };
     use crate::tools::{
         DiskSpaceArgs, FindArgs, ListFolderArgs, ProposePlanArgs, ReadFileArgs, SearchTextArgs,
         StatArgs, SummarizeArgs,
@@ -950,45 +956,50 @@ fn decode_tool_arguments(tool: &str, arguments: &str) -> Result<serde_json::Valu
     let value: serde_json::Value =
         serde_json::from_str(arguments).map_err(|_| "the tool arguments are not valid JSON")?;
     let decoded = match tool {
-        "list_folder" => serde_json::to_value(
-            serde_json::from_value::<ListFolderArgs>(value)
-                .map_err(|_| "the tool arguments do not match list_folder")?,
-        ),
-        "stat" => serde_json::to_value(
-            serde_json::from_value::<StatArgs>(value)
-                .map_err(|_| "the tool arguments do not match stat")?,
-        ),
-        "read_file" => serde_json::to_value(
-            serde_json::from_value::<ReadFileArgs>(value)
-                .map_err(|_| "the tool arguments do not match read_file")?,
-        ),
-        "find" => serde_json::to_value(
-            serde_json::from_value::<FindArgs>(value)
-                .map_err(|_| "the tool arguments do not match find")?,
-        ),
-        "disk_space" => serde_json::to_value(
-            serde_json::from_value::<DiskSpaceArgs>(value)
-                .map_err(|_| "the tool arguments do not match disk_space")?,
-        ),
-        "search_text" => serde_json::to_value(
-            serde_json::from_value::<SearchTextArgs>(value)
-                .map_err(|_| "the tool arguments do not match search_text")?,
-        ),
-        "summarize" => serde_json::to_value(
-            serde_json::from_value::<SummarizeArgs>(value)
-                .map_err(|_| "the tool arguments do not match summarize")?,
-        ),
-        "propose_plan" => serde_json::to_value(
-            serde_json::from_value::<ProposePlanArgs>(value)
-                .map_err(|_| "the tool arguments do not match propose_plan")?,
-        ),
-        "propose_plugin" => serde_json::to_value(
-            serde_json::from_value::<ProposePluginArgs>(value)
-                .map_err(|_| "the tool arguments do not match propose_plugin")?,
-        ),
+        "list_folder" => decode_one::<ListFolderArgs>(value, tool),
+        "stat" => decode_one::<StatArgs>(value, tool),
+        "read_file" => decode_one::<ReadFileArgs>(value, tool),
+        "find" => decode_one::<FindArgs>(value, tool),
+        "disk_space" => decode_one::<DiskSpaceArgs>(value, tool),
+        "search_text" => decode_one::<SearchTextArgs>(value, tool),
+        "summarize" => decode_one::<SummarizeArgs>(value, tool),
+        "propose_plan" => decode_one::<ProposePlanArgs>(value, tool),
+        "list_plugins" => decode_one::<ListPluginsArgs>(value, tool),
+        "create_plugin" => decode_one::<CreatePluginArgs>(value, tool),
+        "open_plugin" => decode_one::<OpenPluginArgs>(value, tool),
+        "fork_plugin" => decode_one::<ForkPluginArgs>(value, tool),
+        "list_plugin_files" => decode_one::<ListPluginFilesArgs>(value, tool),
+        "read_plugin_file" => decode_one::<ReadPluginFileArgs>(value, tool),
+        "write_plugin_file" => decode_one::<WritePluginFileArgs>(value, tool),
+        "patch_plugin_file" => decode_one::<PatchPluginFileArgs>(value, tool),
+        "delete_plugin_file" => decode_one::<DeletePluginFileArgs>(value, tool),
+        "rename_plugin_file" => decode_one::<RenamePluginFileArgs>(value, tool),
+        "set_manifest" => decode_one::<SetManifestArgs>(value, tool),
+        "get_diagnostics" => decode_one::<GetDiagnosticsArgs>(value, tool),
+        "validate_plugin" => decode_one::<ValidatePluginArgs>(value, tool),
+        "preview_render" => decode_one::<PreviewRenderArgs>(value, tool),
+        "sample_data" => decode_one::<SampleDataArgs>(value, tool),
+        "peek_file" => decode_one::<PeekFileArgs>(value, tool),
+        "peek_folder" => decode_one::<PeekFolderArgs>(value, tool),
+        "test_scraper" => decode_one::<TestScraperArgs>(value, tool),
+        "api_reference" => decode_one::<ApiReferenceArgs>(value, tool),
+        "save_plugin" => decode_one::<SavePluginArgs>(value, tool),
+        "discard_draft" => decode_one::<DiscardDraftArgs>(value, tool),
+        "delete_plugin" => decode_one::<DeletePluginArgs>(value, tool),
         _ => return Err("the model asked for an unknown tool".to_owned()),
-    };
-    decoded.map_err(|_| "the decoded tool arguments could not be canonicalised".to_owned())
+    }?;
+    Ok(decoded)
+}
+
+/// Decodes one typed Tool argument object, then canonicalises it.
+fn decode_one<T: serde::de::DeserializeOwned + serde::Serialize>(
+    value: serde_json::Value,
+    tool: &str,
+) -> Result<serde_json::Value, String> {
+    let decoded: T = serde_json::from_value(value)
+        .map_err(|_| format!("the tool arguments do not match {tool}"))?;
+    serde_json::to_value(decoded)
+        .map_err(|_| "the decoded tool arguments could not be canonicalised".to_owned())
 }
 
 /// The final pre-handler check: decode, then ask the Turn's policy.
@@ -1073,6 +1084,7 @@ fn dynamic_tool(
                         tool: tool_name.clone(),
                         arguments: arguments_text,
                         capability,
+                        last_edit: crate::tools::project::is_edit_tool(&tool_name),
                     })
                     .await;
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

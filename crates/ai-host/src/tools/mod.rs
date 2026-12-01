@@ -15,7 +15,7 @@ use crate::provider::ToolSpec;
 pub mod access;
 pub mod date;
 pub mod plan;
-pub mod plugin;
+pub mod project;
 pub mod read;
 
 /// The order a listing or search returns its entries in.
@@ -342,16 +342,12 @@ pub fn tool_specs(mode: Mode) -> Vec<ToolSpec> {
              the user approves, and nothing is deleted permanently.",
             Capability::ModifyFiles,
         )),
-        Mode::Plugin => tools.push(spec::<plugin::ProposePluginArgs>(
-            "propose_plugin",
-            "Propose one bounded Lua plugin package for the user to approve.",
-            Capability::WritePlugin,
-        )),
+        Mode::Plugin => tools.extend(project::specs()),
     }
     tools
 }
 
-fn spec<T: schemars::JsonSchema>(
+pub(crate) fn spec<T: schemars::JsonSchema>(
     name: &str,
     description: &str,
     capability: Capability,

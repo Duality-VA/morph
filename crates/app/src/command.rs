@@ -238,8 +238,6 @@ pub enum Command {
         connection: view_model::assistant::Connection,
         /// The User_Instructions file, when one is configured.
         instructions: Option<PathBuf>,
-        /// The plugin folder and ids the Turn may install into, when it may.
-        plugin: Option<ai_host::PluginContext>,
         /// The Grants already held for this Turn.
         grants: Vec<ai_host::Grant>,
         /// The provider-spelled reasoning effort, when one was chosen.
@@ -285,14 +283,6 @@ pub enum Command {
         plan: Box<ai_host::ApprovedPlan>,
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<Vec<ai_host::PlanOutcome>>,
-    },
-    /// Write one approved plugin install and add it to the Plugin_Runtime
-    /// (Requirements 24.5, 24.7).
-    AssistantInstallPlugin {
-        /// The immutable install permit.
-        permit: Box<ai_host::PluginInstallPermit>,
-        /// The files the approved proposal carries.
-        files: Vec<(String, String)>,
     },
     /// Resolve this Turn's inline code spans against the Scope_Folder.
     AssistantResolveLinks {
@@ -987,7 +977,6 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             context,
             connection,
             instructions,
-            plugin,
             grants,
             effort,
             attachments,
@@ -1049,7 +1038,7 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 context.earlier = check_earlier(&vfs, earlier, context.show_hidden).await;
                 let mode = context.mode;
                 let environment: Arc<dyn ai_host::ToolEnvironment> = Arc::new(
-                    crate::assistant::bridge::ShellEnvironment::new(bridge_sink, turn, plugin),
+                    crate::assistant::bridge::ShellEnvironment::new(bridge_sink, turn),
                 );
                 let input = ai_host::TurnInput {
                     turn,
@@ -1115,39 +1104,6 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::AssistantChanged { paths: touched }));
                 let _ = reply.send(outcomes);
                 let _ = sink.send(Msg::Reply(Reply::AssistantServed));
-            });
-        }
-        Command::AssistantInstallPlugin { permit, files } => {
-            let vfs = Arc::clone(&ctx.vfs);
-            let plugin_id = permit.id.clone();
-            let folder = permit.root.clone();
-            ctx.handle.spawn(async move {
-                let written = crate::assistant::tools::write_install(&vfs, &permit, &files).await;
-                let prepared = match written {
-                    Ok(install) => {
-                        let native = install.folder.as_path().to_path_buf();
-                        match tokio::task::spawn_blocking(move || {
-                            plugin_host::prepare_plugin(&native)
-                        })
-                        .await
-                        {
-                            Ok(Ok(prepared)) => Ok(Box::new(prepared)),
-                            Ok(Err(diagnostics)) => Err(diagnostics
-                                .into_iter()
-                                .map(|diagnostic| diagnostic.message)
-                                .collect()),
-                            Err(error) => Err(vec![error.to_string()]),
-                        }
-                    }
-                    Err(message) => {
-                        let _ = folder;
-                        Err(vec![message])
-                    }
-                };
-                let _ = sink.send(Msg::Reply(Reply::AssistantPrepared {
-                    plugin_id,
-                    prepared,
-                }));
             });
         }
         Command::AssistantResolveLinks { scope, texts } => {
@@ -1531,6 +1487,7 @@ mod tests {
             tool: "list_folder".to_owned(),
             arguments: r#"{"label":"Listing the folder"}"#.to_owned(),
             capability: Capability::ReadListing,
+            last_edit: false,
         };
         let result = ai_host::ToolResult {
             id: request.id.clone(),

@@ -266,32 +266,6 @@ pub fn message(state: &mut AppState, message: crate::message::Msg) -> Vec<Comman
         Msg::AssistantPlanRequest { plan, reply, .. } => {
             vec![Command::AssistantRunPlan { plan, reply }]
         }
-        Msg::AssistantInstallRequest {
-            turn,
-            permit,
-            files,
-            reply,
-        } => {
-            if state.assistant.turn != Some(turn) {
-                let _ = reply.send(ai_host::ToolResult {
-                    id: view_model::assistant::StepId::from_bytes([0; 16]),
-                    content: "the turn is no longer running".to_owned(),
-                    is_error: true,
-                    content_bytes: 0,
-                    path: None,
-                });
-                return Vec::new();
-            }
-            state.assistant.pending_install = Some(crate::assistant::plugins::PendingInstall {
-                plugin_id: permit.id.clone(),
-                folder: permit.root.clone(),
-                turn,
-                conversation: state.frame.assistant.chat.conversation.id,
-                reply,
-                step: view_model::assistant::StepId::from_bytes([0; 16]),
-            });
-            vec![crate::assistant::plugins::write(permit, files)]
-        }
         _ => Vec::new(),
     }
 }
@@ -454,7 +428,11 @@ fn success_action(
     use view_model::assistant::SuccessActionKind;
     match kind {
         SuccessActionKind::SwitchView(text) => {
-            let address = crate::assistant::plugins::address_of(state, text);
+            let address = state
+                .offered
+                .iter()
+                .find(|offered| offered.address.as_str() == text)
+                .map(|offered| offered.address.clone());
             match address {
                 Some(address) => crate::update::views::choose_address(state, &address),
                 None => Vec::new(),
@@ -617,7 +595,6 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
     state.assistant.turn_started = Some(state.now);
     panel(state, PanelMessage::TurnStarted { turn });
     let instructions = Some(state.config_dir.root.join("AGENTS.md"));
-    let plugin = plugin_context(state);
     let grants = held_grants(state);
     let effort =
         (state.frame.assistant.effort != "default").then(|| state.frame.assistant.effort.clone());
@@ -650,49 +627,11 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
         context,
         connection,
         instructions,
-        plugin,
         grants,
         effort,
         attachments,
         earlier,
     }]
-}
-
-/// The Plugin_Install context a Plugin-mode Turn needs.
-fn plugin_context(state: &AppState) -> Option<ai_host::PluginContext> {
-    if state.frame.assistant.chat.mode() != Mode::Plugin {
-        return None;
-    }
-    let root = engine_core::VfsPath::new(
-        engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
-        &state.config_dir.user_plugins,
-    )
-    .ok()?;
-    let mut known: Vec<String> = state
-        .plugin
-        .as_ref()
-        .map(|plugin| {
-            plugin
-                .plugins()
-                .into_iter()
-                .map(|info| info.id.as_str().to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Ok(entries) = std::fs::read_dir(&state.config_dir.user_plugins) {
-        for entry in entries.flatten() {
-            if entry.path().is_dir()
-                && let Some(name) = entry.file_name().to_str()
-            {
-                known.push(name.to_owned());
-            }
-        }
-    }
-    Some(ai_host::PluginContext {
-        root,
-        known_ids: known,
-        conversation: state.frame.assistant.chat.conversation.id,
-    })
 }
 
 /// Every Grant the Turn starts with: this process's Session_Grants and the
@@ -1067,10 +1006,6 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             Ok(()) => Vec::new(),
             Err(error) => notify(state, error.to_string(), Tone::Warning),
         },
-        Reply::AssistantPrepared {
-            plugin_id,
-            prepared,
-        } => crate::assistant::plugins::prepared(state, plugin_id, prepared.map(|boxed| *boxed)),
         Reply::AssistantLinksResolved(texts) => {
             panel(state, PanelMessage::FileLinksResolved(texts))
         }
@@ -1336,7 +1271,13 @@ pub fn context_for(
     show_hidden: bool,
     selected_names: Vec<String>,
 ) -> TurnContext {
+    let project = ai_host::ProjectSession {
+        drafts_root: scope.clone(),
+        user_plugins: scope.clone(),
+        open: None,
+    };
     TurnContext {
+        project,
         scope,
         display_path,
         mode,

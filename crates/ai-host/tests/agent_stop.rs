@@ -58,11 +58,19 @@ fn input(script: Vec<FakeScriptItem>) -> (TurnInput, Arc<FakeModel>) {
         mode: Mode::Assist,
         messages: Vec::new(),
         timeline: Vec::new(),
+        project: None,
         created_at_ms: 0,
         changed_at_ms: 0,
     };
+    let scope =
+        VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path");
     let context = TurnContext {
-        scope: VfsPath::new(ProviderId::new("local"), std::env::temp_dir()).expect("absolute path"),
+        project: ai_host::project::ProjectSession {
+            drafts_root: scope.clone(),
+            user_plugins: scope.clone(),
+            open: None,
+        },
+        scope,
         display_path: std::env::temp_dir().display().to_string(),
         mode: Mode::Assist,
         platform: Platform::host(),

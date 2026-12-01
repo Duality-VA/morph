@@ -26,9 +26,11 @@ pub mod gate;
 pub mod instructions;
 pub mod key_store;
 pub mod permission;
+pub mod project;
 pub mod provider;
 pub mod providers;
 pub mod redact;
+pub mod reference;
 pub mod runtime;
 pub mod tool_log;
 pub mod tools;
@@ -47,20 +49,21 @@ pub use gate::GatedEnvironment;
 pub use instructions::{InstructionSet, compile as compile_instructions};
 pub use key_store::{KeyPersistence, KeyStore, KeyStoreError, MemoryKeyStore, OsKeyStore};
 pub use permission::{AllowedCall, GateDecision, Grant, GrantLifetime, PermissionGate, Refusal};
+pub use project::{
+    DiagnosticDto, EditBatch, OpenProject, ProjectCall, ProjectOutcome, ProjectRequest,
+    ProjectSession, WriteSummary, WriteToken,
+};
 pub use provider::{
     ApprovalDecision, ApprovalRequest, Attachment, ConnectionSecret, DecisionEvent, FakeModel,
-    FakeScriptItem, ModelDiscovery, ModelFacts, ModelOption, PluginContext, ProviderClient,
-    ProviderError, ProviderEvent, ProviderMessage, ProviderResult, ProviderStream, ProviderTurn,
-    SecretString, ToolEnvironment, ToolRequest, ToolResult, ToolSpec, TurnCancellation,
+    FakeScriptItem, ModelDiscovery, ModelFacts, ModelOption, ProviderClient, ProviderError,
+    ProviderEvent, ProviderMessage, ProviderResult, ProviderStream, ProviderTurn, SecretString,
+    ToolEnvironment, ToolRequest, ToolResult, ToolSpec, TurnCancellation,
 };
 pub use providers::ProviderAdapter;
 pub use redact::{REDACTED, Redactor};
 pub use runtime::{AssistantEvent, AssistantEvents, AssistantHandle, AssistantRequest, start};
 pub use tool_log::{PrivacyLog, PrivacyRecord, TOOL_LOG_LIMIT, ToolLog, ToolLogEntry};
 pub use tools::plan::{ApprovedPlan, PlanOutcome, execute as execute_plan};
-pub use tools::plugin::{
-    PluginInstallPermit, PluginProposal, PluginProposalError, ProposePluginArgs,
-};
 
 /// The Plan types the Shell's executor implements.
 pub mod plan {

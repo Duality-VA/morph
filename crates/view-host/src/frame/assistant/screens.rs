@@ -674,6 +674,7 @@ fn capability_label(capability: Capability) -> &'static str {
         Capability::ReadContents => "Read files",
         Capability::ModifyFiles => "Change files",
         Capability::WritePlugin => "Write plugins",
+        Capability::EditDraft => "Edit drafts",
     }
 }
 

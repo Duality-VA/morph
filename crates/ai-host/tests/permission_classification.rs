@@ -40,6 +40,8 @@ fn access(capability: Capability, path: VfsPath, hidden: bool, symlink: bool) ->
         hidden,
         symlink,
         arguments: "{}".to_owned(),
+        project_root: None,
+        needs_project: false,
     }
 }
 

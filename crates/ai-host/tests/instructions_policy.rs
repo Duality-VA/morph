@@ -29,6 +29,8 @@ fn access(capability: Capability) -> ToolAccess {
         hidden: false,
         symlink: false,
         arguments: "{}".to_owned(),
+        project_root: None,
+        needs_project: false,
     }
 }
 
@@ -99,6 +101,11 @@ proptest! {
             text: format!("a{injected}b"),
         };
         let context = TurnContext {
+            project: ai_host::project::ProjectSession {
+                drafts_root: scope(),
+                user_plugins: scope(),
+                open: None,
+            },
             scope: scope(),
             display_path: "lab".to_owned(),
             mode: Mode::Assist,

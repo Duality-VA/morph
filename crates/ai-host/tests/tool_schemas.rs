@@ -6,9 +6,7 @@
 
 use ai_host::tools::{
     DiskSpaceArgs, FindArgs, FindKind, GroupBy, ListFolderArgs, ProposePlanArgs, ReadFileArgs,
-    SearchTextArgs, SortBy, StatArgs, SummarizeArgs, canonical_schema,
-    plan::PlanOperationArgs,
-    plugin::{PluginFileArgs, PluginViewArgs, ProposePluginArgs},
+    SearchTextArgs, SortBy, StatArgs, SummarizeArgs, canonical_schema, plan::PlanOperationArgs,
 };
 use proptest::prelude::*;
 use serde_json::Value;
@@ -385,18 +383,6 @@ fn every_argument_struct_denies_unknown_fields() {
     assert_unknown_rejected::<PlanOperationArgs>(
         "PlanOperationArgs",
         r#"{"kind":"trash","source":"a","extra":1}"#,
-    );
-    assert_unknown_rejected::<ProposePluginArgs>(
-        "ProposePluginArgs",
-        r#"{"id":"p","files":[],"views":[],"extra":1}"#,
-    );
-    assert_unknown_rejected::<PluginFileArgs>(
-        "PluginFileArgs",
-        r#"{"path":"a","content":"b","extra":1}"#,
-    );
-    assert_unknown_rejected::<PluginViewArgs>(
-        "PluginViewArgs",
-        r#"{"id":"a","title":"t","extra":1}"#,
     );
 }
 

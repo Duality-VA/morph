@@ -28,6 +28,8 @@ fn access(capability: Capability) -> ToolAccess {
         hidden: false,
         symlink: false,
         arguments: "{}".to_owned(),
+        project_root: None,
+        needs_project: false,
     }
 }
 

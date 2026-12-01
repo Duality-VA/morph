@@ -12,23 +12,23 @@
 //! biased on cancellation, and the loop's own cancellation select ends the
 //! stream.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc::UnboundedSender;
-use view_model::assistant::{ApprovalCard, ApprovalDecision, StepId};
+use view_model::assistant::{ApprovalCard, ApprovalDecision, ApprovalRow, StepId};
 
 use crate::agent::TurnEvent;
 use crate::budget::TurnBudget;
 use crate::permission::{GateDecision, Grant, PermissionGate};
+use crate::project::{ProjectCall, ProjectOutcome, ProjectRequest, ProjectSession};
 use crate::provider::{
-    ApprovalRequest, PluginContext, ToolEnvironment, ToolRequest, ToolResult, TurnCancellation,
+    ApprovalRequest, ToolEnvironment, ToolRequest, ToolResult, TurnCancellation,
 };
 use crate::tools::access::{self, Call};
 use crate::tools::plan::{self, ApprovedPlan, PlanOutcome};
-use crate::tools::plugin::{self, PluginInstallPermit};
+use crate::tools::project::report::cap_result;
 
 /// An environment that enforces the Turn's policy before the Shell sees a call.
 pub struct GatedEnvironment {
@@ -40,9 +40,9 @@ pub struct GatedEnvironment {
     exhausted: Arc<AtomicBool>,
     scope: engine_core::VfsPath,
     show_hidden: bool,
-    installs: Mutex<HashMap<String, PluginInstallPermit>>,
-    /// The last load diagnostics of each install, for the final error card.
-    last_load: Mutex<HashMap<String, String>>,
+    /// The project the Shell keeps across Turns; the Shell's copy is the
+    /// source of truth and the gate updates this one from each outcome.
+    project: Mutex<ProjectSession>,
 }
 
 impl GatedEnvironment {
@@ -61,6 +61,7 @@ impl GatedEnvironment {
         cancellation: TurnCancellation,
         events: UnboundedSender<TurnEvent>,
         show_hidden: bool,
+        project: ProjectSession,
     ) -> Self {
         let mut gate = PermissionGate::new(scope.clone(), mode);
         for grant in grants {
@@ -75,9 +76,12 @@ impl GatedEnvironment {
             exhausted,
             scope,
             show_hidden,
-            installs: Mutex::new(HashMap::new()),
-            last_load: Mutex::new(HashMap::new()),
+            project: Mutex::new(project),
         }
+    }
+
+    fn lock_project(&self) -> std::sync::MutexGuard<'_, ProjectSession> {
+        self.project.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_gate(&self) -> std::sync::MutexGuard<'_, PermissionGate> {
@@ -122,7 +126,13 @@ impl GatedEnvironment {
         match call {
             Call::Read { access } => self.dispatch_read(request, access).await,
             Call::Plan { access, plan } => self.dispatch_plan(request, access, plan).await,
-            Call::Plugin { args } => self.dispatch_plugin(request, args).await,
+            Call::Project {
+                access,
+                request: project,
+            } => self.dispatch_project(request, access, project).await,
+            Call::Reference { access, topic } => {
+                self.dispatch_reference(request, access, topic).await
+            }
         }
     }
 
@@ -232,145 +242,154 @@ impl GatedEnvironment {
         }
     }
 
-    async fn dispatch_plugin(
+    async fn dispatch_project(
         &self,
         request: ToolRequest,
-        args: plugin::ProposePluginArgs,
+        access: crate::permission::ToolAccess,
+        project_request: ProjectRequest,
     ) -> ToolResult {
-        let Some(context) = self.inner.plugin_context() else {
-            return failed(request.id, "Plugin installation is not available");
-        };
-        let target = match context.root.join(&args.id) {
-            Ok(target) => target,
-            Err(error) => return failed(request.id, error.to_string()),
-        };
-
-        // A second proposal for an approved install is a bounded Repair_Attempt:
-        // it rewrites the same files without a new card.
-        let repairing = {
-            let installs = self.installs.lock().unwrap_or_else(PoisonError::into_inner);
-            installs.contains_key(&args.id)
-        };
-
-        if repairing {
-            return self.repair_plugin(request, args, context, target).await;
+        match access.capability {
+            view_model::assistant::Capability::WritePlugin => {
+                let call = ProjectCall {
+                    step: request.id,
+                    request: project_request,
+                    batch: crate::project::EditBatch {
+                        last: request.last_edit,
+                    },
+                };
+                match self.inner.project(call).await {
+                    ProjectOutcome::NeedsApproval { summary, token } => {
+                        self.ask_and_commit(request.id, summary, token).await
+                    }
+                    outcome => self.apply_project_outcome(request.id, outcome),
+                }
+            }
+            _ => {
+                let decision = self.lock_gate().decide(&access);
+                match decision {
+                    GateDecision::Refuse(refusal) => failed(request.id, refusal.reason),
+                    GateDecision::Allow(_) => {
+                        let call = ProjectCall {
+                            step: request.id,
+                            request: project_request,
+                            batch: crate::project::EditBatch {
+                                last: request.last_edit,
+                            },
+                        };
+                        let outcome = self.inner.project(call).await;
+                        self.apply_project_outcome(request.id, outcome)
+                    }
+                    GateDecision::Ask(card) => {
+                        self.send(TurnEvent::Approval(card.card.clone()));
+                        match self.ask(&card).await {
+                            None | Some(ApprovalDecision::Deny) => {
+                                let mut decided = card.card;
+                                decided.decision = Some(ApprovalDecision::Deny);
+                                self.send(TurnEvent::Approval(decided));
+                                failed(request.id, crate::permission::DENIED_READ)
+                            }
+                            Some(decision) => {
+                                let mut decided = card.card;
+                                decided.decision = Some(decision);
+                                self.send(TurnEvent::Approval(decided));
+                                let call = ProjectCall {
+                                    step: request.id,
+                                    request: project_request,
+                                    batch: crate::project::EditBatch {
+                                        last: request.last_edit,
+                                    },
+                                };
+                                let outcome = self.inner.project(call).await;
+                                self.apply_project_outcome(request.id, outcome)
+                            }
+                        }
+                    }
+                }
+            }
         }
-
-        let proposal = match plugin::validate(args, context.root.clone(), &context.known_ids) {
-            Ok(proposal) => proposal,
-            Err(error) => return failed(request.id, error.to_string()),
-        };
-        let card = self.lock_gate().offer_install(&proposal, &target);
-        self.send(TurnEvent::Approval(card.clone()));
-        let Some(decision) = self.ask(&ApprovalRequest { card: card.clone() }).await else {
-            let mut decided = card;
-            decided.decision = Some(ApprovalDecision::Deny);
-            self.send(TurnEvent::Approval(decided));
-            return failed(request.id, "The user denied the install");
-        };
-        if decision == ApprovalDecision::Deny {
-            let mut decided = card;
-            decided.decision = Some(ApprovalDecision::Deny);
-            self.send(TurnEvent::Approval(decided));
-            return failed(request.id, "The user denied the install");
-        }
-        let files: Vec<(String, String)> = proposal
-            .files
-            .iter()
-            .map(|file| (file.path.clone(), file.content.clone()))
-            .collect();
-        let permit = {
-            let mut gate = self.lock_gate();
-            gate.approve_install(card.id, decision, context.conversation)
-        };
-        let Some(permit) = permit else {
-            return failed(request.id, "The install card is no longer open");
-        };
-        self.record_install(permit.clone());
-        let mut decided = card;
-        decided.decision = Some(decision);
-        let result = self.run_install(request.id, permit, files).await;
-        decided.outcomes.push(result.content.clone());
-        self.send(TurnEvent::Approval(decided));
-        result
     }
 
-    async fn repair_plugin(
-        &self,
-        request: ToolRequest,
-        args: plugin::ProposePluginArgs,
-        context: PluginContext,
-        target: engine_core::VfsPath,
-    ) -> ToolResult {
-        let proposal = match plugin::validate(args, context.root.clone(), &[]) {
-            Ok(proposal) => proposal,
-            Err(error) => return failed(request.id, error.to_string()),
+    fn apply_project_outcome(&self, id: StepId, outcome: ProjectOutcome) -> ToolResult {
+        let result = match outcome {
+            ProjectOutcome::Result(result) => result,
+            ProjectOutcome::Opened { result, project } => {
+                self.lock_project().open = Some(project);
+                result
+            }
+            ProjectOutcome::Closed { result } => {
+                self.lock_project().open = None;
+                result
+            }
+            ProjectOutcome::NeedsApproval { .. } => {
+                return failed(id, "the project did not build a card");
+            }
         };
-        let mut permit = {
-            let mut installs = self.installs.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(permit) = installs.remove(&proposal.id) else {
-                return failed(request.id, "The install is no longer open");
-            };
-            permit
-        };
-        if let Err(error) = permit.repair() {
-            self.record_install(permit);
-            let last = self.last_load(&proposal.id);
-            self.send(TurnEvent::Error(repair_error(&proposal.id, &target, &last)));
-            let _ = error;
-            return failed(request.id, "This install has used its three repairs");
-        }
-        permit = permit.with_files(
-            proposal
-                .files
-                .iter()
-                .map(|file| file.path.clone())
-                .collect(),
-        );
-        let files: Vec<(String, String)> = proposal
-            .files
-            .iter()
-            .map(|file| (file.path.clone(), file.content.clone()))
-            .collect();
-        self.record_install(permit.clone());
-        self.run_install(request.id, permit, files).await
-    }
-
-    fn record_install(&self, permit: PluginInstallPermit) {
-        let mut installs = self.installs.lock().unwrap_or_else(PoisonError::into_inner);
-        installs.insert(permit.id.clone(), permit);
-    }
-
-    /// The last load diagnostics the Shell reported for `id`.
-    fn last_load(&self, id: &str) -> String {
-        self.last_load
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| "the plugin still does not load".to_owned())
-    }
-
-    async fn run_install(
-        &self,
-        id: StepId,
-        permit: PluginInstallPermit,
-        files: Vec<(String, String)>,
-    ) -> ToolResult {
-        let mut result = self.inner.install_plugin(id, &permit, &files).await;
-        if result.is_error {
-            self.last_load
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(permit.id.clone(), result.content.clone());
-        }
+        let mut result = result;
         if !self.charge(result.content_bytes) {
             return failed(id, "This turn reached its content limit.");
         }
-        if result.path.is_none() {
-            result.path = Some(permit.root.display());
-        }
+        result.id = id;
+        result.content = cap_result(&result.content);
         result
+    }
+
+    /// Shows a Save or delete card and, on Approve, commits the token.
+    async fn ask_and_commit(
+        &self,
+        id: StepId,
+        summary: crate::project::WriteSummary,
+        token: crate::project::WriteToken,
+    ) -> ToolResult {
+        let card = write_card(&summary);
+        self.send(TurnEvent::Approval(card.clone()));
+        let decision = self.ask(&ApprovalRequest { card: card.clone() }).await;
+        let mut decided = card;
+        let approved = matches!(
+            decision,
+            Some(ApprovalDecision::Approve)
+                | Some(ApprovalDecision::ApproveForSession)
+                | Some(ApprovalDecision::ApproveForFolder)
+        );
+        decided.decision = Some(if approved {
+            decision.unwrap_or(ApprovalDecision::Deny)
+        } else {
+            ApprovalDecision::Deny
+        });
+        self.send(TurnEvent::Approval(decided));
+        if !approved {
+            return failed(id, crate::permission::DENIED_WRITE);
+        }
+        let call = ProjectCall {
+            step: id,
+            request: ProjectRequest::Commit(token),
+            batch: crate::project::EditBatch::default(),
+        };
+        let outcome = self.inner.project(call).await;
+        self.apply_project_outcome(id, outcome)
+    }
+
+    async fn dispatch_reference(
+        &self,
+        request: ToolRequest,
+        access: crate::permission::ToolAccess,
+        topic: String,
+    ) -> ToolResult {
+        match self.lock_gate().decide(&access) {
+            GateDecision::Refuse(refusal) => failed(request.id, refusal.reason),
+            GateDecision::Allow(_) | GateDecision::Ask(_) => {
+                let text = match crate::reference::topic(&topic) {
+                    Some(section) => section.to_owned(),
+                    None => format!("topics: {}", crate::reference::topics().join(", ")),
+                };
+                ToolResult {
+                    id: request.id,
+                    content: cap_result(&text),
+                    is_error: false,
+                    content_bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    path: None,
+                }
+            }
+        }
     }
 
     async fn run_allowed(&self, request: ToolRequest) -> ToolResult {
@@ -390,12 +409,14 @@ impl ToolEnvironment for GatedEnvironment {
         if self.cancellation.is_cancelled() {
             return failed(request.id, "The turn was stopped");
         }
+        let project = self.lock_project().clone();
         let call = match access::decode(
             request.id,
             &request.tool,
             &request.arguments,
             &self.scope,
             self.show_hidden,
+            &project,
         ) {
             Ok(call) => call,
             Err(error) => return failed(request.id, error.to_string()),
@@ -407,21 +428,8 @@ impl ToolEnvironment for GatedEnvironment {
         self.inner.decide(request).await
     }
 
-    fn plugin_context(&self) -> Option<PluginContext> {
-        self.inner.plugin_context()
-    }
-
     async fn run_plan(&self, plan: &ApprovedPlan) -> Vec<PlanOutcome> {
         self.inner.run_plan(plan).await
-    }
-
-    async fn install_plugin(
-        &self,
-        id: StepId,
-        permit: &PluginInstallPermit,
-        files: &[(String, String)],
-    ) -> ToolResult {
-        self.inner.install_plugin(id, permit, files).await
     }
 }
 
@@ -457,14 +465,39 @@ fn outcome_text(outcome: &PlanOutcome) -> String {
     }
 }
 
-fn repair_error(
-    plugin: &str,
-    folder: &engine_core::VfsPath,
-    reason: &str,
-) -> view_model::assistant::ErrorCard {
-    view_model::assistant::ErrorCard {
-        title: format!("Plugin {plugin} still does not load"),
-        message: format!("{reason}. Its files are in {}.", folder.display()),
-        actions: Vec::new(),
+fn write_card(summary: &crate::project::WriteSummary) -> ApprovalCard {
+    let title = if summary.delete {
+        format!("Delete plugin {}", summary.plugin)
+    } else {
+        format!("Save plugin {}", summary.plugin)
+    };
+    let mut rows = vec![ApprovalRow {
+        description: summary.target.display(),
+        ..Default::default()
+    }];
+    for (path, size) in &summary.added {
+        rows.push(ApprovalRow {
+            description: format!("add {path} ({size} bytes)"),
+            ..Default::default()
+        });
+    }
+    for (path, size) in &summary.changed {
+        rows.push(ApprovalRow {
+            description: format!("change {path} ({size} bytes)"),
+            ..Default::default()
+        });
+    }
+    for path in &summary.removed {
+        rows.push(ApprovalRow {
+            description: format!("remove {path}"),
+            ..Default::default()
+        });
+    }
+    ApprovalCard {
+        id: crate::permission::fresh_decision_id(),
+        title,
+        rows,
+        decision: None,
+        outcomes: Vec::new(),
     }
 }

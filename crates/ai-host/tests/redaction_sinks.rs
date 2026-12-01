@@ -33,6 +33,7 @@ fn conversation_with(text: String) -> Conversation {
             created_at_ms: 0,
         }],
         timeline: Vec::new(),
+        project: None,
         created_at_ms: 0,
         changed_at_ms: 0,
     }

@@ -19,6 +19,7 @@ use view_model::assistant::{
     ErrorCard, Message, MessageRole, MessageStatus, Mode, Step, StepOutcome, StepSummary,
     SuccessAction, SuccessActionKind, SuccessCard, TimelineItem,
 };
+use view_model::project::{ProjectEvent, ProjectEventKind};
 
 use crate::redact::Redactor;
 
@@ -223,6 +224,7 @@ impl ChatStore {
     pub fn canonical(&self, conversation: &Conversation) -> Conversation {
         let mut canonical = conversation.clone();
         canonical.title = self.redactor.redact(&canonical.title);
+        canonical.project = canonical.project.map(|id| self.redactor.redact(&id));
         for message in &mut canonical.messages {
             message.text = self.redactor.redact(&message.text);
         }
@@ -287,6 +289,11 @@ impl ChatStore {
                 actions: card.actions.clone(),
             }),
             TimelineItem::Warning(text) => TimelineItem::Warning(self.redactor.redact(text)),
+            TimelineItem::Project(event) => TimelineItem::Project(ProjectEvent {
+                text: self.redactor.redact(&event.text),
+                diff: event.diff.as_deref().map(|diff| self.redactor.redact(diff)),
+                ..event.clone()
+            }),
         }
     }
 
@@ -394,6 +401,9 @@ struct ChatFileV1 {
     mode: String,
     messages: Vec<StoredMessage>,
     timeline: Vec<StoredItem>,
+    /// The plugin id of a Project_Conversation; absent in older files (18.1).
+    #[serde(default)]
+    project: Option<String>,
     created_at_ms: i64,
     changed_at_ms: i64,
 }
@@ -431,6 +441,13 @@ enum StoredItem {
         actions: Vec<String>,
     },
     Warning(String),
+    Project {
+        kind: String,
+        text: String,
+        #[serde(default)]
+        diff: Option<String>,
+        at_ms: i64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -483,6 +500,7 @@ impl ChatFileV1 {
             mode: mode_id(conversation.mode).to_owned(),
             messages: conversation.messages.iter().map(stored_message).collect(),
             timeline: conversation.timeline.iter().map(stored_item).collect(),
+            project: conversation.project.clone(),
             created_at_ms: conversation.created_at_ms,
             changed_at_ms: conversation.changed_at_ms,
         }
@@ -502,6 +520,7 @@ impl ChatFileV1 {
                 .filter_map(loaded_message)
                 .collect(),
             timeline: self.timeline.into_iter().filter_map(loaded_item).collect(),
+            project: self.project,
             created_at_ms: self.created_at_ms,
             changed_at_ms: self.changed_at_ms,
         })
@@ -635,6 +654,12 @@ fn stored_item(item: &TimelineItem) -> StoredItem {
                 .collect(),
         },
         TimelineItem::Warning(text) => StoredItem::Warning(text.clone()),
+        TimelineItem::Project(event) => StoredItem::Project {
+            kind: project_event_kind_id(event.kind).to_owned(),
+            text: event.text.clone(),
+            diff: event.diff.clone(),
+            at_ms: event.at_ms,
+        },
     }
 }
 
@@ -710,6 +735,55 @@ fn loaded_item(item: StoredItem) -> Option<TimelineItem> {
                 .collect(),
         }),
         StoredItem::Warning(text) => TimelineItem::Warning(text),
+        StoredItem::Project {
+            kind,
+            text,
+            diff,
+            at_ms,
+        } => TimelineItem::Project(ProjectEvent {
+            kind: project_event_kind_from(&kind)?,
+            text,
+            diff,
+            at_ms,
+        }),
+    })
+}
+
+/// The stable spelling of a Project_Event kind.
+fn project_event_kind_id(kind: ProjectEventKind) -> &'static str {
+    match kind {
+        ProjectEventKind::Created => "created",
+        ProjectEventKind::Forked => "forked",
+        ProjectEventKind::Opened => "opened",
+        ProjectEventKind::Edited => "edited",
+        ProjectEventKind::Added => "added",
+        ProjectEventKind::Removed => "removed",
+        ProjectEventKind::Renamed => "renamed",
+        ProjectEventKind::Manifest => "manifest",
+        ProjectEventKind::Reloaded => "reloaded",
+        ProjectEventKind::Preview => "preview",
+        ProjectEventKind::Saved => "saved",
+        ProjectEventKind::Reverted => "reverted",
+        ProjectEventKind::Discarded => "discarded",
+    }
+}
+
+fn project_event_kind_from(id: &str) -> Option<ProjectEventKind> {
+    Some(match id {
+        "created" => ProjectEventKind::Created,
+        "forked" => ProjectEventKind::Forked,
+        "opened" => ProjectEventKind::Opened,
+        "edited" => ProjectEventKind::Edited,
+        "added" => ProjectEventKind::Added,
+        "removed" => ProjectEventKind::Removed,
+        "renamed" => ProjectEventKind::Renamed,
+        "manifest" => ProjectEventKind::Manifest,
+        "reloaded" => ProjectEventKind::Reloaded,
+        "preview" => ProjectEventKind::Preview,
+        "saved" => ProjectEventKind::Saved,
+        "reverted" => ProjectEventKind::Reverted,
+        "discarded" => ProjectEventKind::Discarded,
+        _ => return None,
     })
 }
 
@@ -852,6 +926,7 @@ mod tests {
         let loaded = store.load(&id).expect("a legacy chat loads");
         assert_eq!(loaded.id, id);
         assert_eq!(loaded.title, "Old plan");
+        assert_eq!(loaded.project, None);
         let Some(TimelineItem::Approval(card)) = loaded.timeline.first() else {
             panic!("the approval card was lost");
         };

@@ -22,6 +22,8 @@ pub mod markdown;
 pub mod natural;
 pub mod node;
 pub mod palette;
+pub mod preview;
+pub mod project;
 pub mod selection;
 pub mod template;
 pub mod tokens;

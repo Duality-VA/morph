@@ -67,6 +67,7 @@ dependencies = [
  "futures",
  "keyring",
  "proptest",
+ "regex",
  "reqwest",
  "rig-agent",
  "rig-core",

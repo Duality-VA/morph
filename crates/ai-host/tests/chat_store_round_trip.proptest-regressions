@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8fafcf51266c03d7b3c4744c8d8efb6a37016ae0147115f9f42fcac3f7546e35 # shrinks to conversation = Conversation { id: ConversationId(01010101010101010101010101010101), title: "", mode: Assist, messages: [], timeline: [], project: Some("a key sk-secretkey0123456789 here"), created_at_ms: 0, changed_at_ms: 0 }

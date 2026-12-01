@@ -684,6 +684,7 @@ impl Default for ChatState {
                 mode: Mode::Assist,
                 messages: Vec::new(),
                 timeline: Vec::new(),
+                project: None,
                 created_at_ms: 0,
                 changed_at_ms: 0,
             },
@@ -747,6 +748,7 @@ impl ChatState {
             mode,
             messages: Vec::new(),
             timeline: Vec::new(),
+            project: None,
             created_at_ms: now_ms,
             changed_at_ms: now_ms,
         };

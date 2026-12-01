@@ -1306,6 +1306,16 @@ fn timeline_item<'a>(
         .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
         .style(kit::wash_style(palette, ColorToken::Warning))
         .into(),
+        // UI: task 1.47
+        TimelineItem::Project(event) => container(
+            text(&event.text)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::TextMuted))
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
+        .into(),
     }
 }
 

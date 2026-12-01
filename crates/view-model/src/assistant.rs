@@ -253,6 +253,8 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     /// Everything the transcript shows, including steps and cards.
     pub timeline: Vec<TimelineItem>,
+    /// The plugin id of a Project_Conversation, when this is one (18.1, 18.4).
+    pub project: Option<String>,
     /// When it was created, in milliseconds since the Unix epoch.
     pub created_at_ms: i64,
     /// When it last changed, in milliseconds since the Unix epoch.
@@ -274,6 +276,8 @@ pub enum TimelineItem {
     Error(ErrorCard),
     /// A short non-fatal notice.
     Warning(String),
+    /// One change of the open Plugin_Project.
+    Project(crate::project::ProjectEvent),
 }
 
 /// One progress Step, created when a tool call is dispatched.
@@ -390,10 +394,13 @@ impl ApprovalCard {
     /// The answers the card offers, in the order they are listed.
     ///
     /// A plugin install has only `Approve` and `Deny`: a folder or session
-    /// grant has no meaning for it (PD-17).
+    /// grant has no meaning for it (PD-17). Saving, deleting and discarding a
+    /// project ask the same way.
     #[must_use]
     pub fn options(&self) -> Vec<ApprovalDecision> {
-        let install = self.title.starts_with("Install plugin");
+        let confirm_only = ["Save plugin", "Delete plugin", "Discard draft"]
+            .iter()
+            .any(|prefix| self.title.starts_with(prefix));
         [
             ApprovalDecision::Approve,
             ApprovalDecision::ApproveForSession,
@@ -402,7 +409,7 @@ impl ApprovalCard {
         ]
         .into_iter()
         .filter(|decision| {
-            !install || matches!(decision, ApprovalDecision::Approve | ApprovalDecision::Deny)
+            !confirm_only || matches!(decision, ApprovalDecision::Approve | ApprovalDecision::Deny)
         })
         .collect()
     }
@@ -504,6 +511,8 @@ pub enum Capability {
     ModifyFiles,
     /// Write a generated plugin inside an approved installation.
     WritePlugin,
+    /// Change the open Plugin_Project's Draft.
+    EditDraft,
 }
 
 impl Capability {
@@ -514,6 +523,7 @@ impl Capability {
             Self::ReadContents => "read_contents",
             Self::ModifyFiles => "modify_files",
             Self::WritePlugin => "write_plugin",
+            Self::EditDraft => "edit_draft",
         }
     }
 
@@ -524,6 +534,7 @@ impl Capability {
             "read_contents" => Some(Self::ReadContents),
             "modify_files" => Some(Self::ModifyFiles),
             "write_plugin" => Some(Self::WritePlugin),
+            "edit_draft" => Some(Self::EditDraft),
             _ => None,
         }
     }

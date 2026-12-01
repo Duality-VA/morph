@@ -41,6 +41,7 @@ fn conversation() -> impl Strategy<Value = Conversation> {
         mode: Mode::Assist,
         messages,
         timeline: Vec::new(),
+        project: None,
         created_at_ms: 0,
         changed_at_ms: 0,
     })
