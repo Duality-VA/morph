@@ -31,7 +31,7 @@ return {
                 local rows = {}
                 for _, entry in ipairs(data.entries) do
                     local items = ""
-                    if entry.kind == "folder" then
+                    if entry.kind == "dir" then
                         items = tostring(count(entry.id))
                     end
                     table.insert(rows, { entry.name, entry.kind, items })

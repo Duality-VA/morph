@@ -1,15 +1,28 @@
 # Scrape
 
 ```lua
-scrape = {
-  version = 1,
-  fields = { vendor = "text", amount = "number" },
-  wants = function(entry) return entry.ext == "xlsx" end,
-  run = function(entry)
-    local bytes, err = fs.read(entry.id, { max_bytes = 65536 })
-    if not bytes then return nil end
-    return { vendor = "Acme", amount = 120.5 }
-  end,
+return {
+  views = {
+    {
+      id = "bills",
+      title = "Bills",
+      matches = function(ctx) return 50 end,
+      init = function(ctx) return {} end,
+      render = function(state, data)
+        return ui.table { columns = { { label = "Vendor", field = "fields.vendor" } } }
+      end,
+      scrape = {
+        version = 1,
+        fields = { vendor = "text", amount = "number" },
+        wants = function(entry) return entry.ext == "xlsx" end,
+        run = function(entry)
+          local bytes, err = fs.read(entry.id, { max_bytes = 65536 })
+          if not bytes then return nil end
+          return { vendor = "Acme", amount = 120.5 }
+        end,
+      },
+    },
+  },
 }
 ```
 

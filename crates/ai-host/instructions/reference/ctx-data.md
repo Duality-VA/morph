@@ -20,7 +20,7 @@
 | `data.sort` | The active sort, `{ by = "...", desc = bool }`. |
 | `data.now` | The render time in epoch milliseconds. |
 
-An entry has `id`, `name`, `path`, `kind` (`file`, `folder` or `link`), `ext`,
+An entry has `id`, `name`, `path`, `kind` (`file`, `dir` or `link`), `ext`,
 `size`, `modified`, `created`, `read_only`, `hidden` and `is_link`.
 
 Use `entry.id` with `fs.*` and with `action.open` / `action.select`; use

@@ -264,6 +264,7 @@ async fn create_draft(
         return Err("the starter is not available".to_owned());
     };
     let root = draft_root(session, id)?;
+    ensure_draft_dir(vfs, session, root.dir()).await?;
     write_package(vfs, &root, files, id, name).await?;
     let prepared = prepare_root(vfs, &root).await?;
     Ok(IoOutcome::Opened {

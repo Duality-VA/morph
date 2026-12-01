@@ -22,6 +22,9 @@ use crate::scrape::{ScrapeItem, ScrapeOutcome, ScrapedValue};
 use crate::view::{ViewAddress, ViewId};
 use crate::worker::{self, SpawnOptions};
 
+/// The most entries a Preview_Worker receives.
+pub const MAX_ENTRIES: usize = 5_000;
+
 /// The wall deadline of one preview job.
 pub const PREVIEW_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -336,7 +339,9 @@ impl Runtime {
                     return Vec::new();
                 };
                 let score = run.score;
-                let shown = run.inputs.as_ref().map_or(0, |inputs| inputs.entries.len());
+                let total = run.inputs.as_ref().map_or(0, |inputs| inputs.entries.len());
+                let shown = total.min(MAX_ENTRIES);
+                let cut_at = (total > MAX_ENTRIES).then_some(MAX_ENTRIES);
                 let node = node.clone();
                 self.finish_preview(
                     ticket,
@@ -344,7 +349,7 @@ impl Runtime {
                         score,
                         node,
                         shown,
-                        cut_at: Some(5_000).filter(|cut| shown > *cut),
+                        cut_at,
                         diagnostics: self.diagnostics(&response.plugin).unwrap_or_default(),
                     },
                 )

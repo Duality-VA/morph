@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cff17bf618bd2e33af3d01cf7e1b5fbc249edff7026dc46e3aefe4b2811279f5 # shrinks to content = "", path = "../escape.lua"

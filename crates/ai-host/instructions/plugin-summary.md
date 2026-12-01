@@ -3,8 +3,9 @@
 `init.lua` returns `{ id, title, icon, matches, scrape?, init?, render }`.
 `render(state, data)` returns one template: `ui.table`, `ui.tree` or `ui.grid`.
 
-Entries in `data.entries` have `id`, `name`, `path`, `kind`, `ext`, `size`,
-`modified`, `created`, `read_only`, `hidden`, `is_link`.
+`data.entries` have `id`, `name`, `path`, `kind`, `ext`, `size`,
+`modified`, `created`, `read_only`, `hidden`, `is_link`. `kind` is `file`,
+`dir` or `link`.
 
 ## Functions
 

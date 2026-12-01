@@ -1048,7 +1048,7 @@ impl Runtime {
         let mut entries: Vec<(SessionId, EntryRecord)> = session
             .visible_records(&self.location.filters)
             .into_iter()
-            .take(crate::limits::DEFINITION_MAX_NODES)
+            .take(crate::preview::MAX_ENTRIES + 1)
             .collect();
         if entries.is_empty() {
             entries = Vec::new();
