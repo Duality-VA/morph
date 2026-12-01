@@ -709,11 +709,15 @@ Read tools map to existing bounded VFS calls:
 
 | Tool | Shell execution |
 |---|---|
-| `list_folder` | paged `Vfs::list`, sorted only for deterministic output, max 2,000 |
+| `list_folder` | paged `Vfs::list` over the whole folder (scan cap 20,000), sorted by name, size or modified time, returned as one page with the folder's totals |
 | `stat` | `Vfs::stat` |
-| `read_file` | one `Vfs::read` at offset 0, max 64 KiB; binary detection before text |
-| `find` | breadth-first bounded lists, depth 8, visited 20,000, returned 2,000 |
-| `propose_plan` | immutable approved plan; direct create/rename and queued copy/move/trash |
+| `read_file` | one `Vfs::read` at the requested offset, max 64 KiB; binary detection before text |
+| `find` | breadth-first walk, depth 8, visited 100,000, 20 s; matches are sorted, then cut to the page size (default 100, max 500) |
+| `summarize` | the same walk with depth 32, visited 500,000, 20 s; totals files, folders and file bytes, optionally grouped by extension, kind or child folder |
+| `disk_space` | `Vfs::disk_space`: `statvfs` on Linux, `GetDiskFreeSpaceExW` on Windows; free is what the user can write |
+| `search_text` | the `find` walk selects files, then `Vfs::read` of at most 1 MiB each (64 MiB total); the returned lines are content for the budget and Privacy |
+| selected images and PDFs | `view_model::attachment::plan` decides per selected entry (the panel shows it, the Shell obeys it); the runner reads each file with `Vfs::read`, the adapter sends it as image or document content on the newest user message only |
+| `propose_plan` | immutable approved plan; direct create folder, `write_file` with `CreateNew`, rename, and queued copy/move/trash |
 | `propose_plugin` | immutable install permit; engine create/write, prepare, runtime add |
 
 `find` does not follow links. Hidden filtering uses the turn's captured show-hidden flag.

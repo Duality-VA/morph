@@ -2,7 +2,8 @@
 //!
 //! One operation runs at a time, in the order the Approval_Card listed, and the
 //! first failure stops the Plan: every later operation stays `NotRun`
-//! (Requirement 15.6). `create_dir` and `rename` call the Engine directly; a
+//! (Requirement 15.6). `create_dir`, `write_file` (never replacing) and `rename`
+//! call the Engine directly; a
 //! copy, move or Trash is one `OperationRequest` awaited to its summary, so the
 //! same engine path as an interactive operation is used. A Trash that this
 //! location cannot do reports `This location has no Trash` and never falls back
@@ -14,7 +15,7 @@ use ai_host::ApprovedPlan;
 use ai_host::plan::{PlanExecutor, PlanOperation};
 use async_trait::async_trait;
 use engine_core::{
-    EngineError, OperationEvent, OperationKind, OperationRequest, OperationSummary, Vfs,
+    EngineError, OperationEvent, OperationKind, OperationRequest, OperationSummary, Vfs, WriteMode,
 };
 
 /// The Engine-backed Plan executor.
@@ -86,6 +87,16 @@ impl PlanExecutor for EngineExecutor {
                 .await
                 .map(|_| format!("Created folder {name}"))
                 .map_err(|error| error.to_string()),
+            PlanOperation::CreateFile {
+                parent,
+                name,
+                content,
+            } => self
+                .vfs
+                .write_file(parent, name, content.as_bytes(), WriteMode::CreateNew)
+                .await
+                .map(|_| format!("Created file {name}"))
+                .map_err(|error| error.to_string()),
             PlanOperation::Rename { source, new_name } => self
                 .vfs
                 .rename(source, new_name)
@@ -124,6 +135,20 @@ impl PlanExecutor for EngineExecutor {
                 )
                 .await
             }
+            PlanOperation::Restore { path } => self
+                .vfs
+                .restore_from_trash(path)
+                .await
+                .map(|_| "Restored from the Trash".to_owned())
+                .map_err(|error| match error {
+                    EngineError::NotFound { .. } => {
+                        "Nothing in the Trash came from there".to_owned()
+                    }
+                    EngineError::AlreadyExists { .. } => {
+                        "Something is already there, so it was not restored".to_owned()
+                    }
+                    other => other.to_string(),
+                }),
             PlanOperation::Trash { source } => {
                 self.operation(OperationKind::Trash, source.clone(), None, |_| {
                     "Moved to the Trash".to_owned()

@@ -228,7 +228,19 @@ impl App {
             self.state
                 .view_area
                 .view(&self.state.frame, &self.shell.assets, map, Some(&slot));
-        view_host::view(&self.state.frame, &self.shell.assets, area, Message::Frame)
+        let secret = self
+            .state
+            .assistant
+            .secret
+            .as_ref()
+            .map(|draft| draft.expose());
+        view_host::view_with_secret(
+            &self.state.frame,
+            &self.shell.assets,
+            area,
+            Message::Frame,
+            secret,
+        )
     }
 
     /// The palette of the current theme and platform mode.

@@ -14,6 +14,12 @@ use view_model::assistant::{ApprovalCard, ApprovalRow, DecisionId, PlanId};
 /// The most operations one Plan may contain.
 pub const MAX_PLAN_OPERATIONS: usize = 200;
 
+/// The most bytes of text one `create_file` operation may carry.
+///
+/// Well under the engine's own 1 MiB write limit: the content travels through
+/// the model's reply, so a large file is a copy or a download, not a plan row.
+pub const MAX_CREATE_FILE_BYTES: usize = 64 * 1024;
+
 /// One operation as the model proposes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -24,6 +30,16 @@ pub enum PlanOperationArgs {
         parent: String,
         /// The new folder's name.
         name: String,
+    },
+    /// Create one new text file. It never replaces an existing file.
+    CreateFile {
+        /// The containing folder, relative to the scope or absolute.
+        parent: String,
+        /// The new file's name.
+        name: String,
+        /// The file's text, at most 64 KiB; empty for an empty file.
+        #[serde(default)]
+        content: String,
     },
     /// Rename one entry within its folder.
     Rename {
@@ -51,6 +67,12 @@ pub enum PlanOperationArgs {
         /// The entry to trash.
         source: String,
     },
+    /// Put an entry that was moved to the Trash back where it was. Never
+    /// replaces a file that is there now. This is how a Trash is undone.
+    Restore {
+        /// Where the entry was before it was trashed.
+        path: String,
+    },
 }
 
 /// One validated operation.
@@ -62,6 +84,15 @@ pub enum PlanOperation {
         parent: VfsPath,
         /// The new folder's name.
         name: String,
+    },
+    /// Create one new text file.
+    CreateFile {
+        /// The containing folder.
+        parent: VfsPath,
+        /// The new file's name.
+        name: String,
+        /// The file's text.
+        content: String,
     },
     /// Rename one entry.
     Rename {
@@ -89,14 +120,20 @@ pub enum PlanOperation {
         /// The entry.
         source: VfsPath,
     },
+    /// Put a trashed entry back at `path`.
+    Restore {
+        /// Where the entry was.
+        path: VfsPath,
+    },
 }
 
 impl PlanOperation {
     /// The paths this operation targets.
     pub fn targets(&self) -> Vec<&VfsPath> {
         match self {
-            Self::CreateFolder { parent, .. } => vec![parent],
+            Self::CreateFolder { parent, .. } | Self::CreateFile { parent, .. } => vec![parent],
             Self::Rename { source, .. } | Self::Trash { source } => vec![source],
+            Self::Restore { path } => vec![path],
             Self::Move {
                 source,
                 destination,
@@ -114,6 +151,15 @@ impl PlanOperation {
             Self::CreateFolder { parent, name } => {
                 format!("Create folder {name} in {}", parent.display())
             }
+            Self::CreateFile {
+                parent,
+                name,
+                content,
+            } => format!(
+                "Create file {name} in {} ({} bytes)",
+                parent.display(),
+                content.len()
+            ),
             Self::Rename { source, new_name } => {
                 format!("Rename {} to {new_name}", source.display())
             }
@@ -126,6 +172,7 @@ impl PlanOperation {
                 destination,
             } => format!("Copy {} to {}", source.display(), destination.display()),
             Self::Trash { source } => format!("Move {} to the Trash", source.display()),
+            Self::Restore { path } => format!("Restore {} from the Trash", path.display()),
         }
     }
 }
@@ -157,6 +204,11 @@ pub enum PlanError {
         /// A short explanation.
         message: String,
     },
+    /// A `create_file` operation carried more than [`MAX_CREATE_FILE_BYTES`].
+    #[error(
+        "create_file content is over {MAX_CREATE_FILE_BYTES} bytes; split it or copy a file instead"
+    )]
+    FileTooLarge,
     /// Permanent delete is not available.
     #[error("Permanent delete is not available to the assistant")]
     PermanentDelete,
@@ -185,6 +237,20 @@ pub fn parse(
                     parent: resolve(scope, &parent)?,
                     name,
                 },
+                PlanOperationArgs::CreateFile {
+                    parent,
+                    name,
+                    content,
+                } => {
+                    if content.len() > MAX_CREATE_FILE_BYTES {
+                        return Err(PlanError::FileTooLarge);
+                    }
+                    PlanOperation::CreateFile {
+                        parent: resolve(scope, &parent)?,
+                        name,
+                        content,
+                    }
+                }
                 PlanOperationArgs::Rename { source, new_name } => PlanOperation::Rename {
                     source: resolve(scope, &source)?,
                     new_name,
@@ -205,6 +271,9 @@ pub fn parse(
                 },
                 PlanOperationArgs::Trash { source } => PlanOperation::Trash {
                     source: resolve(scope, &source)?,
+                },
+                PlanOperationArgs::Restore { path } => PlanOperation::Restore {
+                    path: resolve(scope, &path)?,
                 },
             })
         })
@@ -228,6 +297,70 @@ pub fn resolve(scope: &VfsPath, raw: &str) -> Result<VfsPath, PlanError> {
     })
 }
 
+/// `path` as the row shows it: relative to `scope` when it lies inside it, so
+/// a long run of rows is not a long run of `/home/…/same/prefix`.
+fn shown(path: &VfsPath, scope: &VfsPath) -> String {
+    if path.is_within(scope)
+        && let Ok(relative) = path.as_path().strip_prefix(scope.as_path())
+    {
+        let relative = relative.display().to_string();
+        return if relative.is_empty() {
+            ".".to_owned()
+        } else {
+            relative
+        };
+    }
+    path.display()
+}
+
+impl PlanOperation {
+    /// The operation split for display: verb, subject, destination, detail.
+    fn parts(&self, scope: &VfsPath) -> (&'static str, String, Option<String>, Option<String>) {
+        let join = |parent: &VfsPath, name: &str| match parent.join(name) {
+            Ok(path) => shown(&path, scope),
+            Err(_) => format!("{}/{name}", shown(parent, scope)),
+        };
+        match self {
+            Self::CreateFolder { parent, name } => {
+                ("Create folder", join(parent, name), None, None)
+            }
+            Self::CreateFile {
+                parent,
+                name,
+                content,
+            } => (
+                "Create file",
+                join(parent, name),
+                None,
+                Some(format!("{} bytes", content.len())),
+            ),
+            Self::Rename { source, new_name } => {
+                ("Rename", shown(source, scope), Some(new_name.clone()), None)
+            }
+            Self::Move {
+                source,
+                destination,
+            } => (
+                "Move",
+                shown(source, scope),
+                Some(shown(destination, scope)),
+                None,
+            ),
+            Self::Copy {
+                source,
+                destination,
+            } => (
+                "Copy",
+                shown(source, scope),
+                Some(shown(destination, scope)),
+                None,
+            ),
+            Self::Trash { source } => ("Trash", shown(source, scope), None, None),
+            Self::Restore { path } => ("Restore", shown(path, scope), None, None),
+        }
+    }
+}
+
 /// The card rows: parsed operations only, with outside targets marked.
 pub fn card_rows(plan: &Plan) -> Vec<ApprovalRow> {
     plan.operations
@@ -238,9 +371,14 @@ pub fn card_rows(plan: &Plan) -> Vec<ApprovalRow> {
                 .into_iter()
                 .find(|target| !target.is_within(&plan.scope))
                 .map(|target| format!("Outside {}", target.display()));
+            let (verb, subject, to, detail) = operation.parts(&plan.scope);
             ApprovalRow {
                 description: operation.description(),
                 outside,
+                verb: Some(verb.to_owned()),
+                subject: Some(subject),
+                to,
+                detail,
             }
         })
         .collect()
@@ -260,7 +398,7 @@ pub fn card(plan: &Plan, decision: DecisionId) -> ApprovalCard {
 /// Builds the audit card a granted Plan shows (Requirement 18.4).
 pub fn grant_card(plan: &Plan, folder: VfsPath) -> ApprovalCard {
     ApprovalCard {
-        id: DecisionId::from_bytes([0; 16]),
+        id: crate::permission::fresh_decision_id(),
         title: format!("Approved by your grant for {}", folder.display()),
         rows: card_rows(plan),
         decision: Some(view_model::assistant::ApprovalDecision::Approve),
@@ -353,6 +491,69 @@ mod tests {
             std::env::temp_dir().join("morph-ai-work"),
         )
         .expect("absolute")
+    }
+
+    #[test]
+    fn card_rows_split_each_operation_into_verb_path_and_destination() {
+        let operations = vec![
+            PlanOperationArgs::CreateFolder {
+                parent: "photos".to_owned(),
+                name: "001".to_owned(),
+            },
+            PlanOperationArgs::Move {
+                source: "photos/IMG_1.jpg".to_owned(),
+                destination: "photos/001".to_owned(),
+            },
+            PlanOperationArgs::Rename {
+                source: "a.txt".to_owned(),
+                new_name: "b.txt".to_owned(),
+            },
+            PlanOperationArgs::CreateFile {
+                parent: ".".to_owned(),
+                name: "n.md".to_owned(),
+                content: "hello".to_owned(),
+            },
+            PlanOperationArgs::Restore {
+                path: "old/x.log".to_owned(),
+            },
+        ];
+        let plan = parse(PlanId::from_bytes([3; 16]), &scope(), operations).expect("a plan");
+        let rows = card_rows(&plan);
+        let seen: Vec<(&str, &str, Option<&str>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.verb.as_deref().unwrap_or(""),
+                    row.subject.as_deref().unwrap_or(""),
+                    row.to.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("Create folder", "photos/001", None),
+                ("Move", "photos/IMG_1.jpg", Some("photos/001")),
+                ("Rename", "a.txt", Some("b.txt")),
+                ("Create file", "n.md", None),
+                ("Restore", "old/x.log", None),
+            ]
+        );
+        assert_eq!(rows[3].detail.as_deref(), Some("5 bytes"));
+        assert!(rows.iter().all(|row| row.outside.is_none()));
+        // The sentence stays whole, for anything that still reads it.
+        assert!(rows[1].description.starts_with("Move "));
+    }
+
+    #[test]
+    fn a_row_outside_the_scope_shows_its_full_path_and_is_marked() {
+        let operations = vec![PlanOperationArgs::Trash {
+            source: "/var/elsewhere/x.log".to_owned(),
+        }];
+        let plan = parse(PlanId::from_bytes([4; 16]), &scope(), operations).expect("a plan");
+        let rows = card_rows(&plan);
+        assert_eq!(rows[0].subject.as_deref(), Some("/var/elsewhere/x.log"));
+        assert!(rows[0].outside.is_some());
     }
 
     #[test]

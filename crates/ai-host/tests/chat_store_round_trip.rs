@@ -96,6 +96,7 @@ fn timeline_item() -> impl Strategy<Value = TimelineItem> {
                     .map(|step| ApprovalRow {
                         description: step.label.clone(),
                         outside: None,
+                        ..Default::default()
                     })
                     .collect(),
                 decision: Some(ApprovalDecision::Approve),

@@ -45,6 +45,7 @@ fn context() -> TurnContext {
         platform: Platform::host(),
         selected_names: Vec::new(),
         show_hidden: false,
+        earlier: Vec::new(),
     }
 }
 
@@ -74,6 +75,8 @@ fn input(script: Vec<FakeScriptItem>) -> (TurnInput, Arc<FakeModel>) {
             tools: Vec::new(),
             environment: Arc::new(RecordingEnvironment),
             grants: Vec::new(),
+            effort: None,
+            attachments: Vec::new(),
         },
         model,
     )

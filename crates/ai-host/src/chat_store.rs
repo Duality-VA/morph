@@ -256,6 +256,13 @@ impl ChatStore {
                     .map(|row| ApprovalRow {
                         description: self.redactor.redact(&row.description),
                         outside: row.outside.clone(),
+                        verb: row.verb.clone(),
+                        subject: row
+                            .subject
+                            .as_deref()
+                            .map(|text| self.redactor.redact(text)),
+                        to: row.to.as_deref().map(|text| self.redactor.redact(text)),
+                        detail: row.detail.clone(),
                     })
                     .collect(),
                 outcomes: card
@@ -285,7 +292,10 @@ impl ChatStore {
 
     fn canonical_step(&self, step: &Step) -> Step {
         let outcome = match (&step.outcome, step.tool.as_str()) {
-            (StepOutcome::Succeeded { output }, "read_file" | "find") => {
+            (
+                StepOutcome::Succeeded { output },
+                "read_file" | "find" | "summarize" | "search_text",
+            ) => {
                 // File contents never reach the chat file.
                 StepOutcome::Succeeded {
                     output: format!("[content omitted: {} bytes]", output.len()),
@@ -427,6 +437,15 @@ enum StoredItem {
 struct StoredRow {
     description: String,
     outside: Option<String>,
+    // Chats saved before rows were split for display have none of these.
+    #[serde(default)]
+    verb: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -570,6 +589,10 @@ fn stored_item(item: &TimelineItem) -> StoredItem {
                 .map(|row| StoredRow {
                     description: row.description.clone(),
                     outside: row.outside.clone(),
+                    verb: row.verb.clone(),
+                    subject: row.subject.clone(),
+                    to: row.to.clone(),
+                    detail: row.detail.clone(),
                 })
                 .collect(),
             decision: card.decision.map(|decision| {
@@ -636,6 +659,10 @@ fn loaded_item(item: StoredItem) -> Option<TimelineItem> {
                 .map(|row| ApprovalRow {
                     description: row.description,
                     outside: row.outside,
+                    verb: row.verb,
+                    subject: row.subject,
+                    to: row.to,
+                    detail: row.detail,
                 })
                 .collect(),
             decision: decision.and_then(|decision| {

@@ -29,6 +29,21 @@ use rustix::io::Errno;
 
 use crate::platform::{reject_overlong, special_name};
 
+/// The size and available space of the filesystem holding `path` (`statvfs`).
+///
+/// `f_bavail`, not `f_bfree`: the blocks a non-root user may actually use.
+pub(crate) fn disk_space(path: &Path) -> PlatformResult<engine_fs_local::spi::PlatformDiskSpace> {
+    reject_overlong(path)?;
+    let stat = rustix::fs::statvfs(path).map_err(|errno| {
+        PlatformError::from_io(&std::io::Error::from_raw_os_error(errno.raw_os_error()))
+    })?;
+    let block = stat.f_frsize;
+    Ok(engine_fs_local::spi::PlatformDiskSpace {
+        total: stat.f_blocks.saturating_mul(block),
+        available: stat.f_bavail.saturating_mul(block),
+    })
+}
+
 /// Creates one directory.
 pub(crate) fn create_dir(path: &Path) -> PlatformResult<()> {
     reject_overlong(path)?;
@@ -304,6 +319,24 @@ mod tests {
     use std::time::Duration;
 
     use tempfile::TempDir;
+
+    #[test]
+    fn disk_space_of_a_real_folder_never_reports_more_free_than_total() {
+        let dir = TempDir::new().expect("a temp dir");
+        let space = super::disk_space(dir.path()).expect("statvfs on a temp dir");
+        assert!(space.total > 0);
+        assert!(space.available <= space.total);
+    }
+
+    #[test]
+    fn disk_space_of_a_missing_path_is_not_found() {
+        let dir = TempDir::new().expect("a temp dir");
+        let missing = dir.path().join("gone");
+        assert!(matches!(
+            super::disk_space(&missing),
+            Err(engine_fs_local::spi::PlatformError::NotFound)
+        ));
+    }
 
     use super::*;
     use crate::platform::PATH_MAX;

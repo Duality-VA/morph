@@ -32,9 +32,37 @@ pub enum StatIntent {
     },
 }
 
+/// One selected file the next message carries to the model.
+///
+/// Only the handle: the runner reads the bytes off the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRequest {
+    /// The file.
+    pub path: VfsPath,
+    /// The file's name, for the model's own labels and for warnings.
+    pub name: String,
+    /// What the file is.
+    pub kind: view_model::attachment::AttachmentKind,
+}
+
+/// A kept tool result and what the journal says about it, for the runner to
+/// check against the disk when a turn starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierCheck {
+    /// The result.
+    pub entry: crate::assistant::memory::Remembered,
+    /// Whether the change journal already marked it changed.
+    pub journal_changed: bool,
+}
+
 /// One unit of work for the Command runner.
 ///
 /// Every variant is plain data; the handles a runner needs stay in the runner.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a Command is built once and moved once through a channel; boxing the \
+              large variants would add an allocation and a deref at every use for no gain"
+)]
 pub enum Command {
     /// Read the Places the engine can start browsing from.
     Roots,
@@ -214,6 +242,12 @@ pub enum Command {
         plugin: Option<ai_host::PluginContext>,
         /// The Grants already held for this Turn.
         grants: Vec<ai_host::Grant>,
+        /// The provider-spelled reasoning effort, when one was chosen.
+        effort: Option<String>,
+        /// The selected files that travel with the message.
+        attachments: Vec<AttachmentRequest>,
+        /// The results kept from earlier turns, to be checked against the disk.
+        earlier: Vec<EarlierCheck>,
     },
     /// Stop one Turn.
     AssistantStop {
@@ -823,6 +857,8 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::AssistantModels {
                     connection: id,
                     result: Err("No provider adapter is available in this build".to_owned()),
+                    efforts: Vec::new(),
+                    inputs: Default::default(),
                 }));
                 return;
             };
@@ -842,11 +878,15 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                                 "The saved key could not be read: {}",
                                 error_text_key(&error)
                             )),
+                            efforts: Vec::new(),
+                            inputs: Default::default(),
                         }));
                         return;
                     }
                 };
+                let model_id = connection.model_id.clone();
                 let connection = ai_host::ConnectionSecret { connection, secret };
+                let facts = provider.model_facts(&connection, &model_id).await;
                 let result = tokio::time::timeout(
                     std::time::Duration::from_secs(15),
                     provider.test_connection(&connection),
@@ -863,6 +903,8 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::AssistantModels {
                     connection: id,
                     result,
+                    efforts: facts.efforts,
+                    inputs: facts.inputs,
                 }));
             });
         }
@@ -947,8 +989,12 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             instructions,
             plugin,
             grants,
+            effort,
+            attachments,
+            earlier,
         } => {
             let bridge_sink = sink.clone();
+            let vfs = Arc::clone(&ctx.vfs);
             ctx.handle.spawn(async move {
                 let (user_instructions, warning) = match instructions {
                     Some(path) => match tokio::task::spawn_blocking(move || std::fs::read(&path))
@@ -998,6 +1044,9 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     }
                 };
                 let connection = ai_host::ConnectionSecret { connection, secret };
+                let attachments = read_attachments(&vfs, &attachments, &sink).await;
+                let mut context = context;
+                context.earlier = check_earlier(&vfs, earlier, context.show_hidden).await;
                 let mode = context.mode;
                 let environment: Arc<dyn ai_host::ToolEnvironment> = Arc::new(
                     crate::assistant::bridge::ShellEnvironment::new(bridge_sink, turn, plugin),
@@ -1012,6 +1061,8 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     tools: ai_host::tools::tool_specs(mode),
                     environment,
                     grants,
+                    effort,
+                    attachments,
                 };
                 if handle
                     .send(ai_host::AssistantRequest::StartTurn(Box::new(input)))
@@ -1035,6 +1086,10 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             ctx.handle.spawn(async move {
                 let result =
                     crate::assistant::tools::read_tool(&vfs, &scope, show_hidden, &request).await;
+                if let Some(entry) = remembered(&vfs, &scope, show_hidden, &request, &result).await
+                {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantRemember(Box::new(entry))));
+                }
                 if result.content_bytes > 0 {
                     let _ = sink.send(Msg::Reply(Reply::AssistantPrivacy {
                         path: result.path.clone(),
@@ -1048,7 +1103,16 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
         Command::AssistantRunPlan { plan, reply } => {
             let vfs = Arc::clone(&ctx.vfs);
             ctx.handle.spawn(async move {
+                let touched: Vec<PathBuf> = plan
+                    .operations
+                    .iter()
+                    .flat_map(|operation| operation.targets())
+                    .map(|path| path.as_path().to_path_buf())
+                    .collect();
                 let outcomes = crate::assistant::plans::run(vfs, &plan).await;
+                // Told before the model hears the outcome, so the next turn
+                // already knows these paths changed.
+                let _ = sink.send(Msg::Reply(Reply::AssistantChanged { paths: touched }));
                 let _ = reply.send(outcomes);
                 let _ = sink.send(Msg::Reply(Reply::AssistantServed));
             });
@@ -1196,6 +1260,156 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             debug_assert!(false, "a widget task reached the Command runner");
         }
     }
+}
+
+/// Reads the selected files a message carries, off the UI thread.
+///
+/// A file that changed, vanished, or turns out not to be text is left out with
+/// a warning, so the message still goes. Each file read is one Privacy record.
+async fn read_attachments(
+    vfs: &Arc<dyn Vfs>,
+    requests: &[AttachmentRequest],
+    sink: &tokio::sync::mpsc::UnboundedSender<Msg>,
+) -> Vec<ai_host::Attachment> {
+    let warn = |text: String| {
+        let _ = sink.send(Msg::Reply(Reply::AssistantWarning(text)));
+    };
+    let mut attachments = Vec::new();
+    for request in requests {
+        let limit = request.kind.max_bytes();
+        let read = vfs
+            .read(
+                &request.path,
+                engine_core::ReadOptions {
+                    offset: 0,
+                    // One byte past the limit tells a file that grew from one
+                    // that fits.
+                    max_bytes: limit + 1,
+                },
+            )
+            .await;
+        let read = match read {
+            Ok(read) if read.eof && read.bytes.len() as u64 <= limit => read,
+            Ok(_) => {
+                warn(format!(
+                    "{} is now too large to attach and was not sent.",
+                    request.name
+                ));
+                continue;
+            }
+            Err(error) => {
+                warn(format!("{} could not be attached: {error}", request.name));
+                continue;
+            }
+        };
+        // A file with an unrecognised extension is tried as text; its bytes
+        // decide. A NUL or invalid UTF-8 means it is not.
+        if request.kind == view_model::attachment::AttachmentKind::Text
+            && (read.bytes.contains(&0) || std::str::from_utf8(&read.bytes).is_err())
+        {
+            warn(format!(
+                "{} is not a text file, and no model reads this type, so it was not sent.",
+                request.name
+            ));
+            continue;
+        }
+        let _ = sink.send(Msg::Reply(Reply::AssistantPrivacy {
+            path: Some(request.path.display()),
+            bytes: read.bytes.len() as u64,
+        }));
+        attachments.push(ai_host::Attachment {
+            name: request.name.clone(),
+            kind: request.kind,
+            bytes: read.bytes,
+        });
+    }
+    attachments
+}
+
+/// The tool result to keep for later turns, or `None` for one that is not
+/// worth keeping: a failure, a content tool, or a path that cannot be read.
+///
+/// The folder's modified time is taken now, so a later turn can tell whether
+/// the folder changed in between.
+async fn remembered(
+    vfs: &Arc<dyn Vfs>,
+    scope: &VfsPath,
+    show_hidden: bool,
+    request: &ai_host::ToolRequest,
+    result: &ai_host::ToolResult,
+) -> Option<crate::assistant::memory::Remembered> {
+    use crate::assistant::memory::REMEMBERED_TOOLS;
+    if result.is_error || !REMEMBERED_TOOLS.contains(&request.tool.as_str()) {
+        return None;
+    }
+    let decoded =
+        ai_host::tools::read::validate(&request.tool, &request.arguments, scope, show_hidden)
+            .ok()?;
+    let target = decoded.targets().into_iter().next()?;
+    let modified_ms = vfs
+        .stat(&target)
+        .await
+        .ok()
+        .and_then(|entry| entry.modified_at)
+        .map(|time| time.as_millis());
+    let args = ai_host::tools::read::arguments_without_label(&request.arguments);
+    Some(crate::assistant::memory::Remembered {
+        seq: 0,
+        tool: request.tool.clone(),
+        args,
+        path: target.as_path().to_path_buf(),
+        show_hidden,
+        modified_ms,
+        at_ms: now_millis(),
+        text: result.content.clone(),
+    })
+}
+
+/// The wall clock in milliseconds since the Unix epoch.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Decides, for each kept result, whether it still holds.
+///
+/// Changed when the journal says so, when hidden entries are shown differently
+/// than when it was taken, or when the folder's modified time moved or the
+/// folder is gone. The check is one `stat` per result and reads no contents.
+async fn check_earlier(
+    vfs: &Arc<dyn Vfs>,
+    checks: Vec<EarlierCheck>,
+    show_hidden_now: bool,
+) -> Vec<ai_host::EarlierResult> {
+    let mut results = Vec::with_capacity(checks.len());
+    for check in checks {
+        let entry = check.entry;
+        let mut changed = check.journal_changed || entry.show_hidden != show_hidden_now;
+        if !changed {
+            changed = match VfsPath::new(ProviderId::new(crate::engine::PROVIDER_ID), &entry.path) {
+                Ok(path) => match vfs.stat(&path).await {
+                    Ok(now) => now.modified_at.map(|time| time.as_millis()) != entry.modified_ms,
+                    Err(_) => true,
+                },
+                Err(_) => true,
+            };
+        }
+        results.push(ai_host::EarlierResult {
+            tool: entry.tool,
+            args: entry.args,
+            at_ms: entry.at_ms,
+            freshness: if changed {
+                ai_host::Freshness::Changed
+            } else {
+                ai_host::Freshness::Unchanged
+            },
+            text: if changed { String::new() } else { entry.text },
+        });
+    }
+    results
 }
 
 #[cfg(test)]

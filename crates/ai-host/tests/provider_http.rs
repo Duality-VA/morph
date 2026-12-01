@@ -236,6 +236,8 @@ fn turn(connection: ConnectionSecret) -> ProviderTurn {
             text: "hello".to_owned(),
         }],
         session: None,
+        effort: None,
+        attachments: Vec::new(),
     }
 }
 

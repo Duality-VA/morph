@@ -84,6 +84,34 @@ pub(crate) fn trash(path: &Path) -> PlatformResult<()> {
     trash::delete(&plain).map_err(|err| from_trash_error(&err))
 }
 
+/// Puts the newest Recycle Bin item that came from `path` back at `path`.
+///
+/// `trash` starts COM on the calling thread, and it panics, instead of
+/// returning an error, on a thread already in another apartment, so the call
+/// is wrapped and a panic is an error. A file already at `path` is never
+/// replaced: that is `AlreadyExists`.
+pub(crate) fn restore(path: &Path) -> PlatformResult<()> {
+    let plain = strip_verbatim(to_verbatim(path).into_owned());
+    let attempt = std::panic::catch_unwind(|| {
+        let items = trash::os_limited::list().map_err(|err| from_trash_error(&err))?;
+        let newest = items
+            .into_iter()
+            .filter(|item| item.original_path() == plain)
+            .max_by_key(|item| item.time_deleted)
+            .ok_or(PlatformError::NotFound)?;
+        trash::os_limited::restore_all([newest]).map_err(|err| match err {
+            trash::Error::RestoreCollision { .. } => PlatformError::AlreadyExists,
+            other => from_trash_error(&other),
+        })
+    });
+    attempt.unwrap_or_else(|_| {
+        Err(PlatformError::Io {
+            kind: IoKind::Other,
+            message: "the Recycle Bin could not be opened from this thread".to_owned(),
+        })
+    })
+}
+
 /// Maps one [`trash::Error`] to a [`PlatformError`], per the table of design
 /// §8.3.
 fn from_trash_error(err: &trash::Error) -> PlatformError {

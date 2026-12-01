@@ -1,7 +1,10 @@
 //! The per-Turn resource budget.
 //!
 //! A Turn may dispatch at most 32 tool calls, use at most 200,000 tokens and
-//! send at most 512 KiB of file content. Every counter uses checked or
+//! send at most 512 KiB of file content. Tokens are the largest prompt any one
+//! model call sent plus every output token: a tool loop re-sends the whole
+//! conversation on each call, so summing the prompts would count the same text
+//! once per call and stop a long turn far below the model's real context. Every counter uses checked or
 //! saturating arithmetic, so an overflow cannot wrap a limit back to zero.
 //! A reservation that would exceed a limit is refused and does not change the
 //! counters.
@@ -47,6 +50,10 @@ pub struct BudgetExceeded {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TurnBudget {
     tool_calls: u16,
+    /// The largest prompt one model call of this Turn sent.
+    peak_input: u64,
+    /// The output tokens of every call, plus anything charged by
+    /// [`TurnBudget::charge_tokens`].
     tokens: u64,
     content_bytes: u64,
 }
@@ -74,12 +81,29 @@ impl TurnBudget {
     /// Charges provider-reported input plus output tokens.
     pub fn charge_tokens(&mut self, tokens: u64) -> Result<(), BudgetExceeded> {
         let next = self.tokens.saturating_add(tokens);
-        if next > MAX_TOKENS {
+        if next.saturating_add(self.peak_input) > MAX_TOKENS {
             return Err(BudgetExceeded {
                 limit: BudgetLimit::Tokens,
             });
         }
         self.tokens = next;
+        Ok(())
+    }
+
+    /// Charges one model call's reported usage.
+    ///
+    /// The prompt counts once, as the largest seen so far, because every call
+    /// of a tool loop re-sends the earlier ones; the output counts in full.
+    pub fn charge_usage(&mut self, input: u64, output: u64) -> Result<(), BudgetExceeded> {
+        let peak = self.peak_input.max(input);
+        let total = peak.saturating_add(self.tokens).saturating_add(output);
+        if total > MAX_TOKENS {
+            return Err(BudgetExceeded {
+                limit: BudgetLimit::Tokens,
+            });
+        }
+        self.peak_input = peak;
+        self.tokens = self.tokens.saturating_add(output);
         Ok(())
     }
 
@@ -117,7 +141,7 @@ impl TurnBudget {
     pub fn replace_estimate(&mut self, estimate: u64, reported: u64) -> Result<(), BudgetExceeded> {
         let uncounted = self.tokens.saturating_sub(estimate);
         let next = uncounted.saturating_add(reported);
-        if next > MAX_TOKENS {
+        if next.saturating_add(self.peak_input) > MAX_TOKENS {
             return Err(BudgetExceeded {
                 limit: BudgetLimit::Tokens,
             });
@@ -131,9 +155,9 @@ impl TurnBudget {
         self.tool_calls
     }
 
-    /// Tokens used.
+    /// Tokens used: the largest prompt plus every output.
     pub fn tokens_used(&self) -> u64 {
-        self.tokens
+        self.tokens.saturating_add(self.peak_input)
     }
 
     /// File-content bytes used.
@@ -183,8 +207,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_long_tool_loop_pays_for_its_prompt_once() {
+        // 40 calls that each re-send a growing prompt of up to 40K tokens: the
+        // sum is 820K, but the context never exceeded 40K.
+        let mut budget = TurnBudget::new();
+        for call in 1..=40u64 {
+            budget
+                .charge_usage(call * 1_000, 150)
+                .expect("a growing prompt is one context, not forty");
+        }
+        assert_eq!(budget.tokens_used(), 40_000 + 40 * 150);
+
+        // A real overflow is still refused, and refusing changes nothing.
+        let before = budget;
+        assert_eq!(
+            budget.charge_usage(MAX_TOKENS, 1),
+            Err(BudgetExceeded {
+                limit: BudgetLimit::Tokens
+            })
+        );
+        assert_eq!(budget, before);
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn usage_never_exceeds_the_token_limit(
+            calls in proptest::collection::vec((0u64..=120_000, 0u64..=20_000), 0..30),
+        ) {
+            let mut budget = TurnBudget::new();
+            for (input, output) in calls {
+                let _ = budget.charge_usage(input, output);
+                prop_assert!(budget.tokens_used() <= MAX_TOKENS);
+            }
+        }
 
         // Feature: ai-panel, Property 28: Turn budgets never dispatch beyond a limit
         // **Validates: Requirements 22.1, 22.2**

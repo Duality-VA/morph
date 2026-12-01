@@ -214,6 +214,17 @@ impl PlatformFs for WindowsPlatform {
         ops::create_dir(path)
     }
 
+    /// Puts the newest Recycle Bin item that came from `path` back.
+    fn restore_from_trash(&self, path: &Path) -> PlatformResult<()> {
+        crate::trash::restore(path)
+    }
+
+    /// `GetDiskFreeSpaceExW`: the bytes available to the calling user and the
+    /// volume's total.
+    fn disk_space(&self, path: &Path) -> PlatformResult<engine_fs_local::spi::PlatformDiskSpace> {
+        ops::disk_space(path)
+    }
+
     /// `MoveFileExW` with no flags, so nothing is replaced and a move across
     /// volumes reports `CrossDevice` instead of copying.
     fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {

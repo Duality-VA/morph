@@ -126,6 +126,10 @@ impl PlatformFs for LinuxPlatform {
         ops::create_dir(path)
     }
 
+    fn disk_space(&self, path: &Path) -> PlatformResult<engine_fs_local::spi::PlatformDiskSpace> {
+        ops::disk_space(path)
+    }
+
     fn rename_noreplace(&self, from: &Path, to: &Path) -> PlatformResult<()> {
         ops::rename_noreplace(from, to)
     }
@@ -169,6 +173,10 @@ impl PlatformFs for LinuxPlatform {
     /// without calling the `trash` crate; `trash.rs` holds the flow.
     fn trash(&self, path: &Path) -> PlatformResult<()> {
         crate::trash::trash(path)
+    }
+
+    fn restore_from_trash(&self, path: &Path) -> PlatformResult<()> {
+        crate::trash::restore(path)
     }
 }
 

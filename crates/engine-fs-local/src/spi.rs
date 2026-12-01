@@ -207,6 +207,15 @@ pub struct PlatformRoot {
     pub kind: RootKind,
 }
 
+/// The capacity of the volume that holds a path, as the platform reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformDiskSpace {
+    /// The size of the volume in bytes.
+    pub total: u64,
+    /// The bytes available to the calling user.
+    pub available: u64,
+}
+
 /// What a link points at, as far as the platform distinguishes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LinkKind {
@@ -350,6 +359,16 @@ pub trait PlatformFs: Send + Sync + 'static {
         })
     }
 
+    /// The capacity of the volume holding `path`.
+    ///
+    /// `path` is an existing absolute path; a file or a directory is fine. The
+    /// default returns [`PlatformError::Unsupported`] with operation
+    /// `disk_space`. The method must not panic.
+    fn disk_space(&self, path: &Path) -> PlatformResult<PlatformDiskSpace> {
+        let _ = path;
+        unsupported("disk_space")
+    }
+
     /// Creates one directory.
     ///
     /// Fails with [`PlatformError::AlreadyExists`] if anything exists at
@@ -451,6 +470,18 @@ pub trait PlatformFs: Send + Sync + 'static {
     fn remove_dir(&self, path: &Path) -> PlatformResult<()> {
         let _ = path;
         unsupported("remove_dir")
+    }
+
+    /// Puts the newest Trash item that came from `path` back at `path`.
+    ///
+    /// Never replaces an entry: one already at `path` is
+    /// [`PlatformError::AlreadyExists`]. Nothing in the Trash from `path` is
+    /// [`PlatformError::NotFound`]. The default returns
+    /// [`PlatformError::Unsupported`] with operation `restore_from_trash`. The
+    /// method must not panic.
+    fn restore_from_trash(&self, path: &Path) -> PlatformResult<()> {
+        let _ = path;
+        unsupported("restore_from_trash")
     }
 
     /// Moves one entry to the user's Trash or Recycle Bin.

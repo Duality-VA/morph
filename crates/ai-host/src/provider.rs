@@ -224,6 +224,39 @@ pub struct ProviderMessage {
     pub text: String,
 }
 
+/// One file sent to the model with the newest message.
+///
+/// The bytes are the file's own; the adapter chooses the wire encoding.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// The file name, for logs and the panel. Never sent as an instruction.
+    pub name: String,
+    /// What the file is.
+    pub kind: view_model::attachment::AttachmentKind,
+    /// The file's bytes, at most [`view_model::attachment::MAX_ATTACHMENT_BYTES`].
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Attachment {
+    // The bytes are file content and stay out of every log line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attachment")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// What a provider's catalog says about one model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelFacts {
+    /// The reasoning-effort variants; empty when no choice is known.
+    pub efforts: Vec<String>,
+    /// The files the model reads besides text.
+    pub inputs: view_model::attachment::InputSupport,
+}
+
 /// Everything one provider run needs that does not change during it.
 #[derive(Debug, Clone)]
 pub struct ProviderTurn {
@@ -236,6 +269,10 @@ pub struct ProviderTurn {
     /// A stable id for the conversation, for providers that route or cache
     /// by session. It identifies the conversation only; it is not a secret.
     pub session: Option<String>,
+    /// The provider-spelled reasoning effort, when one was chosen.
+    pub effort: Option<String>,
+    /// Files that travel with the newest user message.
+    pub attachments: Vec<Attachment>,
 }
 
 /// One tool offered to the model, with Morph's canonical schema bytes.
@@ -314,6 +351,22 @@ pub trait ProviderClient: Send + Sync {
         &self,
         connection: &ConnectionSecret,
     ) -> ProviderResult<ModelDiscovery>;
+
+    /// The reasoning-effort variants one model advertises, when the provider
+    /// publishes them in its catalog. An empty list means no choice is known.
+    async fn list_efforts(&self, _connection: &ConnectionSecret, _model: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Everything the catalog says about one model that the panel acts on:
+    /// its effort variants and the files it reads. The default knows only the
+    /// efforts, and reads no files.
+    async fn model_facts(&self, connection: &ConnectionSecret, model: &str) -> ModelFacts {
+        ModelFacts {
+            efforts: self.list_efforts(connection, model).await,
+            inputs: view_model::attachment::InputSupport::default(),
+        }
+    }
 
     /// Starts one run. The returned stream owns the request; dropping it
     /// cancels.

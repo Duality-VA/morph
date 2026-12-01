@@ -30,6 +30,8 @@ fn turn() -> ProviderTurn {
         instructions: "test".to_owned(),
         messages: Vec::new(),
         session: None,
+        effort: None,
+        attachments: Vec::new(),
     }
 }
 

@@ -238,6 +238,26 @@ fn current_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
+/// Puts the newest Trash item that came from `path` back at `path`.
+///
+/// The `trash` crate lists every item of the home trash and of the per-volume
+/// trashes; the one whose recorded original path is `path` is restored.
+/// `restore_all` refuses to replace an entry, so a file already at `path`
+/// stays and the call is `AlreadyExists`.
+pub(crate) fn restore(path: &Path) -> PlatformResult<()> {
+    reject_overlong(path)?;
+    let items = trash::os_limited::list().map_err(platform_error)?;
+    let newest = items
+        .into_iter()
+        .filter(|item| item.original_path() == path)
+        .max_by_key(|item| item.time_deleted)
+        .ok_or(PlatformError::NotFound)?;
+    trash::os_limited::restore_all([newest]).map_err(|error| match error {
+        trash::Error::RestoreCollision { .. } => PlatformError::AlreadyExists,
+        other => platform_error(other),
+    })
+}
+
 /// Maps a `trash` error to the SPI's error type (design §8.3 table).
 fn platform_error(error: trash::Error) -> PlatformError {
     match error {

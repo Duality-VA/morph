@@ -58,6 +58,34 @@ impl Platform {
     }
 }
 
+/// Whether an earlier tool result can still be trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// Nothing known has touched it since: reuse it.
+    Unchanged,
+    /// Something changed, or may have: call the tool again for current facts.
+    Changed,
+}
+
+/// One result an earlier turn of this conversation got from a tool.
+///
+/// The model's history is text only, so without this a result is gone after
+/// the turn that made it and the model asks again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierResult {
+    /// The tool.
+    pub tool: String,
+    /// Its arguments, without the step label.
+    pub args: String,
+    /// When it was taken, in milliseconds since the Unix epoch.
+    pub at_ms: i64,
+    /// Whether it still holds.
+    pub freshness: Freshness,
+    /// The result, cut to a few lines. Empty when it is `Changed`: a result
+    /// known to be out of date is not shown, so it cannot be used.
+    pub text: String,
+}
+
 /// A snapshot fixed when the Turn starts.
 ///
 /// Navigation, selection and show-hidden changes after this point do not alter
@@ -76,6 +104,8 @@ pub struct TurnContext {
     pub selected_names: Vec<String>,
     /// Whether hidden entries were visible when the Turn started.
     pub show_hidden: bool,
+    /// What earlier turns of this conversation found out, oldest first.
+    pub earlier: Vec<EarlierResult>,
 }
 
 /// Everything one run needs that does not come from the provider.
@@ -98,6 +128,10 @@ pub struct TurnInput {
     pub environment: Arc<dyn ToolEnvironment>,
     /// The Grants already held when this Turn starts.
     pub grants: Vec<Grant>,
+    /// The provider-spelled reasoning effort, when one was chosen.
+    pub effort: Option<String>,
+    /// Files that travel with the newest user message.
+    pub attachments: Vec<crate::provider::Attachment>,
 }
 
 /// How a Turn ended.
@@ -163,11 +197,15 @@ pub async fn run(
     cancellation: TurnCancellation,
     events: UnboundedSender<TurnEvent>,
 ) {
-    let instructions = instructions::compile(
+    let mut instructions = instructions::compile(
         input.context.mode,
         input.plugin_skills.as_deref(),
         input.user_instructions.as_deref(),
     );
+    instructions.text.push('\n');
+    instructions
+        .text
+        .push_str(&instructions::context_section(&input.context, now_ms()));
     if instructions.user_instructions_cut {
         let _ = events.send(TurnEvent::Warning(
             "Your instructions were cut to 16 KiB.".to_owned(),
@@ -192,6 +230,8 @@ pub async fn run(
         instructions: instructions.text,
         messages: provider_messages(&input.conversation),
         session: Some(session_id(input.conversation.id)),
+        effort: input.effort,
+        attachments: input.attachments,
     };
     let mut stream = provider
         .run_turn(request, input.tools, gated, cancellation.clone())
@@ -215,6 +255,16 @@ pub async fn run(
         };
 
         match next {
+            None if cancellation.is_cancelled() => {
+                let _ = events.send(TurnEvent::Status { label: None });
+                let _ = events.send(TurnEvent::Ended(TurnEnd::Stopped));
+                return;
+            }
+            Some(ProviderEvent::Failed(_)) if cancellation.is_cancelled() => {
+                let _ = events.send(TurnEvent::Status { label: None });
+                let _ = events.send(TurnEvent::Ended(TurnEnd::Stopped));
+                return;
+            }
             None => {
                 // The stream ended without a terminal event.
                 let card = error_card(ProviderError::IncompleteStream);
@@ -267,10 +317,9 @@ pub async fn run(
                 });
             }
             Some(ProviderEvent::Usage { input, output }) => {
-                let reported = input.unwrap_or(0).saturating_add(output.unwrap_or(0));
                 let charged = {
                     let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
-                    budget.charge_tokens(reported)
+                    budget.charge_usage(input.unwrap_or(0), output.unwrap_or(0))
                 };
                 if charged.is_err() {
                     let limit = crate::budget::BudgetLimit::Tokens;
@@ -307,17 +356,47 @@ pub fn retry_messages(conversation: &Conversation) -> Vec<ProviderMessage> {
     provider_messages(conversation)
 }
 
+/// The wall clock in milliseconds since the Unix epoch.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// What the model is told stands in for the answer a stopped request never got.
+pub const UNANSWERED_NOTE: &str = "[The person stopped this request before I answered it. \
+It is not pending: do not act on it unless they ask again.]";
+
 /// The conversation as provider messages, excluding a streaming assistant item.
+///
+/// A request that was stopped or failed has no reply, which would leave two
+/// user messages in a row and make the first look still open. A note takes the
+/// reply's place so the model reads it as abandoned.
 fn provider_messages(conversation: &Conversation) -> Vec<ProviderMessage> {
-    conversation
+    let mut messages: Vec<ProviderMessage> = Vec::new();
+    for message in conversation
         .messages
         .iter()
         .filter(|message| message.status != MessageStatus::Streaming)
-        .map(|message| ProviderMessage {
+    {
+        if message.role == view_model::assistant::MessageRole::User
+            && messages
+                .last()
+                .is_some_and(|last| last.role == view_model::assistant::MessageRole::User)
+        {
+            messages.push(ProviderMessage {
+                role: view_model::assistant::MessageRole::Assistant,
+                text: UNANSWERED_NOTE.to_owned(),
+            });
+        }
+        messages.push(ProviderMessage {
             role: message.role,
             text: message.text.clone(),
-        })
-        .collect()
+        });
+    }
+    messages
 }
 
 /// The Step label: the model's when it has 1..=60 scalars, otherwise a
@@ -340,6 +419,9 @@ fn fallback_label(tool: &str) -> String {
         "stat" => "Checking a file".to_owned(),
         "read_file" => "Reading a file".to_owned(),
         "find" => "Finding files".to_owned(),
+        "summarize" => "Totalling a folder".to_owned(),
+        "disk_space" => "Checking disk space".to_owned(),
+        "search_text" => "Searching file contents".to_owned(),
         "propose_plan" => "Preparing a plan".to_owned(),
         "propose_plugin" => "Preparing a plugin".to_owned(),
         other => format!("Using {other}"),

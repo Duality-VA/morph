@@ -171,6 +171,9 @@ fn apply(state: &mut AppState, effects: Vec<PanelEffect>) -> Vec<Command> {
                     commands.push(Command::AssistantListModels { connection });
                 }
             }
+            PanelEffect::DeselectContextItem(key) => {
+                commands.extend(crate::update::selection::deselect(state, &key));
+            }
             PanelEffect::ConnectionModelChanged(_) => {
                 // The panel already changed the model and the active
                 // Connection; the next Turn uses them (Requirement 8.6).
@@ -405,6 +408,9 @@ pub fn refresh_grants(state: &mut AppState) -> Vec<Command> {
                 record.conversation_title
             ),
             bytes: record.bytes,
+            path: record.path.clone(),
+            connection: record.connection_label.clone(),
+            conversation: record.conversation_title.clone(),
         })
         .collect();
     let total = state.assistant.privacy.total_bytes();
@@ -587,12 +593,9 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
     let Some(connection) = state.frame.assistant.chat.active_connection().cloned() else {
         return Vec::new();
     };
-    let Some(context) = state
-        .assistant
-        .context
-        .clone()
-        .or_else(|| turn_context(state))
-    else {
+    // Rebuilt, not read from the cache: the model must see the selection as it
+    // is now, and a selection change does not always pass through the frame.
+    let Some(mut context) = turn_context(state).or_else(|| state.assistant.context.clone()) else {
         return missing_key_or_error(state, "Open a folder before asking the assistant");
     };
     let turn = mint_turn();
@@ -616,6 +619,30 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
     let instructions = Some(state.config_dir.root.join("AGENTS.md"));
     let plugin = plugin_context(state);
     let grants = held_grants(state);
+    let effort =
+        (state.frame.assistant.effort != "default").then(|| state.frame.assistant.effort.clone());
+    // What earlier turns found out belongs to this conversation only.
+    let conversation_id = state.frame.assistant.chat.conversation.id;
+    if state.assistant.memory_conversation != Some(conversation_id) {
+        state.assistant.memory.clear();
+        state.assistant.memory_conversation = Some(conversation_id);
+    }
+    let earlier: Vec<crate::command::EarlierCheck> = state
+        .assistant
+        .memory
+        .entries()
+        .iter()
+        .map(|entry| crate::command::EarlierCheck {
+            entry: entry.clone(),
+            journal_changed: state.assistant.memory.journal_changed(entry),
+        })
+        .collect();
+    let planned = plan_selection(state);
+    context.selected_names = annotated_names(&planned).into_iter().take(50).collect();
+    let attachments = planned
+        .into_iter()
+        .filter_map(|item| item.request)
+        .collect();
     vec![Command::AssistantStartTurn {
         handle,
         turn,
@@ -625,6 +652,9 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
         instructions,
         plugin,
         grants,
+        effort,
+        attachments,
+        earlier,
     }]
 }
 
@@ -682,15 +712,32 @@ fn restart_turn(state: &mut AppState, retry: bool) -> Vec<Command> {
 }
 
 fn save_conversation(state: &mut AppState) -> Vec<Command> {
-    let conversation = state.frame.assistant.chat.conversation.clone();
+    let mut conversation = state.frame.assistant.chat.conversation.clone();
     if conversation.messages.is_empty() {
         return Vec::new();
     }
+    // The panel is a pure state machine and has no clock, so its conversations
+    // carry time 0. History words each chat as "2 h ago" from this stamp.
+    let now = now_ms();
+    conversation.changed_at_ms = now;
+    if conversation.created_at_ms <= 0 {
+        conversation.created_at_ms = now;
+    }
+    state.frame.assistant.chat.conversation.changed_at_ms = now;
+    state.frame.assistant.chat.conversation.created_at_ms = conversation.created_at_ms;
     let store = ChatStore::new(&state.config_dir.data_dir, Redactor::new(Vec::new()));
     vec![Command::AssistantSaveChat {
         store,
         conversation,
     }]
+}
+
+/// The wall clock in milliseconds since the Unix epoch.
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 fn card_action(state: &mut AppState, action: ErrorAction) -> Vec<Command> {
@@ -923,13 +970,26 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                 },
             ),
         },
-        Reply::AssistantModels { connection, result } => panel(
-            state,
-            PanelMessage::ModelsLoaded {
-                connection,
-                result: result.map(|models| models.into_iter().map(Into::into).collect()),
-            },
-        ),
+        Reply::AssistantModels {
+            connection,
+            result,
+            efforts,
+            inputs,
+        } => {
+            let mut commands = panel(
+                state,
+                PanelMessage::ModelsLoaded {
+                    connection,
+                    result: result.map(|models| models.into_iter().map(Into::into).collect()),
+                },
+            );
+            // Only the active Connection's model owns the effort list.
+            if state.frame.assistant.chat.active == Some(connection) {
+                commands.extend(panel(state, PanelMessage::EffortsLoaded(efforts)));
+                commands.extend(panel(state, PanelMessage::InputsLoaded(inputs)));
+            }
+            commands
+        }
         Reply::AssistantConnectionSaved {
             generation: _,
             connection,
@@ -960,6 +1020,16 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             Vec::new()
         }
         Reply::AssistantStopped => Vec::new(),
+        Reply::AssistantRemember(entry) => {
+            state.assistant.memory.remember(*entry);
+            Vec::new()
+        }
+        Reply::AssistantChanged { paths } => {
+            for path in &paths {
+                state.assistant.memory.note_change(path);
+            }
+            Vec::new()
+        }
         Reply::AssistantWarning(message) => panel(state, PanelMessage::TurnWarning(message)),
         Reply::AssistantChatSaved { result } => match result {
             Ok(()) => Vec::new(),
@@ -1017,6 +1087,26 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         }
         Reply::AssistantConnectionRemoved { id, result } => match result {
             Ok(()) => {
+                // Drop it from the panel first: rebuilding the settings from
+                // the panel afterwards would otherwise put the deleted row
+                // straight back into both the table and the view.
+                let chat = &mut state.frame.assistant.chat;
+                let remaining: Vec<_> = chat
+                    .connections
+                    .iter()
+                    .filter(|row| row.id != id)
+                    .cloned()
+                    .collect();
+                let active = chat.active.filter(|active| *active != id);
+                chat.set_connections(remaining, active);
+                if state.frame.assistant.screen == PanelScreen::Chat && active.is_none() {
+                    state.frame.assistant.screen = PanelScreen::Empty;
+                }
+                if state.assistant.editing == Some(id) {
+                    state.assistant.editing = None;
+                    state.assistant.secret = None;
+                    state.assistant.previous_secret = None;
+                }
                 state
                     .settings
                     .assistant
@@ -1084,11 +1174,117 @@ fn notify(state: &mut AppState, text: String, tone: Tone) -> Vec<Command> {
 }
 
 /// Rebuilds the stored context projection after a Location or Selection change.
-pub fn refresh_context(state: &mut AppState) {
+pub fn refresh_context(state: &mut AppState) -> Vec<Command> {
     state.assistant.context = turn_context(state);
     // The Plugin-mode banner names the real folder (Requirement 10.5).
     state.frame.assistant.chat.plugin_folder =
         Some(state.config_dir.user_plugins.display().to_string());
+    sync_context_items(state)
+}
+
+/// The most selected entries the panel lists; the status bar still counts all.
+const MAX_CONTEXT_ITEMS: usize = 200;
+
+/// The selected entries in view order: location first, then expanded folders.
+fn selected_entries(state: &AppState) -> Vec<(&plugin_host::SessionId, &engine_core::Entry)> {
+    state
+        .entries
+        .location
+        .iter()
+        .chain(
+            state
+                .entries
+                .children
+                .iter()
+                .flat_map(|(_, children)| children.iter()),
+        )
+        .filter(|(id, _)| {
+            state
+                .selection
+                .contains(&view_model::action::SessionId::new(id.as_str()))
+        })
+        .map(|(id, entry)| (id, entry))
+        .collect()
+}
+
+/// Tells the panel which entries are selected, when that changed.
+///
+/// The panel keeps names and sizes only. A file's bytes are read when a
+/// message carrying it is sent.
+pub fn sync_context_items(state: &mut AppState) -> Vec<Command> {
+    let items: Vec<view_host::frame::assistant::ContextItem> = selected_entries(state)
+        .into_iter()
+        .take(MAX_CONTEXT_ITEMS)
+        .map(|(id, entry)| {
+            let is_folder = entry.kind == engine_core::EntryKind::Directory;
+            view_host::frame::assistant::ContextItem {
+                key: id.as_str().to_owned(),
+                name: entry.display_name.clone(),
+                is_folder,
+                size: entry.size,
+                kind: (entry.kind == engine_core::EntryKind::File).then(|| {
+                    view_model::attachment::AttachmentKind::from_name(&entry.display_name)
+                }),
+            }
+        })
+        .collect();
+    if items == state.frame.assistant.context_items {
+        return Vec::new();
+    }
+    panel(state, PanelMessage::ContextItemsChanged(items))
+}
+
+/// One selected entry and what the next message does with it, by the same
+/// rules the panel shows beside each one.
+struct PlannedSelection {
+    name: String,
+    verdict: view_model::attachment::Verdict,
+    request: Option<crate::command::AttachmentRequest>,
+}
+
+fn plan_selection(state: &AppState) -> Vec<PlannedSelection> {
+    let selected = selected_entries(state);
+    let candidates: Vec<view_model::attachment::Candidate> = selected
+        .iter()
+        .map(|(_, entry)| view_model::attachment::Candidate {
+            kind: (entry.kind == engine_core::EntryKind::File)
+                .then(|| view_model::attachment::AttachmentKind::from_name(&entry.display_name)),
+            size: entry.size,
+        })
+        .collect();
+    let verdicts = view_model::attachment::plan(&candidates, &state.frame.assistant.inputs);
+    selected
+        .into_iter()
+        .zip(verdicts)
+        .map(|((_, entry), verdict)| PlannedSelection {
+            name: entry.display_name.clone(),
+            verdict,
+            request: match verdict {
+                view_model::attachment::Verdict::Send(kind) => {
+                    Some(crate::command::AttachmentRequest {
+                        path: entry.path.clone(),
+                        name: entry.display_name.clone(),
+                        kind,
+                    })
+                }
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+/// The selected names for the model, each with what happened to it, so it
+/// never has to guess whether a file was attached.
+fn annotated_names(plan: &[PlannedSelection]) -> Vec<String> {
+    plan.iter()
+        .map(|item| {
+            let note = item
+                .verdict
+                .reason()
+                .unwrap_or_else(|| "attached".to_owned());
+            format!("{}  [{note}]", item.name)
+        })
+        .collect()
 }
 
 /// The context projection the next Turn copies (Requirements 9.4, 9.6, 11.1).
@@ -1147,6 +1343,7 @@ pub fn context_for(
         platform: Platform::host(),
         selected_names: selected_names.into_iter().take(50).collect(),
         show_hidden,
+        earlier: Vec::new(),
     }
 }
 
@@ -1298,5 +1495,57 @@ mod tests {
             prop_assert_eq!(&snapshot.scope, &scope);
             prop_assert_eq!(snapshot.selected_names.len(), names.len().min(50));
         }
+    }
+
+    #[test]
+    fn removing_a_connection_drops_it_from_the_panel_and_the_settings() {
+        let root =
+            std::env::temp_dir().join(format!("morph-remove-connection-{}", std::process::id()));
+        let config_dir = crate::config::ConfigDir {
+            root: root.clone(),
+            data_dir: root.clone(),
+            settings_file: root.join("settings.toml"),
+            user_plugins: root.join("plugins"),
+        };
+        let mut state = AppState::new(Vec::new(), config_dir);
+        let connection = Connection {
+            id: ConnectionId::from_bytes([7; 16]),
+            label: "OpenCode Go".to_owned(),
+            provider: view_model::assistant::Provider::OpenCodeGo,
+            base_url: "http://127.0.0.1:11434".to_owned(),
+            model_id: "deepseek-v4.1-flash".to_owned(),
+        };
+        state
+            .frame
+            .assistant
+            .chat
+            .set_connections(vec![connection.clone()], Some(connection.id));
+        state.frame.assistant.screen = PanelScreen::Chat;
+        state.settings.assistant.connections =
+            vec![settings::ConnectionSetting::from_connection(&connection)];
+        state.settings.assistant.active_connection = Some(settings::id_text(connection.id));
+
+        let commands = reply(
+            &mut state,
+            Reply::AssistantConnectionRemoved {
+                id: connection.id,
+                result: Ok(()),
+            },
+        );
+
+        assert!(
+            state.frame.assistant.chat.connections.is_empty(),
+            "the removed connection is still listed: {:?}",
+            state.frame.assistant.chat.connections
+        );
+        assert_eq!(state.frame.assistant.chat.active, None);
+        assert_eq!(state.frame.assistant.screen, PanelScreen::Empty);
+        assert!(state.settings.assistant.connections.is_empty());
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::StoreSettings { .. })),
+            "the removal was not persisted"
+        );
     }
 }

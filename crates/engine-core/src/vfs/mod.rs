@@ -127,6 +127,27 @@ pub trait Vfs: Send + Sync {
         Err(crate::EngineError::unsupported("write_file"))
     }
 
+    /// Puts the Trash item that came from `path` back at `path`.
+    ///
+    /// Never replaces anything: an entry already at `path` is
+    /// [`crate::EngineError::AlreadyExists`]. When several Trash items came
+    /// from `path`, the newest is restored. Nothing in the Trash from `path` is
+    /// [`crate::EngineError::NotFound`]. A provider with no Trash returns
+    /// [`crate::EngineError::Unsupported`].
+    async fn restore_from_trash(&self, path: &VfsPath) -> Result<Entry> {
+        let _ = path;
+        Err(crate::EngineError::unsupported("restore_from_trash"))
+    }
+
+    /// The capacity and free space of the volume that holds `path`.
+    ///
+    /// Read-only. A provider that cannot tell returns
+    /// [`crate::EngineError::Unsupported`].
+    async fn disk_space(&self, path: &VfsPath) -> Result<crate::DiskSpace> {
+        let _ = path;
+        Err(crate::EngineError::unsupported("disk_space"))
+    }
+
     /// Starts a copy, move, Trash, or permanent delete and returns at once.
     ///
     /// Called only by the application shell; plugins have no write access.

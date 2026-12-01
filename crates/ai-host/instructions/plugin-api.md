@@ -59,3 +59,56 @@ plugin table without invoking metamethods, so validation runs no plugin code.
 A manifest, entry or Load failure produces diagnostics and no partial view. The
 plugin folder stays on disk so the person can inspect it. The host never
 permanently deletes a plugin.
+
+## How to build one
+
+The documentation you need is in this message. Do not search the person's
+files for plugin documentation or for other plugins: it is not there, and every
+search costs a step. Look at the person's folder only when the request depends
+on what is in it. Then call `propose_plugin` once with every file.
+
+A working plugin that lists the folder as a detailed table, with Name, Size,
+Kind and Modified columns:
+
+`plugin.toml`
+
+```toml
+id = "detailed-list"
+name = "Detailed list"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "Lists the files of a folder in a detailed table."
+```
+
+`init.lua`
+
+```lua
+-- One view that offers itself for every folder.
+return {
+    views = {
+        {
+            id = "details",
+            title = "Details",
+            icon = "text",
+            matches = function(ctx) return 50 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.table({
+                    columns = {
+                        { field = "name", label = "Name" },
+                        { field = "size", label = "Size", align = "end" },
+                        { field = "kind", label = "Kind" },
+                        { field = "modified", label = "Modified" },
+                    },
+                    sort = { by = "name", dir = "asc" },
+                })
+            end,
+        },
+    },
+}
+```
+
+The host fills a table, tree or grid with the folder's entries. `render` only
+describes the layout. Use `ui.table`, `ui.tree` or `ui.grid` for a list of
+files, and `ui.column`, `ui.row` and `ui.text` around them.

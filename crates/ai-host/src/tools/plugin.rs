@@ -267,22 +267,26 @@ pub fn card_rows(proposal: &PluginProposal, target: &VfsPath) -> Vec<ApprovalRow
     let mut rows = vec![ApprovalRow {
         description: format!("Install plugin {} in {}", proposal.id, target.display()),
         outside: None,
+        ..Default::default()
     }];
     for file in &proposal.files {
         rows.push(ApprovalRow {
             description: format!("{} ({} bytes)", file.path, file.content.len()),
             outside: None,
+            ..Default::default()
         });
     }
     for view in &proposal.views {
         rows.push(ApprovalRow {
             description: format!("View: {}", view.title),
             outside: None,
+            ..Default::default()
         });
     }
     rows.push(ApprovalRow {
         description: "Morph may rewrite these files up to 3 times to fix load errors".to_owned(),
         outside: None,
+        ..Default::default()
     });
     rows
 }
@@ -303,7 +307,7 @@ pub const PLUGIN_WRITE_CAPABILITY: Capability = Capability::WritePlugin;
 
 /// The decision id a card carries, for completeness.
 pub fn card_decision() -> DecisionId {
-    DecisionId::from_bytes([0; 16])
+    crate::permission::fresh_decision_id()
 }
 
 #[cfg(test)]

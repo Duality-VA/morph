@@ -214,6 +214,49 @@ fn trash_moves_a_file_into_the_home_trash() {
     );
 }
 
+/// Undo: a trashed file comes back, byte for byte, and a second restore
+/// finds nothing left to restore.
+#[test]
+fn restore_puts_a_trashed_file_back_where_it_was() {
+    if in_child() {
+        let file = fixture_dir().join("notes.txt");
+        fs::write(&file, b"bring me back\n").expect("test setup: write the file");
+        trash_through_provider(&file);
+        assert!(symlink_metadata(&file).is_err(), "it must be in the Trash");
+
+        let fs_provider = provider();
+        let target = VfsPath::new(local(), &file).expect("test setup: absolute path");
+        let runtime = tokio::runtime::Runtime::new().expect("test setup: tokio runtime");
+        runtime.block_on(async {
+            let entry = fs_provider
+                .restore_from_trash(&target)
+                .await
+                .expect("a trashed file must restore");
+            assert_eq!(entry.display_name, "notes.txt");
+            // Nothing from there is left in the Trash.
+            assert!(fs_provider.restore_from_trash(&target).await.is_err());
+        });
+        assert_eq!(
+            fs::read(&file).expect("the file must be back"),
+            b"bring me back\n"
+        );
+        return;
+    }
+
+    let dir = TempDir::new().expect("test setup: temp dir");
+    let root = fs::canonicalize(dir.path()).expect("test setup: canonical temp dir");
+    let data_home = root.join("xdg");
+    fs::create_dir(&data_home).expect("test setup: data home");
+    let output = run_child(
+        "restore_puts_a_trashed_file_back_where_it_was",
+        &[
+            ("XDG_DATA_HOME", data_home.as_os_str()),
+            (FIXTURE_ENV, root.as_os_str()),
+        ],
+    );
+    assert_succeeded("restore_puts_a_trashed_file_back_where_it_was", &output);
+}
+
 /// Requirement 18.10: a link is trashed as the link, and its target stays.
 #[test]
 fn trash_moves_a_link_and_keeps_its_target() {

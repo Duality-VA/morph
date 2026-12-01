@@ -5,8 +5,9 @@
 //! machine code, request id, selected headers and the start of the response
 //! body, so a 402 or a rejected model is diagnosable without a proxy. Keys
 //! never reach the file: every line passes a [`Redactor`] that knows the
-//! request's own key, then the provider patterns. Prompts and file contents are
-//! never logged.
+//! request's own key, then the provider patterns. Each tool call adds a
+//! `tool.call` line with its name, arguments and result size. Prompts, file
+//! contents and tool results are never logged.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

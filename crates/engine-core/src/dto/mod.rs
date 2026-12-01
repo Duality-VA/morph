@@ -117,6 +117,18 @@ impl Timestamp {
     }
 }
 
+/// The capacity of the volume that holds a path.
+///
+/// Providers guarantee `free_bytes <= total_bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    /// The size of the volume in bytes.
+    pub total_bytes: u64,
+    /// The bytes this user can still write, which a quota can hold below the
+    /// volume's raw free space.
+    pub free_bytes: u64,
+}
+
 /// A place a user can start browsing from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {

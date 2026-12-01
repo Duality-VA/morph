@@ -65,6 +65,7 @@ fn input(script: Vec<FakeScriptItem>) -> (TurnInput, Arc<FakeModel>) {
         platform: Platform::host(),
         selected_names: Vec::new(),
         show_hidden: false,
+        earlier: Vec::new(),
     };
     let connection = ConnectionSecret {
         connection: Connection {
@@ -87,6 +88,8 @@ fn input(script: Vec<FakeScriptItem>) -> (TurnInput, Arc<FakeModel>) {
             tools: Vec::new(),
             environment: Arc::new(Environment),
             grants: Vec::new(),
+            effort: None,
+            attachments: Vec::new(),
         },
         Arc::new(FakeModel::with_script(script)),
     )

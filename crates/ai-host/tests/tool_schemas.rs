@@ -45,9 +45,16 @@ proptest! {
         let args = FindArgs {
             path: (!path.is_empty()).then_some(path),
             name,
+            extension: None,
             min_size: min,
             max_size: max,
+            modified_after: None,
+            modified_before: None,
             kind,
+            max_depth: None,
+            sort: None,
+            descending: false,
+            limit: None,
             label: None,
         };
         let json = serde_json::to_string(&args).expect("serialize");

@@ -23,7 +23,8 @@ use std::io;
 use std::path::Path;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileAttributesW,
+    GetDiskFreeSpaceExW, MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    SetFileAttributesW,
 };
 
 use crate::path::{to_verbatim, wide_nul};
@@ -51,6 +52,38 @@ pub(crate) fn move_file_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+/// The bytes available to the calling user and the total of the volume that
+/// holds `path`, as `(available, total)`.
+///
+/// `GetDiskFreeSpaceExW` honours per-user quotas in its first figure, which is
+/// the one a write can actually use. The total-free-bytes output is not wanted
+/// and is passed as `null`.
+///
+/// Returns the OS error unchanged; the caller classifies it.
+pub(crate) fn disk_free_space(path: &Path) -> io::Result<(u64, u64)> {
+    let wide = wide_nul(to_verbatim(path).as_os_str());
+    let mut available: u64 = 0;
+    let mut total: u64 = 0;
+
+    // SAFETY: `wide` is a NUL-terminated wide string that outlives the call.
+    // `available` and `total` are live, writable `u64` locals, and the third
+    // output pointer is `null`, which the API documents as "not requested".
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok((available, total))
     }
 }
 

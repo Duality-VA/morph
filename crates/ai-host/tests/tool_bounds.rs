@@ -50,7 +50,7 @@ proptest! {
                 prop_assert_eq!(include_hidden, hidden);
                 prop_assert_eq!(max_depth, MAX_FIND_DEPTH);
                 prop_assert_eq!(max_visited, MAX_FIND_VISITED);
-                prop_assert_eq!(max_results, MAX_FIND_RESULTS);
+                prop_assert!((1..=MAX_FIND_RESULTS).contains(&max_results));
             }
             other => prop_assert!(false, "expected a find, got {other:?}"),
         }

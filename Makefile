@@ -4,9 +4,12 @@
 #   SC2046  $(VAR) is a make expansion, not command substitution to quote
 #   SC2035  flags `NIX ?= nix` because it is parsed as a glob
 #   SC2016  make variables inside single quotes are expanded by make first
+#   SC1036  `$$(mktemp -d)` is make escaping, not a shell PID plus parens
+#   SC1088  the same `$$(` misread stops shellcheck's parser
+#   SC2034  `$${fresh}` looks like an unused variable after the same misread
 # Silencing them file-wide keeps the useful part: genuine shell mistakes inside
 # recipe bodies are still reported.
-# shellcheck disable=SC2046,SC2035,SC2016
+# shellcheck disable=SC2046,SC2035,SC2016,SC1036,SC1088,SC2034
 # shellcheck shell=bash
 SHELL := bash
 .DEFAULT_GOAL := help
@@ -18,7 +21,15 @@ TARGET_WINDOWS := x86_64-pc-windows-gnu
 NIX ?= nix
 CARGO ?= cargo
 
-.PHONY: help dev check check-windows fmt fmt-check clippy test test-windows test-windows-trash windows-status test-windows-vm vm-status vm-up vm-down vm-doctor build build-linux build-windows run nix-build nix-check package package-linux package-windows clean
+# Long local jobs yield to the desktop: they are CPU-niced and put in the
+# lowest best-effort I/O class, so a rebuild does not stall the UI. The probes
+# are harmless when a tool is absent (macOS, for example). Set LOCAL_JOB= to
+# disable, or IONICE='ionice -c3' for idle-only I/O.
+IONICE ?= $(shell command -v ionice >/dev/null 2>&1 && printf 'ionice -c2 -n7')
+NICE ?= $(shell command -v nice >/dev/null 2>&1 && printf 'nice -n 10')
+LOCAL_JOB ?= $(IONICE) $(NICE)
+
+.PHONY: help dev check check-windows fmt fmt-check clippy test test-windows test-windows-trash windows-status test-windows-vm vm-status vm-up vm-down vm-doctor build build-linux build-windows run run-fresh nix-build nix-check package package-linux package-windows clean
 
 help:
 	@printf '%s\n' \
@@ -32,6 +43,7 @@ help:
 		'  make clippy           Run Clippy with warnings as errors' \
 		'  make test             Run workspace tests + doctests (nextest: all cores)' \
 		'                        ARGS="-p engine-fs-local" for a fast loop' \
+		'                        Long jobs yield to the desktop (LOCAL_JOB= disables)' \
 		'  make test-windows     Run tests on the Windows dev machine (hc session)' \
 		'                        ARGS="-p engine-fs-local" for a fast loop' \
 		'  make test-windows-trash  Recycle Bin tests only; may need you at the machine' \
@@ -44,6 +56,7 @@ help:
 		'  make build-linux      Build the Linux binary' \
 		'  make build-windows    Cross-build the Windows binary' \
 		'  make run              Run the app' \
+		'  make run-fresh        Run the app with a fresh config and data dir' \
 		'  make nix-build        Build the Linux package with Nix' \
 		'  make nix-check        Evaluate the flake' \
 		'  make package-linux    Create a Linux tarball' \
@@ -55,10 +68,10 @@ dev:
 	$(NIX) develop
 
 check:
-	$(CARGO) check --workspace
+	$(LOCAL_JOB) $(CARGO) check --workspace
 
 check-windows:
-	$(NIX) develop .#cross -c $(CARGO) check --workspace --target $(TARGET_WINDOWS)
+	$(LOCAL_JOB) $(NIX) develop .#cross -c $(CARGO) check --workspace --target $(TARGET_WINDOWS)
 
 fmt:
 	$(CARGO) fmt --all
@@ -67,7 +80,7 @@ fmt-check:
 	$(CARGO) fmt --all -- --check
 
 clippy:
-	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(LOCAL_JOB) $(CARGO) clippy --workspace --all-targets -- -D warnings
 
 # cargo-nextest runs every test as its own process and schedules all of them
 # concurrently across every core. Plain `cargo test` runs one test binary at a
@@ -90,10 +103,10 @@ clippy:
 # silently turns the one-crate loop into a full run.
 test:
 	if $(CARGO) nextest --version >/dev/null 2>&1; then \
-		$(CARGO) nextest run $(ARGS) && $(CARGO) test --doc --workspace; \
+		$(LOCAL_JOB) $(CARGO) nextest run $(ARGS) && $(LOCAL_JOB) $(CARGO) test --doc --workspace; \
 	else \
 		echo 'cargo-nextest not found; falling back to plain cargo test'; \
-		$(CARGO) test $(ARGS); \
+		$(LOCAL_JOB) $(CARGO) test $(ARGS); \
 	fi
 
 # Windows tests need a real Windows kernel. The default is the developer's
@@ -131,19 +144,26 @@ vm-doctor:
 build: build-linux
 
 build-linux:
-	$(CARGO) build --release
+	$(LOCAL_JOB) $(CARGO) build --release
 
 build-windows:
-	$(NIX) develop .#cross -c $(CARGO) build --release --target $(TARGET_WINDOWS)
+	$(LOCAL_JOB) $(NIX) develop .#cross -c $(CARGO) build --release --target $(TARGET_WINDOWS)
 
 run:
 	$(CARGO) run -p $(APP)
 
+# Each run gets a brand-new config and data directory, so no settings, keys,
+# plugins or chats from ~/.config/morph (or the data dir) are reused.
+run-fresh:
+	fresh=$$(mktemp -d); \
+	printf 'Using fresh config and data in %s\n' "$${fresh}"; \
+	$(CARGO) run -p $(APP) -- --config-dir "$${fresh}" --data-dir "$${fresh}/data"
+
 nix-build:
-	$(NIX) build .#default
+	$(LOCAL_JOB) $(NIX) build .#default
 
 nix-check:
-	$(NIX) flake check
+	$(LOCAL_JOB) $(NIX) flake check
 
 package: package-linux package-windows
 

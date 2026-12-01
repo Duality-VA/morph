@@ -39,7 +39,7 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
                 let effects = view_host::reduce(&mut state.frame, *message);
                 let mut commands = apply_effects(state, effects);
                 commands.extend(settings::after_frame_change(state));
-                crate::assistant::update::refresh_context(state);
+                commands.extend(crate::assistant::update::refresh_context(state));
                 commands
             }
         },
@@ -50,7 +50,7 @@ pub fn update(state: &mut AppState, message: Msg) -> Vec<Command> {
                     let effects = view_host::reduce(&mut state.frame, message);
                     let mut commands = apply_effects(state, effects);
                     commands.extend(settings::after_frame_change(state));
-                    crate::assistant::update::refresh_context(state);
+                    commands.extend(crate::assistant::update::refresh_context(state));
                     commands
                 }
                 ViewAreaOutput::Request(request) => handle_request(state, request),
@@ -181,6 +181,8 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantConnectionRemoved { .. }
         | Reply::AssistantPrivacy { .. }
         | Reply::AssistantServed
+        | Reply::AssistantRemember(_)
+        | Reply::AssistantChanged { .. }
         | Reply::UrlOpened { .. }) => crate::assistant::update::reply(state, reply),
         Reply::CommandFailed { what } => {
             if let Some(plugin) = state.plugin.as_ref() {

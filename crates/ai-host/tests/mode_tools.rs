@@ -76,7 +76,7 @@ proptest! {
     fn the_read_tools_are_offered_in_both_modes(_seed in any::<u8>()) {
         for mode in [Mode::Assist, Mode::Plugin] {
             let tools = tool_specs(mode);
-            for name in ["list_folder", "stat", "read_file", "find"] {
+            for name in ["list_folder", "stat", "read_file", "find", "summarize", "disk_space", "search_text"] {
                 prop_assert!(tools.iter().any(|tool| tool.name == name));
             }
         }

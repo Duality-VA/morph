@@ -315,6 +315,41 @@ impl<P: PlatformFs + ?Sized> Vfs for LocalFs<P> {
         .await
     }
 
+    /// Puts the Trash item that came from `path` back, then describes it.
+    async fn restore_from_trash(&self, path: &VfsPath) -> Result<Entry> {
+        self.check_scope(path)?;
+        let platform = Arc::clone(&self.platform);
+        let provider = self.id.clone();
+        let owned = path.clone();
+        blocking("restore_from_trash", Some(path), move || {
+            platform
+                .restore_from_trash(owned.as_path())
+                .map_err(|err| to_engine(err, "restore_from_trash", &owned))?;
+            stat_blocking(&*platform, &provider, &owned)
+        })
+        .await
+    }
+
+    /// The capacity of the volume holding `path`.
+    ///
+    /// The free figure is clamped to the total, so a platform that reports a
+    /// quota larger than the volume cannot produce an impossible pair.
+    async fn disk_space(&self, path: &VfsPath) -> Result<engine_core::DiskSpace> {
+        self.check_scope(path)?;
+        let platform = Arc::clone(&self.platform);
+        let owned = path.clone();
+        blocking("disk_space", Some(path), move || {
+            let space = platform
+                .disk_space(owned.as_path())
+                .map_err(|err| to_engine(err, "disk_space", &owned))?;
+            Ok(engine_core::DiskSpace {
+                total_bytes: space.total,
+                free_bytes: space.available.min(space.total),
+            })
+        })
+        .await
+    }
+
     /// Change notification for one directory, in scope.
     ///
     /// - A foreign path gives `InvalidPath` from the scope check, with no

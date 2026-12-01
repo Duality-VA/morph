@@ -6,8 +6,10 @@
 
 pub mod bridge;
 pub mod commands;
+pub mod memory;
 pub mod plans;
 pub mod plugins;
+pub mod read_tools;
 pub mod settings;
 pub mod tools;
 pub mod update;

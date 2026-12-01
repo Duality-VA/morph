@@ -331,6 +331,11 @@ pub struct AssistantState {
     pub session_grants: Vec<ai_host::Grant>,
     /// The Privacy_Log of this session.
     pub privacy: ai_host::PrivacyLog,
+    /// What earlier turns of this conversation found out, and the journal of
+    /// changes that says whether it still holds.
+    pub memory: crate::assistant::memory::Memory,
+    /// The conversation `memory` belongs to; a different one starts it afresh.
+    pub memory_conversation: Option<view_model::assistant::ConversationId>,
     /// Every plugin id this process installed, with the Conversation that owns
     /// it, so an ownership check can never be faked by a view (Requirement
     /// 24.16).

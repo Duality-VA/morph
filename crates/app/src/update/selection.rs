@@ -56,6 +56,32 @@ pub fn apply(state: &mut AppState, next: Selection) -> Vec<Command> {
     set_selection(state, Selection::from_parts(kept, anchor, focus))
 }
 
+/// Takes the entry with session id `key` out of the Selection, as the view's
+/// own click would, so the view and the assistant's context stay one set.
+pub fn deselect(state: &mut AppState, key: &str) -> Vec<Command> {
+    let kept: Vec<ViewSessionId> = state
+        .selection
+        .ids()
+        .iter()
+        .filter(|id| id.as_str() != key)
+        .cloned()
+        .collect();
+    if kept.len() == state.selection.len() {
+        return Vec::new();
+    }
+    let anchor = state
+        .selection
+        .anchor()
+        .filter(|id| kept.contains(id))
+        .cloned();
+    let focus = state
+        .selection
+        .focus()
+        .filter(|id| kept.contains(id))
+        .cloned();
+    apply(state, Selection::from_parts(kept, anchor, focus))
+}
+
 /// Adopts a proposal a Template_Output carried (Requirement 15.1).
 pub fn proposed(state: &mut AppState, proposed: &Selection) -> Vec<Command> {
     apply(state, proposed.clone())
@@ -162,7 +188,12 @@ pub fn prune(state: &mut AppState) -> Vec<Command> {
 pub fn cleared(state: &mut AppState) -> Vec<Command> {
     state.selection = Selection::default();
     state.selection_sent = SelectionSummary::default();
-    apply_host_update(state, HostUpdate::Selection(SelectionSummary::default()))
+    let mut commands = crate::assistant::update::sync_context_items(state);
+    commands.extend(apply_host_update(
+        state,
+        HostUpdate::Selection(SelectionSummary::default()),
+    ));
+    commands
 }
 
 /// Selects the entries whose engine id is in `ids`, once the model holds
@@ -225,12 +256,16 @@ fn push_to_host(state: &mut AppState, ids: &[HostSessionId]) -> Option<Vec<HostS
 /// Sends a `Selection` Host_Update when the summary changed
 /// (Requirement 15.11).
 pub fn send_summary(state: &mut AppState) -> Vec<Command> {
+    // The assistant's list of selected entries follows every change, even one
+    // that leaves the counts as they were (swapping one file for another).
+    let mut commands = crate::assistant::update::sync_context_items(state);
     let summary = summary(state);
     if summary == state.selection_sent {
-        return Vec::new();
+        return commands;
     }
     state.selection_sent = summary;
-    apply_host_update(state, HostUpdate::Selection(summary))
+    commands.extend(apply_host_update(state, HostUpdate::Selection(summary)));
+    commands
 }
 
 /// The count, files, folders and file bytes of the selected

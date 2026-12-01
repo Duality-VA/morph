@@ -33,7 +33,10 @@ pub mod runtime;
 pub mod tool_log;
 pub mod tools;
 
-pub use agent::{Platform, TurnContext, TurnEnd, TurnEvent, TurnInput, retry_messages, step_label};
+pub use agent::{
+    EarlierResult, Freshness, Platform, TurnContext, TurnEnd, TurnEvent, TurnInput, retry_messages,
+    step_label,
+};
 pub use budget::{
     BudgetExceeded, BudgetLimit, MAX_CONTENT_BYTES, MAX_TOKENS, MAX_TOOL_CALLS, TurnBudget,
 };
@@ -45,10 +48,10 @@ pub use instructions::{InstructionSet, compile as compile_instructions};
 pub use key_store::{KeyPersistence, KeyStore, KeyStoreError, MemoryKeyStore, OsKeyStore};
 pub use permission::{AllowedCall, GateDecision, Grant, GrantLifetime, PermissionGate, Refusal};
 pub use provider::{
-    ApprovalDecision, ApprovalRequest, ConnectionSecret, DecisionEvent, FakeModel, FakeScriptItem,
-    ModelDiscovery, ModelOption, PluginContext, ProviderClient, ProviderError, ProviderEvent,
-    ProviderMessage, ProviderResult, ProviderStream, ProviderTurn, SecretString, ToolEnvironment,
-    ToolRequest, ToolResult, ToolSpec, TurnCancellation,
+    ApprovalDecision, ApprovalRequest, Attachment, ConnectionSecret, DecisionEvent, FakeModel,
+    FakeScriptItem, ModelDiscovery, ModelFacts, ModelOption, PluginContext, ProviderClient,
+    ProviderError, ProviderEvent, ProviderMessage, ProviderResult, ProviderStream, ProviderTurn,
+    SecretString, ToolEnvironment, ToolRequest, ToolResult, ToolSpec, TurnCancellation,
 };
 pub use providers::ProviderAdapter;
 pub use redact::{REDACTED, Redactor};

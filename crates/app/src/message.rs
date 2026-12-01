@@ -238,6 +238,10 @@ pub enum Reply {
         connection: view_model::assistant::ConnectionId,
         /// The models or a safe inline message.
         result: std::result::Result<Vec<ai_host::ModelOption>, String>,
+        /// The active model's provider-supplied reasoning-effort variants.
+        efforts: Vec<String>,
+        /// The files the model reads besides text.
+        inputs: view_model::attachment::InputSupport,
     },
     /// A connection save ended.
     AssistantConnectionSaved {
@@ -308,6 +312,13 @@ pub enum Reply {
     },
     /// A bridge request was served; it answers on its own channel.
     AssistantServed,
+    /// A metadata tool result worth keeping for the next turns.
+    AssistantRemember(Box<crate::assistant::memory::Remembered>),
+    /// An approved plan touched these paths, whatever its operations came to.
+    AssistantChanged {
+        /// Every path the plan's operations name.
+        paths: Vec<std::path::PathBuf>,
+    },
     /// A URL was handed to the platform browser.
     UrlOpened {
         /// Whether the platform opened it.
@@ -342,6 +353,8 @@ impl Reply {
                 | Self::WatchEnded { .. }
                 | Self::OperationEvent { .. }
                 | Self::AssistantChatOpened(_)
+                | Self::AssistantRemember(_)
+                | Self::AssistantChanged { .. }
         )
     }
 }

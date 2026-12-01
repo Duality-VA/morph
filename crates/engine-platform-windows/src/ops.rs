@@ -49,6 +49,14 @@ use crate::{ffi_ops, volumes};
 /// not enable, and the value is fixed by the Win32 ABI.
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 
+/// The bytes available to the calling user and the total of the volume holding
+/// `path`.
+pub(crate) fn disk_space(path: &Path) -> PlatformResult<engine_fs_local::spi::PlatformDiskSpace> {
+    ffi_ops::disk_free_space(path)
+        .map(|(available, total)| engine_fs_local::spi::PlatformDiskSpace { total, available })
+        .map_err(|err| platform_error(&err))
+}
+
 /// Creates one directory.
 ///
 /// Anything already at `path` — including a dangling link — is

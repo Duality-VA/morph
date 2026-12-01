@@ -13,9 +13,37 @@ use view_model::assistant::{Capability, Mode};
 use crate::provider::ToolSpec;
 
 pub mod access;
+pub mod date;
 pub mod plan;
 pub mod plugin;
 pub mod read;
+
+/// The order a listing or search returns its entries in.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SortBy {
+    /// Alphabetical by name, case-insensitive.
+    #[default]
+    Name,
+    /// By size in bytes. Folders have no size and sort as zero.
+    Size,
+    /// By last modification time. Entries without one sort as oldest.
+    Modified,
+}
+
+/// How `summarize` splits its totals into groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBy {
+    /// By file extension, lower-cased; files without one are `(none)`.
+    Extension,
+    /// By entry kind: file, folder or link.
+    Kind,
+    /// By the immediate child of the searched folder the entry sits under.
+    Child,
+}
 
 /// Arguments for `list_folder`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
@@ -24,6 +52,18 @@ pub struct ListFolderArgs {
     /// A relative or absolute folder; the Turn scope when omitted.
     #[serde(default)]
     pub path: Option<String>,
+    /// The order of the entries; by name when omitted.
+    #[serde(default)]
+    pub sort: Option<SortBy>,
+    /// Reverse the order, for example largest first with `sort: size`.
+    #[serde(default)]
+    pub descending: bool,
+    /// How many entries to skip, to read the next page.
+    #[serde(default)]
+    pub offset: usize,
+    /// How many entries to return; 200 when omitted, at most 1,000.
+    #[serde(default)]
+    pub limit: Option<usize>,
     /// A model label for the Step.
     #[serde(default)]
     pub label: Option<String>,
@@ -46,6 +86,9 @@ pub struct StatArgs {
 pub struct ReadFileArgs {
     /// The file to read.
     pub path: String,
+    /// The byte to start at; 0 when omitted. Use it to read past the first 64 KiB.
+    #[serde(default)]
+    pub offset: Option<u64>,
     /// A model label for the Step.
     #[serde(default)]
     pub label: Option<String>,
@@ -70,18 +113,83 @@ pub struct FindArgs {
     /// The folder to search; the Turn scope when omitted.
     #[serde(default)]
     pub path: Option<String>,
-    /// A case-insensitive substring of the entry name.
+    /// Matches the entry name, ignoring case: a plain word is a substring match, and `*` or
+    /// `?` turn it into a pattern for the whole name, such as `IMG_*.jpg`.
     #[serde(default)]
     pub name: Option<String>,
+    /// A file extension without the dot, such as `png`; case-insensitive.
+    #[serde(default)]
+    pub extension: Option<String>,
     /// The smallest size in bytes.
     #[serde(default)]
     pub min_size: Option<u64>,
     /// The largest size in bytes.
     #[serde(default)]
     pub max_size: Option<u64>,
+    /// Only entries modified at or after this UTC time: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+    #[serde(default)]
+    pub modified_after: Option<String>,
+    /// Only entries modified before this UTC time, in the same format.
+    #[serde(default)]
+    pub modified_before: Option<String>,
     /// The entry kind to return.
     #[serde(default = "FindKind::any")]
     pub kind: FindKind,
+    /// How many levels below the folder to search; 8 when omitted, at most 8.
+    #[serde(default)]
+    pub max_depth: Option<u8>,
+    /// The order of the results; by path when omitted.
+    #[serde(default)]
+    pub sort: Option<SortBy>,
+    /// Reverse the order, for example largest first with `sort: size`.
+    #[serde(default)]
+    pub descending: bool,
+    /// How many results to return; 100 when omitted, at most 500.
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// A model label for the Step.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Arguments for `summarize`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummarizeArgs {
+    /// The folder to total up; the Turn scope when omitted.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Matches the entry name, ignoring case: a plain word is a substring match, and `*` or
+    /// `?` turn it into a pattern for the whole name, such as `IMG_*.jpg`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// A file extension without the dot, such as `png`; case-insensitive.
+    #[serde(default)]
+    pub extension: Option<String>,
+    /// The smallest size in bytes.
+    #[serde(default)]
+    pub min_size: Option<u64>,
+    /// The largest size in bytes.
+    #[serde(default)]
+    pub max_size: Option<u64>,
+    /// Only entries modified at or after this UTC time: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+    #[serde(default)]
+    pub modified_after: Option<String>,
+    /// Only entries modified before this UTC time, in the same format.
+    #[serde(default)]
+    pub modified_before: Option<String>,
+    /// The entry kind to count; files and folders and links when omitted.
+    #[serde(default = "FindKind::any")]
+    pub kind: FindKind,
+    /// How many levels below the folder to count; 32 when omitted, at most 32.
+    #[serde(default)]
+    pub max_depth: Option<u8>,
+    /// Split the totals into groups, largest first.
+    #[serde(default)]
+    pub group_by: Option<GroupBy>,
+    /// How many groups to show; 15 when omitted, at most 50.
+    #[serde(default)]
+    pub top: Option<usize>,
     /// A model label for the Step.
     #[serde(default)]
     pub label: Option<String>,
@@ -91,6 +199,54 @@ impl FindKind {
     fn any() -> Self {
         Self::Any
     }
+}
+
+/// Arguments for `disk_space`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskSpaceArgs {
+    /// Any path on the volume to measure; the Turn scope when omitted.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// A model label for the Step.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Arguments for `search_text`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchTextArgs {
+    /// The text to look for. A literal string, not a pattern.
+    pub query: String,
+    /// A folder to search below, or one file; the Turn scope when omitted.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Match the case exactly; off by default.
+    #[serde(default)]
+    pub case_sensitive: bool,
+    /// Only search files with this extension, without the dot.
+    #[serde(default)]
+    pub extension: Option<String>,
+    /// Only search files whose name matches, ignoring case: a plain word is a substring,
+    /// and `*` or `?` make a pattern for the whole name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Only search files modified at or after this UTC time: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`.
+    #[serde(default)]
+    pub modified_after: Option<String>,
+    /// Only search files modified before this UTC time, in the same format.
+    #[serde(default)]
+    pub modified_before: Option<String>,
+    /// How many levels below the folder to search; 8 when omitted, at most 8.
+    #[serde(default)]
+    pub max_depth: Option<u8>,
+    /// How many matching lines to return; 50 when omitted, at most 200.
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// A model label for the Step.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// Arguments for `propose_plan`.
@@ -134,29 +290,56 @@ pub fn tool_specs(mode: Mode) -> Vec<ToolSpec> {
     let mut tools = vec![
         spec::<ListFolderArgs>(
             "list_folder",
-            "List the entries of a folder, at most 2,000, sorted by name.",
+            "List one folder's entries with kind, size and modified time, one page at a time. \
+             Sort by name, size or modified and use offset to read further pages. \
+             The first line gives the folder's total entry count.",
             Capability::ReadListing,
         ),
         spec::<StatArgs>(
             "stat",
-            "Return the kind, size and timestamps of one entry.",
+            "Return everything known about one entry: kind, size, modified, created and \
+             accessed times, read-only and hidden flags, and a link's target.",
             Capability::ReadListing,
         ),
         spec::<ReadFileArgs>(
             "read_file",
-            "Read at most 64 KiB of one file. Binary files report their size.",
+            "Read at most 64 KiB of one file, starting at offset. Binary files report their size.",
             Capability::ReadContents,
         ),
         spec::<FindArgs>(
             "find",
-            "Search below one folder. It does not follow links and returns at most 2,000 entries.",
+            "Search below one folder by name, extension, size, kind or modified time. Returns \
+             matches with their size and modified time. It does not follow links.",
+            Capability::ReadListing,
+        ),
+        spec::<DiskSpaceArgs>(
+            "disk_space",
+            "Return the total and free space of the volume that holds a path.",
+            Capability::ReadListing,
+        ),
+        spec::<SearchTextArgs>(
+            "search_text",
+            "Search the text inside files for a string, below a folder or in one file. Returns \
+             matching lines as path:line: text. Filter the files by name, extension or modified \
+             time. Skips binary files. To search by file name, use find.",
+            Capability::ReadContents,
+        ),
+        spec::<SummarizeArgs>(
+            "summarize",
+            "Count and total the entries below one folder without listing them: how many \
+             files, folders and links, and their total bytes. Takes the same filters as find, \
+             and can group the totals by extension, kind or immediate child folder. Use it for \
+             folder sizes and counts.",
             Capability::ReadListing,
         ),
     ];
     match mode {
         Mode::Assist => tools.push(spec::<ProposePlanArgs>(
             "propose_plan",
-            "Propose one ordered Plan of file changes for the user to approve.",
+            "Propose one ordered Plan of file changes for the user to approve: create a \
+             folder, create a new text file (never replacing one), rename, move, copy, or \
+             move to the Trash, or restore something from the Trash. A move is cut and paste, a copy is copy and paste, and a restore is how a Trash is undone. Nothing runs until \
+             the user approves, and nothing is deleted permanently.",
             Capability::ModifyFiles,
         )),
         Mode::Plugin => tools.push(spec::<plugin::ProposePluginArgs>(

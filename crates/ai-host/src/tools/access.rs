@@ -11,7 +11,10 @@ use view_model::assistant::{PlanId, StepId};
 use super::plan::{self, Plan};
 use super::plugin::ProposePluginArgs;
 use super::read::{self, ToolInputError};
-use super::{FindArgs, ListFolderArgs, ProposePlanArgs, ReadFileArgs, StatArgs};
+use super::{
+    DiskSpaceArgs, FindArgs, ListFolderArgs, ProposePlanArgs, ReadFileArgs, SearchTextArgs,
+    StatArgs, SummarizeArgs,
+};
 use crate::permission::ToolAccess;
 
 /// One decoded call.
@@ -60,6 +63,9 @@ fn access_tool_name(tool: &str) -> &'static str {
         "stat" => "stat",
         "read_file" => "read_file",
         "find" => "find",
+        "summarize" => "summarize",
+        "disk_space" => "disk_space",
+        "search_text" => "search_text",
         "propose_plan" => "propose_plan",
         _ => "unknown",
     }
@@ -100,6 +106,30 @@ pub fn decode(
         }
         "find" => {
             let _: FindArgs = decode_args(arguments)?;
+            let request = read::validate(tool, arguments, scope, show_hidden)?;
+            let targets = request.targets();
+            Ok(Call::Read {
+                access: access_of(id, tool, &targets, show_hidden, arguments),
+            })
+        }
+        "disk_space" => {
+            let _: DiskSpaceArgs = decode_args(arguments)?;
+            let request = read::validate(tool, arguments, scope, show_hidden)?;
+            let targets = request.targets();
+            Ok(Call::Read {
+                access: access_of(id, tool, &targets, show_hidden, arguments),
+            })
+        }
+        "search_text" => {
+            let _: SearchTextArgs = decode_args(arguments)?;
+            let request = read::validate(tool, arguments, scope, show_hidden)?;
+            let targets = request.targets();
+            Ok(Call::Read {
+                access: access_of(id, tool, &targets, show_hidden, arguments),
+            })
+        }
+        "summarize" => {
+            let _: SummarizeArgs = decode_args(arguments)?;
             let request = read::validate(tool, arguments, scope, show_hidden)?;
             let targets = request.targets();
             Ok(Call::Read {
@@ -166,8 +196,8 @@ pub fn access_of(
 pub fn capability_of(tool: &str) -> view_model::assistant::Capability {
     use view_model::assistant::Capability;
     match tool {
-        "list_folder" | "stat" | "find" => Capability::ReadListing,
-        "read_file" => Capability::ReadContents,
+        "list_folder" | "stat" | "find" | "summarize" | "disk_space" => Capability::ReadListing,
+        "read_file" | "search_text" => Capability::ReadContents,
         "propose_plan" => Capability::ModifyFiles,
         _ => Capability::WritePlugin,
     }

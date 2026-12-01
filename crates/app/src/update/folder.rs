@@ -369,6 +369,11 @@ pub fn watch_event(state: &mut AppState, generation: u64, event: ChangeEvent) ->
     if generation != state.load_generation {
         return Vec::new();
     }
+    // Something in the open folder changed: whatever the assistant learned
+    // about it earlier may be out of date.
+    if let Some(location) = state.location.as_ref() {
+        state.assistant.memory.note_change(location.as_path());
+    }
 
     let renamed = tree::renamed_expanded(state, &event);
     let selected_rename = selected_rename(state, &event);

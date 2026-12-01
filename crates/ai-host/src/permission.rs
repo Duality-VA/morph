@@ -14,7 +14,6 @@
 //! - `WritePlugin` never matches a Grant.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::{EntryKind, VfsPath};
@@ -113,7 +112,6 @@ pub struct PermissionGate {
     approved: Vec<ApprovedPlan>,
     offered: HashMap<DecisionId, Plan>,
     offered_installs: HashMap<DecisionId, PluginProposal>,
-    next_decision: Arc<AtomicU64>,
 }
 
 impl PermissionGate {
@@ -127,7 +125,6 @@ impl PermissionGate {
             approved: Vec::new(),
             offered: HashMap::new(),
             offered_installs: HashMap::new(),
-            next_decision: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -321,6 +318,7 @@ impl PermissionGate {
                         description: target.display(),
                         outside: (!target.is_within(&self.scope))
                             .then(|| format!("Outside {}", target.display())),
+                        ..Default::default()
                     })
                     .collect(),
                 decision: None,
@@ -341,6 +339,7 @@ impl PermissionGate {
                         description: target.display(),
                         outside: (!target.is_within(&self.scope))
                             .then(|| format!("Outside {}", target.display())),
+                        ..Default::default()
                     })
                     .collect(),
                 decision: None,
@@ -350,13 +349,33 @@ impl PermissionGate {
     }
 
     fn mint_decision(&self) -> DecisionId {
-        // `&self` keeps decision minting read-only; the counter is a process
-        // clock, and ids only need to be unique within a live conversation.
-        let mut bytes = [0u8; 16];
-        let counter = self.next_decision.fetch_add(1, Ordering::Relaxed);
-        bytes[8..].copy_from_slice(&counter.to_be_bytes());
-        DecisionId::from_bytes(bytes)
+        fresh_decision_id()
     }
+}
+
+/// A decision id that no other card ever carries: not one of an earlier Turn,
+/// not one of an earlier session whose chat is open now.
+///
+/// The transcript finds a card by its id and replaces a card it already holds,
+/// so two cards with the same id make the new question take the old one's
+/// place, far above the Turn that asked it. The first half is the time the
+/// process started, the second a counter.
+pub fn fresh_decision_id() -> DecisionId {
+    use std::sync::OnceLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static STARTED: OnceLock<u64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let started = *STARTED.get_or_init(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
+            .unwrap_or(0)
+    });
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&started.to_be_bytes());
+    bytes[8..].copy_from_slice(&NEXT.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+    DecisionId::from_bytes(bytes)
 }
 
 fn request_of(access: &ToolAccess) -> ToolRequest {
@@ -371,6 +390,22 @@ fn request_of(access: &ToolAccess) -> ToolRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_cards_ever_share_an_id_whichever_turn_or_gate_made_them() {
+        let ids: std::collections::HashSet<_> = (0..200).map(|_| fresh_decision_id()).collect();
+        assert_eq!(ids.len(), 200);
+        // Two gates stand for two Turns; their first cards must differ.
+        let first = PermissionGate::new(
+            engine_core::VfsPath::new(engine_core::ProviderId::new("local"), "/lab").expect("abs"),
+            Mode::Assist,
+        );
+        let second = PermissionGate::new(
+            engine_core::VfsPath::new(engine_core::ProviderId::new("local"), "/lab").expect("abs"),
+            Mode::Assist,
+        );
+        assert_ne!(first.mint_decision(), second.mint_decision());
+    }
     use engine_core::ProviderId;
 
     fn scope() -> VfsPath {
