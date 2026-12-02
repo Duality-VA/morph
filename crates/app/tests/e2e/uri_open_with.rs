@@ -112,7 +112,7 @@ fn a_cancelled_confirmation_opens_nothing() {
 fn open_with_asks_once_and_starts_the_editor_with_one_argument() {
     let mut driver = permission_driver();
     let launcher = driver.use_recording_launcher();
-    let env = Arc::new(FakeRoleEnv::linux(Some("/usr/bin/zed")).with_file("/usr/bin/zed"));
+    let env = Arc::new(FakeRoleEnv::linux(None).with_path("zed", "/usr/bin/zed"));
     driver.use_role_env(env);
     let plugin = plugin(&driver);
     let id: HostSessionId = host_id(&driver, "notes.txt").expect("the entry id");

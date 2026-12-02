@@ -117,6 +117,25 @@ pub struct SystemLauncher;
 
 impl Launcher for SystemLauncher {
     fn start(&self, program: &Path, argument: &std::ffi::OsStr) -> Result<(), LaunchError> {
+        #[cfg(windows)]
+        {
+            let is_batch = program
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+                });
+            if is_batch
+                && argument.to_string_lossy().chars().any(|character| {
+                    matches!(
+                        character,
+                        '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | '"' | '\r' | '\n'
+                    )
+                })
+            {
+                return Err(LaunchError::Unsafe);
+            }
+        }
         let mut command = tokio::process::Command::new(program);
         command
             .arg(argument)

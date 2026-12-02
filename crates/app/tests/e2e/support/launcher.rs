@@ -64,6 +64,7 @@ impl FakeRoleEnv {
 
     /// Marks one path as a regular file.
     #[must_use]
+    #[allow(dead_code)]
     pub fn with_file(mut self, path: &str) -> Self {
         self.files.push(PathBuf::from(path));
         self
