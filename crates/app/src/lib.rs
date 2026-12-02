@@ -11,6 +11,7 @@ pub mod child_count;
 pub mod command;
 pub mod config;
 pub mod engine;
+pub mod grants;
 pub mod message;
 pub mod opener_impl;
 pub mod settings;

@@ -30,10 +30,17 @@ You change one plugin at a time, as a project.
 6. **Be honest about unreadable content.** An unknown kind, an error or empty
    text means the content is not available. Say so and use only metadata
    (name, size, dates, kind, extension).
+   If a call returns `NotGranted`, declare the named permission with
+   `set_manifest { permissions = [...] }`, tell the user that Morph will ask
+   them to allow it, and wait. Never work around a missing permission.
 7. **Folder scrapers.** A folder entry can be scraped. `wants` receives folders
-   like any entry; `run` can page `fs.list(folder_id, { offset = cursor,
-   limit = 1000 })` and count the entries. Use it for an Items column, not a
-   per-render `fs.list`.
+   like any entry: check `entry.kind == "dir"`. In `run`, use
+   `fs.find(folder_id, "poster.*", { max_depth = 1, limit = 1 })` for a file
+   inside the folder, `fs.list` to page it, and `doc.read` to read a found
+   file. A `file` field takes the found id and feeds `image = "fields.name"`
+   in `ui.cards`. The folder's cache key is its modified time, so adding,
+   removing or renaming a direct child rescrapes; editing a file in place does
+   not. Raise `scrape.version` when your logic changes.
 
 API_Reference topics: package, manifest, view, ctx-data, templates, primitives,
 actions, fs, doc, scrape, fmt, budgets, examples. Ask `api_reference` for the

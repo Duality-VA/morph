@@ -343,6 +343,8 @@ pub(crate) struct Worker {
 /// One project's Draft_Plugin, loaded beside its Saved_Plugin (OD-1).
 struct DraftSlot {
     worker: Worker,
+    /// The Permissions the draft declares, for `set_grants`.
+    declared: std::collections::BTreeSet<crate::permissions::Permission>,
     /// The Saved_Plugin's views, restored when the draft unloads.
     saved_views: Vec<ViewInfo>,
     /// The Saved_Plugin's status, restored when the draft unloads.
@@ -390,6 +392,8 @@ pub struct Runtime {
     pub(crate) instances: crate::instance::InstanceIds,
     pub(crate) pending: BTreeMap<(PluginId, Seq), crate::location::Pending>,
     pub(crate) scrape_cache: crate::scrape::cache::ScrapeCache,
+    /// The grants the Shell loaded from the Grant_Store (Requirement 47.2).
+    pub(crate) grants: crate::permissions::GrantSet,
     /// The outstanding `Reload` Sequence_Number per plugin.
     pub(crate) reloads: BTreeMap<PluginId, Seq>,
     pub(crate) location: crate::location::LocationState,
@@ -415,12 +419,7 @@ impl Runtime {
             for warning in &discovered.warnings {
                 diagnostics.record(
                     &id,
-                    Diagnostic::for_plugin(
-                        &id,
-                        None,
-                        Severity::Warning,
-                        format!("unknown manifest key {:?}", warning.key),
-                    ),
+                    Diagnostic::for_plugin(&id, None, Severity::Warning, warning.message.clone()),
                 );
             }
             plugins.push(PluginMeta {
@@ -479,6 +478,11 @@ impl Runtime {
                     test,
                     generation: 0,
                     slot: crate::protocol::Slot::Saved,
+                    permissions: crate::permissions::effective(
+                        meta.manifest.permissions(),
+                        &crate::permissions::GrantSet::new(),
+                        &id,
+                    ),
                 },
             ) {
                 Ok((sender, join)) => {
@@ -519,6 +523,7 @@ impl Runtime {
             instances: crate::instance::InstanceIds::default(),
             pending: BTreeMap::new(),
             scrape_cache: crate::scrape::cache::ScrapeCache::new(),
+            grants: crate::permissions::GrantSet::new(),
             reloads: BTreeMap::new(),
             location: crate::location::LocationState::default(),
             reader_pool,
@@ -623,6 +628,11 @@ impl Runtime {
                 test,
                 generation,
                 slot: crate::protocol::Slot::Saved,
+                permissions: crate::permissions::effective(
+                    meta.manifest.permissions(),
+                    &self.grants,
+                    &id,
+                ),
             },
         ) {
             Ok(spawned) => spawned,
@@ -692,6 +702,11 @@ impl Runtime {
                 test,
                 generation,
                 slot: crate::protocol::Slot::Saved,
+                permissions: crate::permissions::effective(
+                    meta.manifest.permissions(),
+                    &self.grants,
+                    &id,
+                ),
             },
         ) {
             Ok(spawned) => spawned,
@@ -749,6 +764,7 @@ impl Runtime {
         let generation = self.generation(&id, crate::protocol::Slot::Draft);
         let dir = plugin.dir.clone();
         let entry = plugin.manifest.entry().to_owned();
+        let declared = plugin.manifest.permissions().clone();
 
         self.shared
             .status
@@ -767,6 +783,7 @@ impl Runtime {
                 test,
                 generation,
                 slot: crate::protocol::Slot::Draft,
+                permissions: crate::permissions::effective(&declared, &self.grants, &id),
             },
         ) {
             Ok(spawned) => spawned,
@@ -790,6 +807,7 @@ impl Runtime {
                     sender,
                     join: Some(join),
                 },
+                declared,
                 saved_views,
                 saved_status,
             },
@@ -934,12 +952,7 @@ impl Runtime {
         for warning in warnings {
             store.record(
                 id,
-                Diagnostic::for_plugin(
-                    id,
-                    None,
-                    Severity::Warning,
-                    format!("unknown manifest key {:?}", warning.key),
-                ),
+                Diagnostic::for_plugin(id, None, Severity::Warning, warning.message.clone()),
             );
         }
     }
@@ -1036,6 +1049,58 @@ impl Runtime {
         all
     }
 
+    /// Replaces the grants and sends every worker's effective Permissions.
+    ///
+    /// The draft and the Saved_Plugin of one id share its grants; a preview
+    /// worker gets the plugin's effective set when it starts and on a change
+    /// while it runs (Requirement 47.2).
+    pub fn set_grants(&mut self, grants: crate::permissions::GrantSet) {
+        self.grants = grants;
+        let saved: Vec<(PluginId, crate::permissions::PermissionSet)> = self
+            .plugins
+            .iter()
+            .map(|meta| {
+                let id = meta.manifest.id().clone();
+                let effective =
+                    crate::permissions::effective(meta.manifest.permissions(), &self.grants, &id);
+                (id, effective)
+            })
+            .collect();
+        for (id, effective) in saved {
+            if let Some(worker) = self.workers.get(&id) {
+                let _ = worker.sender.send(Message::Permissions(effective));
+            }
+        }
+        for (id, slot) in &self.drafts {
+            let effective = crate::permissions::effective(&slot.declared, &self.grants, id);
+            let _ = slot.worker.sender.send(Message::Permissions(effective));
+        }
+        for run in self.previews.values() {
+            let id = &run.plugin;
+            let effective = crate::permissions::effective(&run.declared, &self.grants, id);
+            let _ = run.worker.sender.send(Message::Permissions(effective));
+        }
+    }
+
+    /// Drops one plugin's cached scrape results (Requirement 47.7).
+    pub fn discard_scrape_cache(&mut self, plugin: &PluginId) {
+        self.scrape_cache.discard_plugin(plugin);
+    }
+
+    /// Drops every id issued for a hidden entry (Requirement 47.7).
+    pub fn forget_hidden(&mut self) {
+        self.shared
+            .ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget_hidden();
+    }
+
+    /// Asks the active view's scraper to settle its entries again.
+    pub fn rescrape(&mut self) {
+        self.sync_scrape();
+    }
+
     /// What one Session_Id of the open Location_Session names.
     ///
     /// Pure: it reads the id table and makes no filesystem call. `None` for an
@@ -1047,6 +1112,9 @@ impl Runtime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let record = ids.lookup(id)?;
+        if record.hidden && !ids.show_hidden() {
+            return None;
+        }
         let crate::session::IdKind::Entry(kind) = record.kind else {
             return None;
         };
@@ -1442,6 +1510,11 @@ impl Runtime {
                 test,
                 generation,
                 slot: crate::protocol::Slot::Saved,
+                permissions: crate::permissions::effective(
+                    meta.manifest.permissions(),
+                    &self.grants,
+                    plugin,
+                ),
             },
         )
         .map_err(|error| protocol(plugin, format!("cannot respawn the worker: {error}")))?;

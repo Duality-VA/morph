@@ -103,6 +103,14 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         if record.is_directory() {
             return error_result(lua, "IsDirectory", format!("doc.read({id}): IsDirectory"));
         }
+        if crate::fs_api::hidden_refused(context, &ids, &record) {
+            return error_result(
+                lua,
+                "NotGranted",
+                "hidden entries need the \"hidden_entries\" permission, which is not granted"
+                    .to_owned(),
+            );
+        }
         (
             record.path.clone(),
             ids.session(),

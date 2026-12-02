@@ -89,6 +89,8 @@ pub(crate) struct IdRecord {
     pub(crate) modified: Option<i64>,
     /// The display name.
     pub(crate) name: String,
+    /// Whether the engine entry is hidden.
+    pub(crate) hidden: bool,
 }
 
 impl IdRecord {
@@ -159,6 +161,7 @@ impl IdTable {
                 bytes: None,
                 modified: None,
                 name: String::new(),
+                hidden: false,
             },
         );
         (session, id)
@@ -200,6 +203,7 @@ impl IdTable {
             bytes: entry.size,
             modified: entry.modified_at.map(Timestamp::as_millis),
             name: entry.display_name.clone(),
+            hidden: entry.hidden,
         })
     }
 
@@ -221,6 +225,26 @@ impl IdTable {
         let id = self.next_entry();
         self.by_id.insert(id.clone(), record);
         id
+    }
+
+    /// Removes every id issued for a hidden entry (Requirement 47.7).
+    pub(crate) fn forget_hidden(&mut self) {
+        let doomed: Vec<SessionId> = self
+            .by_id
+            .iter()
+            .filter(|(_, record)| record.hidden)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in doomed {
+            let Some(record) = self.by_id.remove(&id) else {
+                continue;
+            };
+            if let Some(entry) = record.entry
+                && self.by_entry.get(&entry) == Some(&id)
+            {
+                self.by_entry.remove(&entry);
+            }
+        }
     }
 
     /// Removes one id and every id issued below its path.

@@ -26,10 +26,13 @@ return {
 }
 ```
 
-- Field types: `text`, `number`, `bool`, `time` (epoch ms) and `list`.
-- `wants` is a cheap filter and performs no IO.
-- `run` may call `fs.read`; it returns a table of declared fields, or `nil` for
-  "no fields for this entry".
+- Field types: `text`, `number`, `bool`, `time` (epoch ms), `list` and `file`.
+  A `file` value is a Session_Id of the scraped entry itself or of an entry
+  below it; anything else is dropped.
+- `wants` receives every entry, folders included: check `entry.kind`. It is a
+  cheap filter and performs no IO.
+- `run` may call `fs.read`, `fs.list`, `fs.find` and `doc.read`; it returns a
+  table of declared fields, or `nil` for "no fields for this entry".
 - A value of the wrong type, an undeclared field and an oversize value are
   dropped with a diagnostic.
 - Scraping runs in batches after the first frame; the view never waits for it.
@@ -42,4 +45,36 @@ return {
 <!-- limit: scrape.max_entries -->5000
 
 A folder entry can be scraped too: `wants` receives it like any entry, and `run`
-can page its children with `fs.list`.
+can page its children with `fs.list` or search them with `fs.find`.
+
+## The folder scraper
+
+A Folder_Scraper accepts folders and derives one row from the files inside:
+
+```lua
+scrape = {
+    version = 1,
+    fields = { title = "text", poster = "file" },
+    wants = function(entry) return entry.kind == "dir" end,
+    run = function(entry)
+        local out = {}
+        local found = fs.find(entry.id, "poster.*", { max_depth = 1, limit = 1 })
+        if found ~= nil and found.entries[1] ~= nil then
+            out.poster = found.entries[1].id
+        end
+        local info = fs.find(entry.id, "info.json", { max_depth = 1, limit = 1 })
+        if info ~= nil and info.entries[1] ~= nil then
+            local doc = doc.read(info.entries[1].id, { max_text = 4096 })
+            if doc ~= nil and doc.kind == "json" and doc.meta.fields ~= nil then
+                out.title = doc.meta.fields.title
+            end
+        end
+        return out
+    end,
+}
+```
+
+A folder's cache key is its modified time and size. Adding, removing or
+renaming a direct child changes that time; editing a file in place does not.
+A scraper whose output depends on deeper levels, or on file contents in place,
+must raise `scrape.version` (or the user's Refresh re-lists the folder).

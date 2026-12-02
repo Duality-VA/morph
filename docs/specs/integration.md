@@ -544,6 +544,7 @@ calls `Vfs` for a user file itself.
 | OS keychain (`keyring`) | `spawn_blocking` |
 | `prepare_plugin` and plugin discovery | `spawn_blocking` |
 | Readers (`doc.read`, `peek_file`) | two `morph-reader-<n>` threads, 16 MiB stacks, queue 16; `peek_file` waits on a Tokio oneshot |
+| Thumbnail decodes | `Command::DecodeThumb` on the Async_Runtime: `Vfs::stat` and `Vfs::read` (≤ 20 MiB), then `image` 0.25.10 on `spawn_blocking`; at most two in flight; the Update_Function builds `Handle::from_rgba` and never decodes |
 | `Vfs` calls and queued operations | Shell Commands on the Async_Runtime |
 
 A tool call cannot run on the thread that drives the Update_Function. The

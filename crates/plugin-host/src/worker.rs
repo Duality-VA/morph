@@ -38,13 +38,15 @@ use crate::runtime::{
 use crate::sandbox::{self, SandboxContext, is_memory_error};
 
 /// The per-worker settings the runtime passes when it spawns a thread.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SpawnOptions {
     pub(crate) test: TestConfig,
     /// The worker's generation; an older generation must not write shared state.
     pub(crate) generation: u64,
     /// Which slot's responses this worker sends.
     pub(crate) slot: crate::protocol::Slot,
+    /// The Permissions in effect when the worker starts (Requirement 47.2).
+    pub(crate) permissions: crate::permissions::PermissionSet,
 }
 
 pub(crate) fn spawn(
@@ -71,6 +73,8 @@ struct WorkerState {
     phase: Rc<Cell<Option<Phase>>>,
     tripped: Rc<Cell<Option<BudgetKind>>>,
     call_meter: Rc<CallMeter>,
+    /// The Permissions in effect. The SandboxContext shares this cell.
+    permissions: Rc<std::cell::RefCell<crate::permissions::PermissionSet>>,
     instance: Option<WorkerInstance>,
     test_hooks: bool,
     /// Multiplies every Phase's wall-clock limit; 1 outside the tests that set it.
@@ -173,6 +177,7 @@ fn run(
 ) {
     let generation = options.generation;
     let slot = options.slot;
+    let permissions = options.permissions.clone();
     let test = options.test;
     let _guard = ExitGuard {
         plugin: plugin.clone(),
@@ -204,6 +209,7 @@ fn run(
         phase: Rc::new(Cell::new(None)),
         tripped: Rc::new(Cell::new(None)),
         call_meter: CallMeter::new(),
+        permissions: Rc::new(std::cell::RefCell::new(permissions)),
         instance: None,
         test_hooks: test.hooks,
         wall_clock_scale: test.wall_clock_scale.unwrap_or(1),
@@ -444,6 +450,9 @@ fn accept(
             let lua = state.lua.take();
             end_instance(state, lua.as_ref(), id);
             state.lua = lua;
+        }
+        Message::Permissions(permissions) => {
+            *state.permissions.borrow_mut() = permissions;
         }
         #[cfg(feature = "test-hooks")]
         Message::Test(call) => handle_test(state, plugin, call),
@@ -1845,6 +1854,7 @@ fn load_fresh(
         reader: shared.reader_pool.clone(),
         tripped: Rc::clone(&state.tripped),
         call_meter: Rc::clone(&state.call_meter),
+        permissions: Rc::clone(&state.permissions),
         zone: shared.zone.clone(),
         test_hooks: state.test_hooks,
     };

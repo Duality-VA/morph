@@ -152,6 +152,22 @@ impl ScrapeCache {
         self.entries.len()
     }
 
+    /// Drops every entry cached for one plugin's views (Requirement 47.7).
+    pub(crate) fn discard_plugin(&mut self, plugin: &crate::manifest::PluginId) {
+        let doomed: Vec<CacheKey> = self
+            .entries
+            .keys()
+            .filter(|key| key.view.plugin() == plugin)
+            .cloned()
+            .collect();
+        for key in doomed {
+            if let Some((fields, _)) = self.entries.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(fields_bytes(&fields));
+            }
+            self.by_tick.retain(|_, stored| stored != &key);
+        }
+    }
+
     /// Looks one key up, refreshing its tick on a hit.
     ///
     /// A `file` value is re-issued as a current Session_Id only while its path
@@ -169,7 +185,7 @@ impl ScrapeCache {
         for (name, value) in fields {
             match value {
                 CachedValue::File(record) => {
-                    if !record.path.is_within(scraped) {
+                    if !record.path.is_within(scraped) || (record.hidden && !ids.show_hidden()) {
                         continue;
                     }
                     let id = ids.issue_record(record);

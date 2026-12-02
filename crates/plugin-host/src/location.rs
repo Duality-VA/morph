@@ -1486,6 +1486,17 @@ impl Runtime {
             .is_some_and(|session| session.model.contains_session(id))
     }
 
+    /// Whether `id` names a hidden entry while the toggle is off.
+    pub(crate) fn hidden_id(&self, id: &SessionId) -> bool {
+        let ids = self
+            .shared
+            .ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ids.lookup(id)
+            .is_some_and(|record| record.hidden && !ids.show_hidden())
+    }
+
     /// Ends the current View_Instance and releases its state.
     pub(crate) fn end_instance(&mut self) {
         let Some(instance) = self.location.instance.take() else {
@@ -1856,7 +1867,7 @@ impl Runtime {
     }
 
     /// Reconciles the Scrape_Job with the entries currently in Data.
-    fn sync_scrape(&mut self) {
+    pub(crate) fn sync_scrape(&mut self) {
         let Some(session) = self.location.session.as_ref() else {
             return;
         };

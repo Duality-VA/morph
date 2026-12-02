@@ -23,6 +23,7 @@ Every primitive takes one table. A Definition may hold one template.
 | `ui.input { ... }` | `id`, `value`, `placeholder`, `on_change`, `on_submit` |
 | `ui.toggle { ... }` | `id`, `label`, `value`, `on_toggle` |
 | `ui.select { ... }` | `id`, `options`, `value`, `on_select` |
+| `ui.image { ... }` | `entry` (a Session_Id), `size` (`sm`, `md`, `lg`), `width`, `height` |
 | `ui.table { ... }`, `ui.tree { ... }`, `ui.grid { ... }`, `ui.cards { ... }` | see `templates` |
 
 `children` is the sequence part of a `column`, `row`, `container` or

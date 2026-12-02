@@ -40,6 +40,7 @@ pub mod limits;
 pub mod location;
 pub mod manifest;
 mod model;
+pub mod permissions;
 pub mod preview;
 mod projection;
 pub mod protocol;
@@ -73,6 +74,10 @@ pub use manifest::{
 pub use model::Filters;
 #[cfg(feature = "test-hooks")]
 pub use model::TestEntryModel;
+pub use permissions::{
+    Grant, GrantFileError, GrantSet, GrantSource, Permission, decode_grants, effective,
+    encode_grants,
+};
 #[cfg(feature = "test-hooks")]
 pub use projection::{TestEntryRecord, test_project};
 pub use protocol::{
@@ -114,6 +119,7 @@ pub const HOST_API_NAMES: &[&str] = &[
     "fs.stat",
     "fs.read",
     "fs.count",
+    "fs.find",
     "ui.column",
     "ui.row",
     "ui.container",
@@ -132,6 +138,7 @@ pub const HOST_API_NAMES: &[&str] = &[
     "ui.tree",
     "ui.grid",
     "ui.cards",
+    "ui.image",
     "action.open",
     "action.select",
     "fmt.size",

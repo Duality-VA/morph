@@ -66,6 +66,12 @@ impl ConfigDir {
         self.data_dir.join("plugin-projects")
     }
 
+    /// `<Data_Directory>/plugin-grants.json` (Requirement 47.2).
+    #[must_use]
+    pub fn plugin_grants(&self) -> PathBuf {
+        self.data_dir.join("plugin-grants.json")
+    }
+
     /// Resolves the directories, using `startup.config_dir` and
     /// `startup.data_dir` when they are set.
     ///

@@ -171,7 +171,12 @@ pub struct SetManifestArgs {
     pub version: Option<String>,
     /// The new description.
     pub description: Option<String>,
+    /// The Permissions the plugin declares, replacing the current list.
+    pub permissions: Option<Vec<String>>,
 }
+
+/// The Permission names this build knows (Requirement 47.13).
+pub const KNOWN_PERMISSIONS: [&str; 1] = ["hidden_entries"];
 
 /// The wire shape of [`SetManifestArgs`], which never has `id`, `api_version`
 /// or `entry`.
@@ -184,21 +189,39 @@ struct SetManifestWire {
     version: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
 }
 
 impl TryFrom<SetManifestWire> for SetManifestArgs {
     type Error = String;
 
     fn try_from(value: SetManifestWire) -> Result<Self, Self::Error> {
-        if value.name.is_none() && value.version.is_none() && value.description.is_none() {
+        if value.name.is_none()
+            && value.version.is_none()
+            && value.description.is_none()
+            && value.permissions.is_none()
+        {
             return Err(
-                "set_manifest needs at least one of name, version or description".to_owned(),
+                "set_manifest needs at least one of name, version, description or permissions"
+                    .to_owned(),
             );
+        }
+        if let Some(permissions) = &value.permissions {
+            for permission in permissions {
+                if !KNOWN_PERMISSIONS.contains(&permission.as_str()) {
+                    return Err(format!(
+                        "unknown permission {permission:?}; known permissions are {}",
+                        KNOWN_PERMISSIONS.join(", ")
+                    ));
+                }
+            }
         }
         Ok(Self {
             name: value.name,
             version: value.version,
             description: value.description,
+            permissions: value.permissions,
         })
     }
 }
@@ -209,6 +232,7 @@ impl From<SetManifestArgs> for SetManifestWire {
             name: value.name,
             version: value.version,
             description: value.description,
+            permissions: value.permissions,
         }
     }
 }

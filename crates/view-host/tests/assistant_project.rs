@@ -55,6 +55,7 @@ fn row(id: &str, name: &str, origin: PluginOrigin) -> PluginRow {
         load: PluginLoad::Loaded,
         view_titles: vec![format!("{name} view")],
         has_draft: false,
+        permissions: Vec::new(),
     }
 }
 

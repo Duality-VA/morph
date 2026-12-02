@@ -13,7 +13,8 @@ use engine_core::{
 };
 use engine_fs_local::testing::{FakePlatform, FixtureChange};
 use plugin_host::{
-    LocationEvent, PluginId, Responses, Runtime, RuntimeConfig, SessionId, TestValue,
+    Grant, GrantSet, GrantSource, LocationEvent, Permission, PluginId, Responses, Runtime,
+    RuntimeConfig, SessionId, TestValue,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -1178,6 +1179,89 @@ fn the_run_limit_counts_the_whole_location_session() {
             .iter()
             .any(|message| message.contains("scrape job stopped")),
         "the session stop was recorded once for the second view: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_granted_scraper_reads_a_hidden_poster_and_a_revoke_stops_it() {
+    let harness = Harness::fake(
+        FakePlatform::builder()
+            .dir("root")
+            .dir("root/game")
+            .file("root/game/.poster.png", b"png")
+            .hidden("root/game/.poster.png")
+            .build(),
+    );
+    let (mut runtime, mut responses) = start_with_fs("hidden-scraper", harness.access.clone());
+    let plugin = id(&runtime, "hidden-scraper");
+    open_folder(
+        &harness,
+        &mut runtime,
+        folder_entry(&harness, "root/game", 1_000),
+    );
+
+    // No grant: include_hidden is refused, so the scraper returns nothing.
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert!(
+        !last_fields(&seen).contains_key("hidden_name"),
+        "a hidden entry needs the grant: {seen:?}"
+    );
+
+    let mut grants = GrantSet::new();
+    grants.insert(
+        plugin.clone(),
+        Permission::HiddenEntries,
+        Grant {
+            source: GrantSource::User,
+            granted_at_ms: 0,
+        },
+    );
+    runtime.set_grants(grants);
+    let updated = folder_entry(&harness, "root/game", 2_000);
+    runtime
+        .apply_event(ChangeEvent::Modified { entry: updated })
+        .expect("modified event");
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert_eq!(
+        last_fields(&seen).get("hidden_name"),
+        Some(&TestValue::String(b".poster.png".to_vec())),
+        "the granted scraper sees the hidden entry: {seen:?}"
+    );
+    assert!(
+        !last_fields(&seen).contains_key("poster"),
+        "a hidden file id is dropped while the toggle is off"
+    );
+
+    // Revoke: the cached fields go, and the next scrape has no poster.
+    runtime.set_grants(GrantSet::new());
+    runtime.discard_scrape_cache(&plugin);
+    runtime.forget_hidden();
+    let updated = folder_entry(&harness, "root/game", 3_000);
+    runtime
+        .apply_event(ChangeEvent::Modified { entry: updated })
+        .expect("modified event");
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert!(
+        !last_fields(&seen).contains_key("hidden_name"),
+        "after the revoke the hidden entry is refused again: {seen:?}"
     );
 }
 

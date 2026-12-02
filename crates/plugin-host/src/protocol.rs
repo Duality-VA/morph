@@ -286,6 +286,8 @@ pub(crate) enum Message {
     Data(DataUpdate),
     /// Ends one View_Instance and releases its View_State (design S10).
     EndInstance(ViewInstanceId),
+    /// Replaces the Permissions in effect for this worker (Requirement 47.2).
+    Permissions(crate::permissions::PermissionSet),
     #[cfg(feature = "test-hooks")]
     Test(crate::worker::TestCall),
     #[cfg(feature = "test-hooks")]

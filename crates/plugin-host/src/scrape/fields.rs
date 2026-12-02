@@ -34,6 +34,8 @@ pub(crate) enum DropReason {
     NotSequence,
     /// A `file` id does not name the scraped entry or an entry below it.
     NotInScrapedEntry,
+    /// A `file` id names a hidden entry while the toggle is off.
+    HiddenEntry,
 }
 
 impl DropReason {
@@ -49,6 +51,7 @@ impl DropReason {
             Self::NonIntegralTime => "non-integral time",
             Self::NotSequence => "not a sequence",
             Self::NotInScrapedEntry => "not in the scraped entry",
+            Self::HiddenEntry => "hidden entry",
         }
     }
 }
@@ -190,6 +193,9 @@ fn parse<S: Source>(
                 };
                 if !record.path.is_within(&owner.path) || record.depth < owner.depth {
                     return Err(DropReason::NotInScrapedEntry);
+                }
+                if record.hidden && !ids.show_hidden() {
+                    return Err(DropReason::HiddenEntry);
                 }
                 Ok(ScrapedValue::File(id))
             }

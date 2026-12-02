@@ -118,6 +118,8 @@ pub enum PreviewOutcome {
 /// One running preview worker.
 pub(crate) struct PreviewRun {
     pub(crate) plugin: PluginId,
+    /// The Permissions the previewed plugin declares.
+    pub(crate) declared: std::collections::BTreeSet<crate::permissions::Permission>,
     pub(crate) job: PreviewJob,
     pub(crate) worker: crate::runtime::Worker,
     pub(crate) stage: PreviewStage,
@@ -165,6 +167,7 @@ impl Runtime {
         let id = plugin.manifest.id().clone();
         let dir = plugin.dir.clone();
         let entry = plugin.manifest.entry().to_owned();
+        let declared = plugin.manifest.permissions().clone();
         let generation = self.generation_for(&id, Slot::Preview);
         let (sender, join) = worker::spawn(
             id.clone(),
@@ -176,6 +179,7 @@ impl Runtime {
                 test: crate::runtime::test_config(&self.config, &id),
                 generation,
                 slot: Slot::Preview,
+                permissions: crate::permissions::effective(&declared, &self.grants, &id),
             },
         )
         .map_err(|error| {
@@ -191,6 +195,7 @@ impl Runtime {
             ticket,
             PreviewRun {
                 plugin: id.clone(),
+                declared,
                 job,
                 worker: crate::runtime::Worker {
                     sender,

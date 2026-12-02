@@ -410,6 +410,8 @@ pub struct AppState {
     pub child_counts: crate::child_count::ChildCounts,
     /// Decoded thumbnails of the open Location (Requirement 35).
     pub thumbs: crate::thumbs::Thumbnails,
+    /// The Permission grants the Shell loaded and the user approved.
+    pub grants: plugin_host::GrantSet,
     /// `ui.image` ids already reported for one view instance and render.
     pub thumb_warnings: std::collections::HashSet<(ViewInstanceId, u64, String)>,
     /// The Places and the paths they navigate to.
@@ -480,6 +482,7 @@ impl AppState {
             fields: HashMap::new(),
             child_counts: crate::child_count::ChildCounts::default(),
             thumbs: crate::thumbs::Thumbnails::default(),
+            grants: plugin_host::GrantSet::new(),
             thumb_warnings: std::collections::HashSet::new(),
             places: Vec::new(),
             roots_ready: false,

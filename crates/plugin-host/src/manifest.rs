@@ -18,13 +18,14 @@ pub const API_MAJOR: &str = "1";
 const MAX_ID_LEN: usize = 64;
 
 /// The six fields a manifest may define (`plugin.md` §5.2).
-const KNOWN_FIELDS: [&str; 6] = [
+const KNOWN_FIELDS: [&str; 7] = [
     "id",
     "name",
     "version",
     "api_version",
     "entry",
     "description",
+    "permissions",
 ];
 
 /// A validated plugin id: 1–64 characters of `[a-z0-9-]`.
@@ -45,6 +46,11 @@ impl PluginId {
     pub(crate) fn from_validated(value: String) -> Self {
         Self(value)
     }
+
+    /// Parses an id, applying the same rules as a manifest.
+    pub fn parse(value: &str) -> Option<Self> {
+        validate_id(value).ok().map(|()| Self(value.to_owned()))
+    }
 }
 
 impl std::fmt::Display for PluginId {
@@ -62,6 +68,7 @@ pub struct Manifest {
     api_version: String,
     entry: String,
     description: Option<String>,
+    permissions: std::collections::BTreeSet<crate::permissions::Permission>,
 }
 
 impl Manifest {
@@ -99,6 +106,11 @@ impl Manifest {
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
     }
+
+    /// The Permissions the manifest declares, sorted.
+    pub fn permissions(&self) -> &std::collections::BTreeSet<crate::permissions::Permission> {
+        &self.permissions
+    }
 }
 
 /// A manifest plus one warning per unknown key.
@@ -115,6 +127,8 @@ pub struct ParsedManifest {
 pub struct UnknownKey {
     /// The key as written.
     pub key: String,
+    /// The full warning text a diagnostic shows.
+    pub message: String,
 }
 
 /// Parses and validates manifest text.
@@ -164,6 +178,10 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<ParsedManifest, Runtime
         }
     };
 
+    let (permissions, mut permission_warnings) = permissions_field(&table);
+    let mut warnings = unknown_keys(&table);
+    warnings.append(&mut permission_warnings);
+
     Ok(ParsedManifest {
         manifest: Manifest {
             id: PluginId::from_validated(id_value),
@@ -172,9 +190,52 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<ParsedManifest, Runtime
             api_version,
             entry,
             description,
+            permissions,
         },
-        warnings: unknown_keys(&table),
+        warnings,
     })
+}
+
+/// Reads the optional `permissions` list.
+fn permissions_field(
+    table: &toml::Table,
+) -> (
+    std::collections::BTreeSet<crate::permissions::Permission>,
+    Vec<UnknownKey>,
+) {
+    use crate::permissions::Permission;
+
+    let mut permissions = std::collections::BTreeSet::new();
+    let mut warnings = Vec::new();
+    let Some(value) = table.get("permissions") else {
+        return (permissions, warnings);
+    };
+    let Some(items) = value.as_array() else {
+        warnings.push(UnknownKey {
+            key: "permissions".to_owned(),
+            message: "`permissions` must be a list of strings; it was ignored".to_owned(),
+        });
+        return (permissions, warnings);
+    };
+    for item in items {
+        let Some(name) = item.as_str() else {
+            warnings.push(UnknownKey {
+                key: "permissions".to_owned(),
+                message: "`permissions` must be a list of strings; it was ignored".to_owned(),
+            });
+            return (permissions, warnings);
+        };
+        match Permission::parse(name) {
+            Some(permission) => {
+                permissions.insert(permission);
+            }
+            None => warnings.push(UnknownKey {
+                key: "permissions".to_owned(),
+                message: format!("unknown permission {name:?} ignored"),
+            }),
+        }
+    }
+    (permissions, warnings)
 }
 
 /// Formats a manifest as TOML with the six defined fields.
@@ -189,6 +250,16 @@ pub fn serialize_manifest(manifest: &Manifest) -> String {
     push_field(&mut out, "version", &manifest.version);
     push_field(&mut out, "api_version", &manifest.api_version);
     push_field(&mut out, "entry", &manifest.entry);
+    if !manifest.permissions.is_empty() {
+        out.push_str("permissions = [");
+        for (index, permission) in manifest.permissions.iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&toml::Value::String(permission.name().to_owned()).to_string());
+        }
+        out.push_str("]\n");
+    }
     if let Some(description) = &manifest.description {
         push_field(&mut out, "description", description);
     }
@@ -217,7 +288,12 @@ fn unknown_keys(table: &toml::Table) -> Vec<UnknownKey> {
         .cloned()
         .collect();
     keys.sort();
-    keys.into_iter().map(|key| UnknownKey { key }).collect()
+    keys.into_iter()
+        .map(|key| UnknownKey {
+            message: format!("unknown manifest key {key:?}"),
+            key,
+        })
+        .collect()
 }
 
 fn validate_id(value: &str) -> Result<(), String> {
@@ -447,6 +523,52 @@ entry = \"init.lua\"
         let parsed = parse(&text).expect("valid manifest with extras");
         let keys: Vec<&str> = parsed.warnings.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(keys, ["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn permissions_are_parsed_into_a_sorted_set() {
+        let text = format!("{VALID}permissions = [\"hidden_entries\"]\n");
+        let parsed = parse(&text).expect("valid manifest with permissions");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(
+            parsed
+                .manifest
+                .permissions()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [crate::permissions::Permission::HiddenEntries]
+        );
+    }
+
+    #[test]
+    fn an_unknown_permission_warns_and_is_dropped() {
+        let text = format!("{VALID}permissions = [\"network\"]\n");
+        let parsed = parse(&text).expect("valid manifest");
+        assert!(parsed.manifest.permissions().is_empty());
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parsed.warnings[0].message.contains("unknown permission"));
+        assert!(parsed.warnings[0].message.contains("network"));
+    }
+
+    #[test]
+    fn a_non_list_permissions_value_warns_and_is_empty() {
+        let text = format!("{VALID}[permissions]\nhidden_entries = \"Ask\"\n");
+        let parsed = parse(&text).expect("valid manifest");
+        assert!(parsed.manifest.permissions().is_empty());
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parsed.warnings[0].message.contains("list of strings"));
+    }
+
+    #[test]
+    fn serialising_keeps_the_permissions_list() {
+        let text = format!("{VALID}permissions = [\"hidden_entries\"]\n");
+        let parsed = parse(&text).expect("valid manifest");
+        let serialised = serialize_manifest(&parsed.manifest);
+        assert!(serialised.contains("permissions = [\"hidden_entries\"]"));
+        let reparsed = parse(&serialised).expect("round trip");
+        assert_eq!(reparsed.manifest, parsed.manifest);
+        assert!(reparsed.warnings.is_empty());
     }
 
     #[test]

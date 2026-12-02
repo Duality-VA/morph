@@ -158,6 +158,30 @@ pub struct PluginRow {
     pub view_titles: Vec<String>,
     /// Whether a Draft exists for it.
     pub has_draft: bool,
+    /// The Permissions it declares, and whether each is granted.
+    pub permissions: Vec<PermissionRow>,
+}
+
+/// One Permission on a Plugin_Landing row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionRow {
+    /// The Permission's manifest name.
+    pub permission: String,
+    /// The text a card shows.
+    pub description: String,
+    /// Whether it is granted, waits for the user, or was denied.
+    pub state: PermissionState,
+}
+
+/// The state of one Permission on a row or a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionState {
+    /// The user (or a bundled declaration) granted it.
+    Granted,
+    /// The plugin declares it and no grant exists.
+    Pending,
+    /// The user denied it in the open project.
+    Denied,
 }
 
 /// The project header (Requirement 15.2).

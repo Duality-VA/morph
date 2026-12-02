@@ -53,6 +53,8 @@ pub enum DropReason {
     },
     /// `host.open` named no entry in the session.
     UnknownEntry,
+    /// A host action named a hidden entry while the toggle was off.
+    HiddenEntry,
     /// The view defines no `update`.
     NoUpdate,
     /// Data_Withheld holds.
@@ -154,6 +156,28 @@ impl Runtime {
 
         let size = crate::convert::action::action_size(&action);
         let route = action.route();
+        let hidden = match &route {
+            ActionRoute::Host(HostAction::Open { id }) => {
+                self.hidden_id(&SessionId::from(id.clone()))
+            }
+            ActionRoute::Host(HostAction::Select { ids }) => ids
+                .iter()
+                .any(|id| self.hidden_id(&SessionId::from(id.clone()))),
+            _ => false,
+        };
+        if hidden {
+            self.warn_action(
+                &action,
+                format!(
+                    "`{}` names a hidden entry; it was not delivered",
+                    action.action_type()
+                ),
+            );
+            return Ok(Delivery {
+                outcome: ActionOutcome::Dropped(DropReason::HiddenEntry),
+                events: Vec::new(),
+            });
+        }
         let in_session = match &route {
             ActionRoute::Host(HostAction::Open { id }) => {
                 self.session_contains_id(&SessionId::from(id.clone()))

@@ -16,6 +16,91 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .join("tests/fixtures/demo");
     write_bills(&root.join("bills"))?;
     write_office(&root.join("office"))?;
+    write_games(&root.join("games"))?;
+    Ok(())
+}
+
+/// Invented games, one folder each, with a geometric poster and a descriptor.
+const GAMES: &[(&str, &str, &str, &str)] = &[
+    ("glass-harbour", "Glass Harbour", "Mira Vale Studio", "2024"),
+    ("paper-orbit", "Paper Orbit", "Nine Lanterns", "2025"),
+    ("quiet-signal", "Quiet Signal", "Tessellate Games", "2023"),
+    ("copper-garden", "Copper Garden", "Fern & Flint", "2026"),
+    ("night-ferry", "Night Ferry", "Low Tide Works", "2022"),
+    ("small-comet", "Small Comet", "Half Moon Lab", "2025"),
+    ("amber-relay", "Amber Relay", "Signal House", "2024"),
+];
+
+fn write_games(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(root)?;
+    for (index, &(slug, title, creator, year)) in GAMES.iter().enumerate() {
+        let folder = root.join(slug);
+        fs::create_dir_all(&folder)?;
+        write_poster(&folder.join("poster.png"), index)?;
+        let info = serde_json::json!({
+            "title": title,
+            "creator": creator,
+            "year": year,
+            "uri": format!("https://example.org/games/{slug}"),
+        });
+        fs::write(
+            folder.join("info.json"),
+            serde_json::to_string_pretty(&info)?,
+        )?;
+        if index % 2 == 0 {
+            fs::write(
+                folder.join("README.md"),
+                format!(
+                    "# {title}\n\nAn invented game for the fixture folder. \
+                     Everything here, including the name and the studio, is made up.\n"
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A deterministic 320x200 poster: a coloured field, a band and a disc.
+fn write_poster(path: &Path, index: usize) -> Result<(), Box<dyn std::error::Error>> {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    let palette = [
+        ([24, 38, 58, 255], [232, 168, 74, 255], [246, 242, 232, 255]),
+        ([46, 26, 42, 255], [196, 92, 112, 255], [250, 226, 190, 255]),
+        (
+            [18, 52, 46, 255],
+            [108, 188, 142, 255],
+            [238, 244, 238, 255],
+        ),
+        ([52, 42, 22, 255], [226, 186, 92, 255], [250, 246, 236, 255]),
+        (
+            [26, 30, 52, 255],
+            [120, 136, 220, 255],
+            [238, 240, 250, 255],
+        ),
+        ([44, 22, 22, 255], [214, 122, 86, 255], [250, 238, 228, 255]),
+        ([20, 40, 40, 255], [96, 176, 178, 255], [234, 246, 246, 255]),
+    ];
+    let (background, band, disc) = palette[index % palette.len()];
+    let mut image = RgbaImage::from_pixel(320, 200, Rgba(background));
+    let band_top = 120 + (index as u32 % 3) * 12;
+    for y in band_top..band_top + 36 {
+        for x in 0..320 {
+            image.put_pixel(x, y, Rgba(band));
+        }
+    }
+    let (cx, cy, radius) = (80 + (index as i32 % 4) * 48, 80, 44_u32);
+    for y in 0..200_u32 {
+        for x in 0..320_u32 {
+            let dx = x as i32 - cx;
+            let dy = y as i32 - cy;
+            if (dx * dx + dy * dy) as u32 <= radius * radius {
+                image.put_pixel(x, y, Rgba(disc));
+            }
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, ImageFormat::Png)?;
+    fs::write(path, bytes.into_inner())?;
     Ok(())
 }
 

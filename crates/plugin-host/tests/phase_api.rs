@@ -131,7 +131,7 @@ fn fmt_returns_a_value_in_every_phase_except_load() {
 #[test]
 fn a_removed_or_unknown_ui_name_raises() {
     let (runtime, _responses, plugin) = start();
-    let value = probe_fn(&runtime, &plugin, Phase::Render, "ui_image");
+    let value = probe_fn(&runtime, &plugin, Phase::Render, "ui_unknown");
     let raised = text(field(&value, "raised")).unwrap_or_default();
-    assert!(raised.contains("ui.image"), "{raised}");
+    assert!(raised.contains("ui.waveform"), "{raised}");
 }

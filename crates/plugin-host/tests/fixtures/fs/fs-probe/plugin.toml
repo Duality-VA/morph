@@ -3,3 +3,4 @@ name = "Fs probe"
 version = "0.1.0"
 api_version = "1"
 entry = "init.lua"
+permissions = ["hidden_entries"]

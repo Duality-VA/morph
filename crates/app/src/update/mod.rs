@@ -5,8 +5,8 @@
 //! no plugin call beyond the in-memory Location_API (Requirement 2.6).
 
 pub mod clipboard;
-mod diagnostics;
-mod folder;
+pub(crate) mod diagnostics;
+pub(crate) mod folder;
 pub mod names;
 mod navigation;
 pub mod opener;
@@ -127,6 +127,9 @@ pub fn startup(state: &mut AppState) -> Vec<Command> {
         Command::LoadSettings {
             path: state.config_dir.settings_file.clone(),
         },
+        Command::LoadGrants {
+            path: state.config_dir.plugin_grants(),
+        },
         Command::AssistantLoadProjects {
             root: engine_core::VfsPath::new(
                 engine_core::ProviderId::new(crate::engine::PROVIDER_ID),
@@ -207,6 +210,18 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         Reply::OperationEvent { event, .. } => operations::event(state, event),
         Reply::Opened { path: _, result } => opener::opened(state, result),
         Reply::PluginDirectoryOpened { result } => opener::plugin_directory_opened(state, result),
+        Reply::GrantsLoaded { outcome } => crate::grants::loaded(state, outcome),
+        Reply::GrantsStored { result } => {
+            if let Err(message) = result
+                && let Some(plugin) = state.plugin.as_ref()
+            {
+                plugin.record_runtime_diagnostic(
+                    plugin_host::Severity::Warning,
+                    format!("The plugin grants could not be saved: {message}"),
+                );
+            }
+            diagnostics::refresh(state)
+        }
         Reply::SettingsLoaded { outcome } => settings::loaded(state, outcome),
         Reply::SettingsStored { result } => settings::stored(state, result),
         reply @ (Reply::AssistantStarted { .. }

@@ -40,6 +40,7 @@ return {
     ui_wrong = function() return probe_table(function() return ui.button("not a table") end) end,
     ui_divider = function() return probe_table(function() return ui.divider() end) end,
     ui_image = function() return probe_table(function() return ui.image end) end,
+    ui_unknown = function() return probe_table(function() return ui.waveform end) end,
     action_open = function() return probe_table(function() return action.open("e1") end) end,
     action_select = function() return probe_table(function() return action.select({ "e1", "e2" }) end) end,
     fmt_size = function(bytes) return probe(function() return fmt.size(bytes) end) end,

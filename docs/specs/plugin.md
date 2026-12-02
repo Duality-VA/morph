@@ -343,8 +343,9 @@ scrape = {
 }
 ```
 
-Field types: `text` (≤ 1 KiB), `number`, `bool`, `time` (epoch ms), `list` (≤ 32 texts).
-At most 16 fields per view.
+Field types: `text` (≤ 1 KiB), `number`, `bool`, `time` (epoch ms), `list` (≤ 32 texts)
+and `file` (a Session_Id at or below the scraped entry). At most 16 fields per view.
+`wants` receives every entry, folders included; check `entry.kind`.
 
 ### 9.2 Rules
 
@@ -361,7 +362,11 @@ At most 16 fields per view.
    diagnostic. Returning `nil` means "no fields for this entry".
 5. **Cached.** Results are cached in memory by `(view, entry id, size, modified,
    scrape.version)`. A watch event that changes `size` or `modified` rescrapes
-   the entry. There is no disk cache in v1.
+   the entry. There is no disk cache in v1. For a folder the key is the folder's
+   own modified time, so adding, removing or renaming a direct child rescrapes
+   it; an edit in place deeper down does not, unless `scrape.version` changes.
+   A cached `file` value is re-issued as a current Session_Id on a hit, only
+   while its path is still below the scraped entry.
 6. **Bounded** by the budgets in §14: time per entry, bytes read per entry,
    and a cap of 5,000 scraped entries per location.
 7. **Cancelled** when the user leaves the location.
@@ -386,8 +391,8 @@ Order: v1 scrapes in listing order. Scraping visible entries first is a Should (
   The template owns keyboard focus, selection gestures, and type-ahead for the
   view, so two templates would compete for them.
 - Templates accept data-bound upgrades: column `format`, Cell_Rules, computed
-  columns, `visible`, `folders = "count"`, `group_by`, `summary`, `ui.cards`
-  and the Layout_Props. A malformed new property warns and is dropped; old
+  columns, `visible`, `folders = "count"`, `group_by`, `summary`, `ui.cards`,
+  `ui.image` and the Layout_Props. A malformed new property warns and is dropped; old
   properties keep their reject-on-fault behaviour.
 - Plugins style with **tokens only**: `tone = "muted"`, `size = "lg"`,
   `gap = "md"`. There are no raw colours, pixel sizes, or fonts, so every view
@@ -436,7 +441,8 @@ host, so the frame stays truthful even when the view is selective.
 
 | Namespace | Functions | Notes |
 |---|---|---|
-| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })`, `count(dir_id, { max })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope`. `count` returns `{ count, cut }`, `max` 1 to 10,000, and issues no ids |
+| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })`, `count(dir_id, { max })`, `find(dir_id, pattern, { max_depth, limit })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope`. `count` returns `{ count, cut }`, `max` 1 to 10,000, and issues no ids. `find` walks at most three levels and 2,000 folders, returns `{ entries, partial }` sorted by path in natural order, and issues ids only for the matches |
+| `ui` | Templates `table`, `tree`, `grid`, `cards`; primitives in `view.md` §7, including `image` | Return plain tables; validated after `render` |
 | `ui` | Templates `table`, `tree`, `grid`, `cards`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
 | `action` | `open(id)`, `select(ids)` | Build reserved host actions |
 | `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)`, `number(value, decimals)`, `money(value, currency)`, `percent(value)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike |
@@ -728,6 +734,24 @@ CP4 adds these properties:
   100 : 1 for members above 1 MiB pass, and everything else is `TooLarge`.
 - **Property 23 (`parse_date`).** For years 1 to 9999 the four documented forms
   read as UTC and impossible dates return nil.
+
+CP5 adds these properties:
+
+- **Property 24 (`fs.find`).** For any tree, pattern, depth and limit, the
+  results match the reference walk, are sorted by natural path, contain only
+  entries below the folder, respect the hidden rule and never descend into a
+  link, and `partial` says when the limit or the budget stopped the walk.
+- **Property 25 (`file` field scoping).** A `file` value is kept only when it
+  names the scraped entry or an entry below it; every other value is dropped.
+- **Property 26 (thumbnail bounds).** A decode reads at most 20 MiB, refuses a
+  header over 40 megapixels before decoding, returns at most 256 pixels on its
+  longer side with the EXIF orientation applied, and the cache never holds more
+  than 64 MiB of RGBA bytes.
+- **Property 35 (hidden entries).** A hidden entry is listed or read only with
+  an effective grant or the show-hidden toggle, and no hidden entry ever
+  reaches what the view draws.
+- **Property 38 (projects scraper).** A truncated or damaged index never raises
+  from `parse_index` and never makes Dirty `no`.
 
 ## 23. Related documents
 

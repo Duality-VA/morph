@@ -515,6 +515,20 @@ pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::
                     .project
                     .records
                     .contains_key(info.id.as_str());
+            let permissions = info
+                .manifest
+                .permissions()
+                .iter()
+                .map(|permission| view_model::project::PermissionRow {
+                    permission: permission.name().to_owned(),
+                    description: permission.description().to_owned(),
+                    state: if state.grants.get(&info.id, *permission).is_some() {
+                        view_model::project::PermissionState::Granted
+                    } else {
+                        view_model::project::PermissionState::Pending
+                    },
+                })
+                .collect();
             view_model::project::PluginRow {
                 id: info.id.as_str().to_owned(),
                 name: info.manifest.name().to_owned(),
@@ -522,6 +536,7 @@ pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::
                 load: load_of(&info.status),
                 view_titles: titles,
                 has_draft,
+                permissions,
             }
         })
         .collect();

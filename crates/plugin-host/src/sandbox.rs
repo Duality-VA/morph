@@ -31,6 +31,9 @@ pub(crate) struct SandboxContext {
     pub(crate) reader: crate::reader::ReaderPool,
     pub(crate) tripped: Rc<Cell<Option<BudgetKind>>>,
     pub(crate) call_meter: Rc<CallMeter>,
+    /// The Permissions in effect. No Lua function reads or writes this cell;
+    /// Lua only observes its effect through `fs` results (DD-27).
+    pub(crate) permissions: Rc<std::cell::RefCell<crate::permissions::PermissionSet>>,
     pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
     pub(crate) test_hooks: bool,
 }

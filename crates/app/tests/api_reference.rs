@@ -18,6 +18,17 @@ fn expected_limits() -> BTreeMap<&'static str, u64> {
         ("fs.list.max_limit", limits::FS_LIST_MAX_LIMIT as u64),
         ("fs.read.max_bytes", limits::FS_READ_MAX_BYTES as u64),
         ("fs.call_ms", limits::FS_CALL_TIMEOUT_MS),
+        (
+            "fs.find.default_limit",
+            limits::FS_FIND_DEFAULT_LIMIT as u64,
+        ),
+        ("fs.find.max_limit", limits::FS_FIND_MAX_LIMIT as u64),
+        ("fs.find.max_depth", limits::FS_FIND_MAX_DEPTH as u64),
+        (
+            "fs.find.pattern_bytes",
+            limits::FS_FIND_PATTERN_BYTES as u64,
+        ),
+        ("fs.find.max_folders", limits::FS_FIND_MAX_FOLDERS as u64),
         ("scrape.read_bytes", limits::SCRAPE_READ_BUDGET_BYTES),
         ("field.text_bytes", limits::FIELD_TEXT_BYTES as u64),
         ("field.list_items", limits::FIELD_LIST_ITEMS as u64),
@@ -89,7 +100,10 @@ fn every_tagged_example_loads() {
         assert!(
             matches!(
                 *name,
-                "folder-item-count" | "computed-status-cards" | "scraped-spreadsheet"
+                "folder-item-count"
+                    | "computed-status-cards"
+                    | "scraped-spreadsheet"
+                    | "games-folder-scraper"
             ),
             "unexpected example {name}"
         );
@@ -111,6 +125,12 @@ fn every_tagged_example_loads() {
             .iter()
             .any(|(name, _)| *name == "scraped-spreadsheet"),
         "the scraped spreadsheet example is missing"
+    );
+    assert!(
+        examples
+            .iter()
+            .any(|(name, _)| *name == "games-folder-scraper"),
+        "the games folder scraper example is missing"
     );
 
     for (name, code) in examples {

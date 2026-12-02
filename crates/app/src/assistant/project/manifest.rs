@@ -22,6 +22,13 @@ pub fn set_manifest(text: &str, args: &SetManifestArgs) -> Result<String, String
     if let Some(description) = &args.description {
         document["description"] = toml_edit::value(description.as_str());
     }
+    if let Some(permissions) = &args.permissions {
+        let mut array = toml_edit::Array::new();
+        for permission in permissions {
+            array.push(permission.as_str());
+        }
+        document["permissions"] = toml_edit::value(array);
+    }
     let text = document.to_string();
     validate(&text)?;
     Ok(text)
@@ -64,6 +71,7 @@ mod tests {
             name: name.map(str::to_owned),
             version: version.map(str::to_owned),
             description: description.map(str::to_owned),
+            permissions: None,
         }
     }
 
@@ -81,6 +89,25 @@ mod tests {
         assert!(text.contains("description = \"One row per bill.\""));
         assert!(text.contains("hidden_entries = \"Ask\""));
         assert!(text.contains("id = \"demo\""));
+    }
+
+    #[test]
+    fn permissions_replace_the_list_and_keep_every_other_key() {
+        let args = SetManifestArgs {
+            name: None,
+            version: None,
+            description: None,
+            permissions: Some(vec!["hidden_entries".to_owned()]),
+        };
+        let text = set_manifest(&base(), &args).expect("a valid manifest");
+        assert!(text.contains("permissions"), "{text}");
+        assert!(text.contains("hidden_entries"), "{text}");
+        assert!(text.contains("# the manifest"));
+        assert!(text.contains("id = \"demo\""));
+        let parsed =
+            plugin_host::manifest::parse_manifest(std::path::Path::new("plugin.toml"), &text)
+                .expect("parse");
+        assert_eq!(parsed.manifest.permissions().len(), 1);
     }
 
     #[test]

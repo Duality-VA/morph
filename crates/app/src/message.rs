@@ -226,6 +226,16 @@ pub enum Reply {
         /// Whether the directory exists and the platform opened it.
         result: std::result::Result<(), crate::opener_impl::OpenError>,
     },
+    /// The Grant_Store read ended (Requirement 47.2).
+    GrantsLoaded {
+        /// How the read ended.
+        outcome: crate::grants::GrantsLoad,
+    },
+    /// The Grant_Store write ended.
+    GrantsStored {
+        /// `Err` carries the platform message.
+        result: std::result::Result<(), String>,
+    },
     /// The Settings_File read ended (Requirements 23.4, 23.5).
     SettingsLoaded {
         /// How the read ended.

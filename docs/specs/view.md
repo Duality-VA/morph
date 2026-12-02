@@ -619,9 +619,24 @@ ui.grid {
   `lg` 208×168 / 220×192.
 - A grid Group_Header is drawn at the row height and each group starts on a new
   tile row below its header.
-- **Thumbnails (Should).** For image files, a thumbnail replaces the icon. The
-  host decodes files up to 20 MiB off the UI thread, scales them to 256 px, and
-  caches them in memory.
+- **Thumbnails.** For image files, a thumbnail replaces the icon. The Shell
+  decodes off the UI thread, only for PNG, JPEG, GIF, WebP, BMP and TIFF, from
+  at most 20 MiB. A header over 40 megapixels is refused before any pixel is
+  decoded. The bucket is the smallest of 64, 128 and 256 pixels that covers the
+  slot's logical size times the display scale, so a 64 px tile does not hold
+  256 px of pixels; EXIF orientation is applied and the longer side is at most
+  the bucket. At most two decodes run at once, visible tiles first behind a
+  100 ms viewport debounce, and the cache holds at most 64 MiB of RGBA bytes,
+  evicting the least recently demanded key. A broken image draws the entry icon
+  at the slot size and records no plugin diagnostic; it is not retried until its
+  size or modified time changes. Cards `image = "entry"` and `image =
+  "fields.<name>"`, grid tiles, and `ui.image` all use the same lookup.
+- `ui.image` draws the entry in a `sm`, `md` or `lg` box (64, 128 or 256 logical
+  pixels) with `ContentFit::Contain`, and accepts the Layout_Props. An id the
+  open session does not know draws an empty box with a muted border and records
+  `ui.image: entry <id> is not an entry of this folder` once per view instance
+  and render. A failed or refused decode also draws the empty box and records
+  nothing in the plugin's buffer.
 
 **Groups** apply to the table, tree (top level only), and grid:
 
@@ -683,7 +698,7 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 | | `icon` | `name`, `tone`, `size` |
 | | `badge` | `label`, `tone` |
 | | `progress` | `value` 0–1, `tone`. Doubles as a bar in charts such as `timeline`'s density bars |
-| | `image` (Should) | `entry` (id), `size`: an image file shown through the thumbnail path |
+| | `image` | `entry` (id), `size` (`sm`, `md`, `lg`): one image file shown through the thumbnail path. A non-string `entry` warns and draws an empty box |
 | Input | `button` | `label`, `icon`, `style` (`primary`, `secondary`, `ghost`), `on_press` |
 | | `input` | `id`, `value`, `placeholder`, `on_change`, `on_submit` |
 | | `toggle` | `id`, `label`, `value`, `on_toggle` |

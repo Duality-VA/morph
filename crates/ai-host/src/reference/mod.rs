@@ -10,7 +10,7 @@
 //! `plugin_host::limits`, and one loads every tagged example.
 
 /// The topics, in the order the topic list shows them.
-pub const TOPICS: [&str; 15] = [
+pub const TOPICS: [&str; 16] = [
     "package",
     "manifest",
     "view",
@@ -25,6 +25,7 @@ pub const TOPICS: [&str; 15] = [
     "scrape",
     "fmt",
     "budgets",
+    "permissions",
     "examples",
 ];
 
@@ -45,6 +46,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "scrape" => include_str!("../../instructions/reference/scrape.md"),
         "fmt" => include_str!("../../instructions/reference/fmt.md"),
         "budgets" => include_str!("../../instructions/reference/budgets.md"),
+        "permissions" => include_str!("../../instructions/reference/permissions.md"),
         "examples" => include_str!("../../instructions/reference/examples.md"),
         _ => return None,
     })

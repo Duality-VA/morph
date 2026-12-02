@@ -218,9 +218,12 @@ time changes. The CP4 Readers read xlsx, xlsb, xls, ods, csv and tsv, JSON,
 UTF-8 text, PDF, docx, image headers with EXIF, and zip, tar, gzip and 7z
 indexes, through `doc.read` and `peek_file`, with the bounded reader pool; the
 bills and office fixtures under `tests/fixtures/demo/` exercise every kind. The
-`hash` and `zlib` namespaces round-trip against independent encoders. No window
-Acceptance_Run has been recorded for this change, so a capability is marked
-working only where a test or a run observed it.
+`hash` and `zlib` namespaces round-trip against independent encoders. The CP5
+folder scrapers search with `fs.find`, return `file` fields, and draw posters
+through the bounded thumbnail cache; the `games/` fixture is one folder per
+invented game with a generated poster and descriptor. No window Acceptance_Run
+has been recorded for this change, so a capability is marked working only where
+a test or a run observed it.
 
 | Capability | Status |
 |---|---|

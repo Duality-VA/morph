@@ -84,6 +84,10 @@ fn list(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     }
     let id = string_arg(&args, 0, "fs.list")?;
     let options = table_arg(&args, 1, "fs.list")?;
+    let requested_hidden = hidden_option(&options, "fs.list")?;
+    if requested_hidden == Some(true) && !hidden_granted(context) {
+        return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+    }
     let limit = integer_option(&options, "limit", "fs.list")?.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit) {
         return Err(argument_error(format!(
@@ -107,6 +111,9 @@ fn list(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         if !record.is_directory() {
             return error_result(lua, "NotDirectory", format!("fs.list({id}): NotDirectory"));
         }
+        if hidden_refused(context, &ids, &record) {
+            return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+        }
         let session = ids.session();
         let engine_cursor = match cursor_token {
             Some(token) => match ids.cursor(&token, &id) {
@@ -117,7 +124,12 @@ fn list(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
             },
             None => None,
         };
-        (record, session, engine_cursor, ids.show_hidden())
+        (
+            record,
+            session,
+            engine_cursor,
+            requested_hidden.unwrap_or_else(|| ids.show_hidden()),
+        )
     };
 
     let options = ListOptions {
@@ -267,6 +279,10 @@ fn find(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         )));
     }
     let options = table_arg(&args, 2, "fs.find")?;
+    let requested_hidden = hidden_option(&options, "fs.find")?;
+    if requested_hidden == Some(true) && !hidden_granted(context) {
+        return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+    }
     let max_depth = integer_option(&options, "max_depth", "fs.find")?.unwrap_or(1);
     if !(1..=crate::limits::FS_FIND_MAX_DEPTH).contains(&max_depth) {
         return Err(argument_error(format!(
@@ -298,7 +314,14 @@ fn find(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         if !record.is_directory() {
             return error_result(lua, "NotDirectory", format!("fs.find({id}): NotDirectory"));
         }
-        (record, ids.session(), ids.show_hidden())
+        if hidden_refused(context, &ids, &record) {
+            return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+        }
+        (
+            record,
+            ids.session(),
+            requested_hidden.unwrap_or_else(|| ids.show_hidden()),
+        )
     };
 
     // A match keeps the components below the searched folder for the natural
@@ -451,6 +474,18 @@ fn stat(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         return error_result(lua, "NotAvailable", format!("fs.stat({id}): NotAvailable"));
     }
     let id = string_arg(&args, 0, "fs.stat")?;
+    let requested_hidden = match args.get(1) {
+        None | Some(Value::Nil) => None,
+        Some(Value::Table(options)) => hidden_option(&Some(options.clone()), "fs.stat")?,
+        Some(_) => {
+            return Err(argument_error(
+                "fs.stat: argument 2 must be a table".to_owned(),
+            ));
+        }
+    };
+    if requested_hidden == Some(true) && !hidden_granted(context) {
+        return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+    }
     let Some(access) = context.fs.as_ref() else {
         return error_result(lua, "Unsupported", format!("fs.stat({id}): Unsupported"));
     };
@@ -460,6 +495,9 @@ fn stat(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         let Some(record) = ids.lookup(&SessionId::new(id.clone())).cloned() else {
             return error_result(lua, "OutOfScope", format!("fs.stat({id}): OutOfScope"));
         };
+        if hidden_refused(context, &ids, &record) {
+            return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+        }
         (record.path, ids.session(), record.depth)
     };
 
@@ -521,6 +559,9 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
         if record.is_symlink() {
             return error_result(lua, "OutOfScope", format!("fs.read({id}): OutOfScope"));
         }
+        if hidden_refused(context, &ids, &record) {
+            return error_result(lua, "NotGranted", NOT_GRANTED.to_owned());
+        }
         (record.path.clone(), ids.session())
     };
 
@@ -567,6 +608,41 @@ fn read(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     values.push_back(Value::String(lua.create_string(&result.bytes)?));
     values.push_back(Value::Boolean(result.eof));
     Ok(values)
+}
+
+/// The refusal text for a hidden entry without the Permission.
+const NOT_GRANTED: &str =
+    "hidden entries need the \"hidden_entries\" permission, which is not granted";
+
+fn hidden_granted(context: &SandboxContext) -> bool {
+    context
+        .permissions
+        .borrow()
+        .contains(&crate::permissions::Permission::HiddenEntries)
+}
+
+/// Reads `include_hidden`; a non-boolean value is an argument error.
+fn hidden_option(options: &Option<mlua::Table>, function: &str) -> mlua::Result<Option<bool>> {
+    let Some(options) = options else {
+        return Ok(None);
+    };
+    match options.get::<Value>("include_hidden") {
+        Ok(Value::Nil) => Ok(None),
+        Ok(Value::Boolean(value)) => Ok(Some(value)),
+        Ok(_) => Err(argument_error(format!(
+            "{function}: argument `include_hidden` must be a boolean"
+        ))),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether one id names a hidden entry the caller may not touch right now.
+pub(crate) fn hidden_refused(
+    context: &SandboxContext,
+    ids: &crate::session::IdTable,
+    record: &crate::session::IdRecord,
+) -> bool {
+    record.hidden && !hidden_granted(context) && !ids.show_hidden()
 }
 
 fn phase_allows(context: &SandboxContext) -> bool {

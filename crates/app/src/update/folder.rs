@@ -220,6 +220,15 @@ fn reload_entries(state: &mut AppState) -> bool {
     true
 }
 
+/// Re-reads the model and rebuilds the store, for a grant change.
+pub fn refresh_current(state: &mut AppState) -> Vec<Command> {
+    if state.location.is_none() {
+        return Vec::new();
+    }
+    reload_entries(state);
+    rebuild_from_entries(state)
+}
+
 /// Rebuilds the store from the Shell_Entry_List already in `AppState`.
 fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
     let wanted = state

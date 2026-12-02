@@ -192,6 +192,18 @@ pub enum Command {
         /// The file to read.
         path: PathBuf,
     },
+    /// Read the Grant_Store at startup (Requirement 47.2).
+    LoadGrants {
+        /// The file to read.
+        path: PathBuf,
+    },
+    /// Write the Grant_Store by a temporary file and a rename.
+    StoreGrants {
+        /// The file to write.
+        path: PathBuf,
+        /// The grants to write.
+        grants: plugin_host::GrantSet,
+    },
     /// Write the Settings_File by a temporary file and a rename
     /// (Requirements 23.6, PD-9).
     StoreSettings {
@@ -879,6 +891,19 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             ctx.handle.spawn_blocking(move || {
                 let result = open_plugin_directory(&directory, ctx.opener.as_ref());
                 let _ = sink.send(Msg::Reply(Reply::PluginDirectoryOpened { result }));
+            });
+        }
+        Command::LoadGrants { path } => {
+            ctx.handle.spawn_blocking(move || {
+                let outcome = crate::grants::load(&path);
+                let _ = sink.send(Msg::Reply(Reply::GrantsLoaded { outcome }));
+            });
+        }
+        Command::StoreGrants { path, grants } => {
+            ctx.handle.spawn_blocking(move || {
+                let result =
+                    crate::grants::store(&path, &grants).map_err(|error| error.to_string());
+                let _ = sink.send(Msg::Reply(Reply::GrantsStored { result }));
             });
         }
         Command::LoadSettings { path } => {

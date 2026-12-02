@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, VfsPath};
 use engine_fs_local::testing::FakePlatform;
 use plugin_host::{
-    FsAccess, LocationEvent, Phase, PluginId, Responses, Runtime, RuntimeConfig, SessionId,
-    TestValue,
+    FsAccess, Grant, GrantSet, GrantSource, LocationEvent, Permission, Phase, PluginId, Responses,
+    Runtime, RuntimeConfig, SessionId, TestValue,
 };
 use proptest::prelude::*;
 
@@ -714,6 +714,164 @@ fn find_refuses_a_file_an_unknown_id_and_a_bad_pattern() {
         )
         .expect_err("an empty pattern is an argument error");
     assert!(empty.to_string().contains("pattern"), "{empty}");
+}
+
+fn hidden_platform() -> FakePlatform {
+    FakePlatform::builder()
+        .dir("root")
+        .dir("root/private")
+        .file("root/private/secret.txt", b"secret")
+        .hidden("root/private")
+        .hidden("root/private/secret.txt")
+        .dir("root/visible")
+        .file("root/visible/open.txt", b"open")
+        .build()
+}
+
+fn grant(plugin: &PluginId) -> GrantSet {
+    let mut grants = GrantSet::new();
+    grants.insert(
+        plugin.clone(),
+        Permission::HiddenEntries,
+        Grant {
+            source: GrantSource::User,
+            granted_at_ms: 0,
+        },
+    );
+    grants
+}
+
+fn list_names_and_hidden(value: &TestValue) -> Vec<(String, bool)> {
+    entries_of(value)
+        .iter()
+        .map(|(_, entry)| {
+            (
+                text(field(entry, "name").expect("name")),
+                matches!(field(entry, "hidden"), Some(TestValue::Bool(true))),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn hidden_entries_need_the_grant_and_the_toggle() {
+    let harness = Harness::fake(hidden_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime.add_page(page(location, Vec::new())).expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let root = location_id(&data(&runtime, &plugin));
+
+    // Without the grant the option is refused before any Vfs call.
+    let before = harness.calls();
+    let refused = find(
+        &runtime,
+        &plugin,
+        &root,
+        "*",
+        &[("include_hidden", TestValue::Bool(true))],
+    );
+    assert_eq!(error_code(&refused), "NotGranted");
+    assert_eq!(harness.calls(), before, "no Vfs call for a refusal");
+
+    // With the grant the hidden folder and file are listed and flagged.
+    runtime.set_grants(grant(&plugin));
+    let listed = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "list",
+        &[
+            string_arg(root.as_str()),
+            options(&[("include_hidden", TestValue::Bool(true))]),
+        ],
+    );
+    assert!(code(&listed).is_none(), "the hidden listing: {listed:?}");
+    let names = list_names_and_hidden(&listed);
+    assert!(names.contains(&("private".to_owned(), true)), "{names:?}");
+    assert!(names.contains(&("visible".to_owned(), false)), "{names:?}");
+
+    let found = find(
+        &runtime,
+        &plugin,
+        &root,
+        "secret.txt",
+        &[
+            ("include_hidden", TestValue::Bool(true)),
+            ("max_depth", TestValue::Integer(2)),
+        ],
+    );
+    assert_eq!(found_names(&found), ["secret.txt"]);
+    let secret = entries_of(&found)[0].1.clone();
+    let secret = SessionId::new(text(field(&secret, "id").expect("id")));
+    assert!(
+        runtime.resolve_id(&secret).is_none(),
+        "the toggle is off, so a hidden id is not drawn"
+    );
+
+    // Revoke: the kept id is refused until the toggle is on or the grant returns.
+    runtime.set_grants(GrantSet::new());
+    let stat = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg(secret.as_str())],
+    );
+    assert_eq!(error_code(&stat), "NotGranted");
+    assert!(runtime.resolve_id(&secret).is_none());
+
+    runtime
+        .set_filters(plugin_host::Filters {
+            show_hidden: true,
+            ..plugin_host::Filters::default()
+        })
+        .expect("filters");
+    let stat = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg(secret.as_str())],
+    );
+    assert!(code(&stat).is_none(), "the toggle allows it: {stat:?}");
+    assert!(runtime.resolve_id(&secret).is_some());
+
+    // Forgetting the hidden id makes it unknown, not merely refused.
+    runtime.forget_hidden();
+    assert!(runtime.resolve_id(&secret).is_none());
+    let stat = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "stat",
+        &[string_arg(secret.as_str())],
+    );
+    assert_eq!(error_code(&stat), "OutOfScope");
+}
+
+#[test]
+fn a_non_boolean_include_hidden_is_an_argument_error() {
+    let harness = Harness::fake(hidden_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime.add_page(page(location, Vec::new())).expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let root = location_id(&data(&runtime, &plugin));
+    let error = runtime
+        .test_call_with(
+            &plugin,
+            Phase::Update,
+            "list",
+            &[
+                string_arg(root.as_str()),
+                options(&[("include_hidden", TestValue::Integer(1))]),
+            ],
+        )
+        .expect_err("a non-boolean option raises");
+    assert!(error.to_string().contains("include_hidden"), "{error}");
 }
 
 // Feature: plugin-mode, Property 18: Child_Counts are capped and shown consistently
