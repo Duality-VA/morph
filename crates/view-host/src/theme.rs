@@ -558,6 +558,39 @@ pub fn divider(
     }
 }
 
+/// The style of a slider: an accent rail up to the handle and the border
+/// tone after it, with a round handle on the surface colour ringed in the
+/// accent. Hover and drag thicken the ring, so the handle responds without a
+/// colour of its own.
+pub fn slider(
+    palette: Palette,
+) -> impl Fn(&Theme, iced::widget::slider::Status) -> iced::widget::slider::Style {
+    move |_theme, status| {
+        use iced::widget::slider::{Handle, HandleShape, Rail, Status, Style};
+        let accent = color(palette.get(ColorToken::Accent));
+        let ring = match status {
+            Status::Active => 2.0,
+            Status::Hovered | Status::Dragged => 3.0,
+        };
+        Style {
+            rail: Rail {
+                backgrounds: (
+                    background(accent),
+                    background(color(palette.get(ColorToken::Border))),
+                ),
+                width: 4.0,
+                border: rounded(Color::TRANSPARENT, 0.0, Radius::Sm),
+            },
+            handle: Handle {
+                shape: HandleShape::Circle { radius: 8.0 },
+                background: background(color(palette.get(ColorToken::Surface))),
+                border_width: ring,
+                border_color: accent,
+            },
+        }
+    }
+}
+
 /// `from` moved `amount` (0 to 1) of the way towards `to`.
 fn mix(from: Color, to: Color, amount: f32) -> Color {
     let amount = amount.clamp(0.0, 1.0);

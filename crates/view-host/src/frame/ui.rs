@@ -16,10 +16,9 @@ use iced::{
     Alignment, Background, Border, Color, Element, Font, Length, Padding, Subscription, Task, Theme,
 };
 use view_model::icon::IconName;
-use view_model::palette::{Palette, SystemMode, ThemeChoice, ThemeMode};
+use view_model::palette::{Palette, SystemMode, ThemeMode};
 use view_model::tokens::{
-    ColorToken, Density, Radius, Space as SpaceToken, TextSize, radius_px, row_height_px, space_px,
-    text_px,
+    ColorToken, Radius, Space as SpaceToken, TextSize, radius_px, row_height_px, space_px, text_px,
 };
 
 use crate::assets::{Assets, CaptionIcon};
@@ -166,14 +165,22 @@ fn frame_content<'a, M: Clone + 'a>(
 
     // Toolbar menus are drawn by their controls (see `frame::dropdown`);
     // the right-click menu opens wherever the pointer was.
-    if state.context_menu.is_some() {
-        let menu = context_menu_layer(state, assets, palette).map(map);
-        return stack(vec![base, menu])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+    // The Settings window floats over the frame, and the context menu over
+    // both; neither blocks the rest of the window.
+    let mut layers = vec![base];
+    if state.settings_window.is_some() {
+        layers.push(crate::frame::settings_ui::layer(state, assets, palette).map(map.clone()));
     }
-    base
+    if state.context_menu.is_some() {
+        layers.push(context_menu_layer(state, assets, palette).map(map));
+    }
+    if layers.len() == 1 {
+        return layers.remove(0);
+    }
+    stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// Height of one context-menu row.
@@ -639,7 +646,7 @@ pub(crate) fn space(space: SpaceToken) -> f32 {
     f32::from(space_px(space))
 }
 
-fn panel(palette: Palette, token: ColorToken) -> impl Fn(&Theme) -> ContainerStyle {
+pub(crate) fn panel(palette: Palette, token: ColorToken) -> impl Fn(&Theme) -> ContainerStyle {
     move |_| ContainerStyle {
         background: Some(Background::Color(col(palette, token))),
         ..ContainerStyle::default()
@@ -961,9 +968,6 @@ fn toolbar_control<'a>(
     let card = match (control, state.popover) {
         (ToolbarControl::ViewSwitcher, Some(Popover::ViewSwitcher)) => {
             Some(view_switcher_card(state, assets, palette))
-        }
-        (ToolbarControl::Settings, Some(Popover::Settings)) => {
-            Some(settings_card(state, assets, palette))
         }
         _ => return control_element,
     };
@@ -1579,13 +1583,14 @@ fn status_view<'a>(
     let warning = col(palette, ColorToken::Warning);
 
     // Settings in the bottom-left corner, before the item count.
-    let mut bar: Vec<Element<'a, FrameMessage>> = vec![status_menu_button(
+    let mut bar: Vec<Element<'a, FrameMessage>> = vec![status_icon_button(
         state,
         assets,
         palette,
         IconName::Settings,
-        ToolbarControl::Settings,
-        Popover::Settings,
+        toolbar::tooltip(ToolbarControl::Settings),
+        state.settings_window.is_some(),
+        FrameMessage::Toolbar(ToolbarControl::Settings),
     )];
     if state.pane.location.is_some() {
         bar.push(
@@ -1791,10 +1796,10 @@ fn status_menu_button<'a>(
         active,
         FrameMessage::Toolbar(control),
     );
-    let card = active.then(|| match popover {
-        Popover::Settings => settings_card(state, assets, palette),
-        Popover::ViewSwitcher => view_switcher_card(state, assets, palette),
-    });
+    // Settings is a window of its own now, so only the view switcher drops
+    // a card from the status bar.
+    let card = (active && popover == Popover::ViewSwitcher)
+        .then(|| view_switcher_card(state, assets, palette));
     crate::frame::dropdown::Dropdown::new(
         anchor,
         card,
@@ -1807,126 +1812,6 @@ fn status_menu_button<'a>(
 
 fn operation_progress(operation: &OperationStatus) -> f32 {
     status::operation_percentage(operation).map_or(0.0, |percentage| percentage as f32)
-}
-
-fn settings_card<'a>(
-    state: &'a FrameState,
-    assets: &'a Assets,
-    palette: Palette,
-) -> Element<'a, FrameMessage> {
-    let title_size = px(state, TextSize::Lg);
-    let label_size = px(state, TextSize::Sm);
-    let row_size = px(state, TextSize::Md);
-    let muted = col(palette, ColorToken::TextMuted);
-    let text_color = col(palette, ColorToken::Text);
-
-    let theme_row = row(vec![
-        segment(
-            state,
-            palette,
-            "System",
-            state.settings.theme == ThemeChoice::System,
-            FrameMessage::SetTheme(ThemeChoice::System),
-        ),
-        segment(
-            state,
-            palette,
-            "Light",
-            state.settings.theme == ThemeChoice::Light,
-            FrameMessage::SetTheme(ThemeChoice::Light),
-        ),
-        segment(
-            state,
-            palette,
-            "Dark",
-            state.settings.theme == ThemeChoice::Dark,
-            FrameMessage::SetTheme(ThemeChoice::Dark),
-        ),
-    ])
-    .spacing(space(SpaceToken::Xs));
-
-    let font_row = row![
-        button(text("−").size(row_size).color(text_color))
-            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-            .style(theme::toolbar_button(palette, false))
-            .on_press(FrameMessage::SetFontScale(
-                state.settings.font_scale.step_down()
-            )),
-        text(format!("{} %", state.settings.font_scale.percent()))
-            .size(row_size)
-            .color(text_color),
-        button(text("+").size(row_size).color(text_color))
-            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-            .style(theme::toolbar_button(palette, false))
-            .on_press(FrameMessage::SetFontScale(
-                state.settings.font_scale.step_up()
-            )),
-    ]
-    .spacing(space(SpaceToken::Sm))
-    .align_y(Alignment::Center);
-
-    let density_row = row(vec![
-        segment(
-            state,
-            palette,
-            "Compact",
-            state.settings.density == Density::Compact,
-            FrameMessage::SetDensity(Density::Compact),
-        ),
-        segment(
-            state,
-            palette,
-            "Comfortable",
-            state.settings.density == Density::Comfortable,
-            FrameMessage::SetDensity(Density::Comfortable),
-        ),
-    ])
-    .spacing(space(SpaceToken::Xs));
-
-    let mut hidden_content: Vec<Element<'a, FrameMessage>> = vec![
-        text("Show hidden")
-            .size(row_size)
-            .color(if state.settings.show_hidden {
-                col(palette, ColorToken::OnSelection)
-            } else {
-                text_color
-            })
-            .into(),
-    ];
-    if state.settings.show_hidden {
-        hidden_content.push(icon_element(
-            assets,
-            IconName::Check,
-            f32::from(metrics::POPOVER_ICON),
-            col(palette, ColorToken::OnSelection),
-        ));
-    }
-    let hidden = button(
-        row(hidden_content)
-            .spacing(space(SpaceToken::Xs))
-            .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([4.0, space(SpaceToken::Xs)]))
-    .style(theme::toolbar_button(palette, state.settings.show_hidden))
-    .on_press(FrameMessage::Toolbar(ToolbarControl::ShowHidden));
-
-    container(
-        column![
-            text("Settings").size(title_size).color(text_color),
-            text("Theme").size(label_size).color(muted),
-            theme_row,
-            text("Text size").size(label_size).color(muted),
-            font_row,
-            text("Density").size(label_size).color(muted),
-            density_row,
-            hidden,
-        ]
-        .spacing(space(SpaceToken::Sm)),
-    )
-    .width(Length::Fixed(300.0))
-    .padding(Padding::from(space(SpaceToken::Md)))
-    .style(theme::popover(palette))
-    .into()
 }
 
 /// The view switcher: a compact list as wide as its longest title, in the
@@ -2025,7 +1910,7 @@ fn view_row<'a>(
     .on_press(FrameMessage::ViewChosen(view.id.clone()))
     .into()
 }
-fn segment<'a>(
+pub(crate) fn segment<'a>(
     state: &'a FrameState,
     palette: Palette,
     label: &'a str,
@@ -2079,7 +1964,20 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
         Subscription::none()
     };
 
-    Subscription::batch([keys, mouse, presses, theme, notifications, submenu])
+    let settings = if state.settings_window.is_some() {
+        event::listen_with(crate::frame::settings_ui::pointer_event)
+    } else {
+        Subscription::none()
+    };
+    Subscription::batch([
+        keys,
+        mouse,
+        presses,
+        theme,
+        notifications,
+        submenu,
+        settings,
+    ])
 }
 
 fn press_event(

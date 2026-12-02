@@ -175,7 +175,7 @@ pub fn is_active(control: ToolbarControl, state: &FrameState) -> bool {
     match control {
         ToolbarControl::ViewSwitcher => state.popover == Some(Popover::ViewSwitcher),
         ToolbarControl::ShowHidden => state.settings.show_hidden,
-        ToolbarControl::Settings => state.popover == Some(Popover::Settings),
+        ToolbarControl::Settings => state.settings_window.is_some(),
         _ => false,
     }
 }

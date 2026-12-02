@@ -33,6 +33,26 @@ pub enum FrameMessage {
     },
     /// The blank part of the path bar was pressed.
     PathBarBlankPressed,
+    /// A Settings page was chosen.
+    SettingsSection(crate::frame::state::SettingsSection),
+    /// The Settings window was closed.
+    SettingsClosed,
+    /// The Settings title bar was pressed; the card is at this corner now.
+    SettingsDragStarted {
+        /// The card's left edge.
+        x: i32,
+        /// The card's top edge.
+        y: i32,
+    },
+    /// The pointer moved while the Settings window is open.
+    SettingsPointer {
+        /// Window x.
+        x: i32,
+        /// Window y.
+        y: i32,
+    },
+    /// The mouse button was released after a Settings drag.
+    SettingsDragEnded,
     /// A right-click asked for the context menu at this window position.
     OpenContextMenu(crate::frame::state::ContextMenu),
     /// A context-menu command was chosen.

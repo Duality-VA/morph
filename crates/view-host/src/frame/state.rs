@@ -73,6 +73,8 @@ pub struct FrameState {
     pub sidebar_collapsed: bool,
     /// The open right-click menu, if any.
     pub context_menu: Option<ContextMenu>,
+    /// The Settings window, while it is open.
+    pub settings_window: Option<SettingsWindow>,
 }
 
 impl FrameState {
@@ -101,6 +103,7 @@ impl FrameState {
             pointer_y: None,
             sidebar_collapsed: false,
             context_menu: None,
+            settings_window: None,
         }
     }
 
@@ -616,6 +619,50 @@ pub enum FocusRegion {
     PathBar,
     /// The view area.
     ViewArea,
+}
+
+/// One page of the Settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    /// Theme, text size and density.
+    #[default]
+    Appearance,
+    /// Hidden files.
+    Files,
+    /// The keyboard shortcuts.
+    Shortcuts,
+    /// What Morph is.
+    About,
+}
+
+impl SettingsSection {
+    /// Every section, in the order the window lists them.
+    pub const ALL: [Self; 4] = [Self::Appearance, Self::Files, Self::Shortcuts, Self::About];
+
+    /// The section's name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Files => "Files",
+            Self::Shortcuts => "Keyboard shortcuts",
+            Self::About => "About",
+        }
+    }
+}
+
+/// The Settings window: a floating card the user can drag by its title bar.
+///
+/// Positions are whole window pixels so the frame state stays `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SettingsWindow {
+    /// The page shown.
+    pub section: SettingsSection,
+    /// The card's top-left corner once it has been moved; centred until then.
+    pub origin: Option<(i32, i32)>,
+    /// While dragging: the pointer's offset from the card's corner.
+    pub grab: Option<(i32, i32)>,
+    /// The pointer's last position, so a drag knows where it was grabbed.
+    pub pointer: (i32, i32),
 }
 
 /// A right-click menu: where it opened and what it is for.

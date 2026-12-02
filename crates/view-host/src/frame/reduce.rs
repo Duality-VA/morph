@@ -20,6 +20,8 @@ pub enum EscapeAction {
     CloseDialog,
     /// Close an open popover.
     ClosePopover,
+    /// Close the Settings window.
+    CloseSettings,
     /// Close the diagnostics drawer.
     CloseDiagnostics,
     /// Leave the path editor and restore the breadcrumbs.
@@ -38,6 +40,8 @@ pub fn resolve_escape(state: &FrameState) -> EscapeAction {
         EscapeAction::CloseDialog
     } else if state.popover.is_some() || state.context_menu.is_some() {
         EscapeAction::ClosePopover
+    } else if state.settings_window.is_some() {
+        EscapeAction::CloseSettings
     } else if state.diagnostics.open {
         EscapeAction::CloseDiagnostics
     } else if state.pane.path_edit.is_some() {
@@ -213,6 +217,40 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         FrameMessage::ClosePopover => {
             state.popover = None;
             state.context_menu = None;
+            Vec::new()
+        }
+        FrameMessage::SettingsSection(section) => {
+            if let Some(window) = state.settings_window.as_mut() {
+                window.section = section;
+            }
+            Vec::new()
+        }
+        FrameMessage::SettingsClosed => {
+            state.settings_window = None;
+            Vec::new()
+        }
+        // A drag keeps the pointer's offset from the card's corner, so the
+        // card moves with the pointer instead of jumping to it.
+        FrameMessage::SettingsDragStarted { x, y } => {
+            if let Some(window) = state.settings_window.as_mut() {
+                window.origin = Some((x, y));
+                window.grab = Some((window.pointer.0 - x, window.pointer.1 - y));
+            }
+            Vec::new()
+        }
+        FrameMessage::SettingsPointer { x, y } => {
+            if let Some(window) = state.settings_window.as_mut() {
+                window.pointer = (x, y);
+                if let Some((dx, dy)) = window.grab {
+                    window.origin = Some((x - dx, y - dy));
+                }
+            }
+            Vec::new()
+        }
+        FrameMessage::SettingsDragEnded => {
+            if let Some(window) = state.settings_window.as_mut() {
+                window.grab = None;
+            }
             Vec::new()
         }
         FrameMessage::OpenContextMenu(menu) => {
@@ -450,8 +488,14 @@ fn reduce_toolbar(state: &mut FrameState, control: ToolbarControl) -> Vec<Effect
             Vec::new()
         }
         ToolbarControl::ShowHidden => toggle_hidden(state),
+        // The Settings button opens or closes the Settings window.
         ToolbarControl::Settings => {
-            state.popover = toggle_popover(state.popover, Popover::Settings);
+            state.popover = None;
+            state.context_menu = None;
+            state.settings_window = match state.settings_window {
+                Some(_) => None,
+                None => Some(crate::frame::state::SettingsWindow::default()),
+            };
             Vec::new()
         }
     }
@@ -545,6 +589,10 @@ fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
         EscapeAction::ClosePopover => {
             state.popover = None;
             state.context_menu = None;
+            Vec::new()
+        }
+        EscapeAction::CloseSettings => {
+            state.settings_window = None;
             Vec::new()
         }
         EscapeAction::CloseDiagnostics => {
