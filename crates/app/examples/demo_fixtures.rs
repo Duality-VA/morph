@@ -584,7 +584,8 @@ fn normalize_zip(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         member.read_to_end(&mut bytes)?;
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(compression)
-            .last_modified_time(time);
+            .last_modified_time(time)
+            .system(zip::System::Unix);
         writer.start_file(name, options)?;
         writer.write_all(&bytes)?;
     }
