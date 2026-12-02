@@ -521,16 +521,51 @@ pub fn drawer(palette: Palette) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The style of the sidebar divider, highlighted while dragging.
-pub fn divider(palette: Palette, dragging: bool) -> impl Fn(&Theme) -> rule::Style {
-    move |_theme| rule::Style {
-        color: color(palette.get(if dragging {
-            ColorToken::Accent
+///
+/// `panel_on_left` is true for the sidebar edge (sidebar, then the view) and
+/// false for the assistant panel's edge (the view, then the panel).
+pub fn divider(
+    palette: Palette,
+    dragging: bool,
+    panel_on_left: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let sidebar = color(palette.get(ColorToken::Surface));
+        let view = color(palette.get(ColorToken::Background));
+        // The middle of the blend is a faint shade of the border tone, so the
+        // edge reads as depth rather than as a drawn line; while dragging it
+        // turns to the accent so the handle is visible under the pointer.
+        let middle = if dragging {
+            let mut accent = color(palette.get(ColorToken::Accent));
+            accent.a = 0.55;
+            accent
         } else {
-            ColorToken::Border
-        })),
-        radius: 0.0.into(),
-        fill_mode: FillMode::Full,
-        snap: true,
+            mix(sidebar, color(palette.get(ColorToken::Border)), 0.45)
+        };
+        let (left, right) = if panel_on_left {
+            (sidebar, view)
+        } else {
+            (view, sidebar)
+        };
+        let blend = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+            .add_stop(0.0, left)
+            .add_stop(0.5, middle)
+            .add_stop(1.0, right);
+        container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(blend))),
+            ..container::Style::default()
+        }
+    }
+}
+
+/// `from` moved `amount` (0 to 1) of the way towards `to`.
+fn mix(from: Color, to: Color, amount: f32) -> Color {
+    let amount = amount.clamp(0.0, 1.0);
+    Color {
+        r: from.r + (to.r - from.r) * amount,
+        g: from.g + (to.g - from.g) * amount,
+        b: from.b + (to.b - from.b) * amount,
+        a: from.a + (to.a - from.a) * amount,
     }
 }
 

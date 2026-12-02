@@ -13,7 +13,6 @@ use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Size, Vector,
     window,
 };
-use view_model::action::SessionId;
 use view_model::field::FieldRef;
 use view_model::icon::IconName;
 use view_model::selection::Selection;
@@ -22,17 +21,14 @@ use view_model::tokens::{ColorToken, TextSize, row_height_px, text_px};
 use crate::frame::keymap::Mods;
 use crate::frame::state::FocusRegion;
 use crate::frame::ui::chord_from_iced;
-use crate::template::band::card_image_px;
 use crate::template::band::{Band, BandLayout, hit, tile_px, visible_range};
-use crate::template::cards;
 use crate::template::display::{Chevron, DisplayOrder, Row};
 use crate::template::icons::{EntryIcon, icon_for};
-use crate::template::kind::{Cell, CellContent, cell, cell_text};
+use crate::template::kind::{CellContent, cell_text};
 use crate::template::state::TemplateState;
 use crate::template::store::{EntryStore, StoreEntry};
-use crate::template::thumbs;
 use crate::template::{
-    RenderCtx, TEMPLATE_SCROLL_ID, TemplateConfig, TemplateMessage, ViewportReport,
+    RenderCtx, TEMPLATE_SCROLL_ID, TemplateConfig, TemplateKind, TemplateMessage, ViewportReport,
 };
 
 /// Draws a template.
@@ -45,83 +41,29 @@ pub fn render<'a, M: Clone + 'a>(
     map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
-    let header = if node.kind.is_tiles() {
+    let header = if node.kind == TemplateKind::Grid {
         None
     } else {
         Some(header(state, &ctx, map, row_height))
     };
-    // The Summary_Strip sits above the entries and the header, outside the
-    // scrollable body, so the band layout and the offset do not change.
-    let strip = (!state.display().summary.is_empty())
-        .then(|| summary_strip(&state.display().summary, &ctx));
     let body = body(store, state, selection, node, &ctx, map);
-    let mut parts: Vec<Element<'a, M>> = Vec::new();
-    let mut chrome = 0.0;
-    if let Some(strip) = strip {
-        parts.push(strip);
-        chrome += row_height;
-    }
-    if let Some(header) = header {
-        parts.push(header);
-        chrome += row_height;
-    }
-    let inner = if parts.is_empty() {
-        body
+    let inner = if let Some(header) = header {
+        column![header, body].spacing(0).into()
     } else {
-        parts.push(body);
-        column(parts).spacing(0).into()
+        body
     };
 
-    Element::new(TemplateView::new(inner, state, ctx, map, chrome))
-}
-
-/// The Summary_Strip: one row of `<label> <value>` items (Requirement 25.3).
-///
-/// A pending value ends in `…` while a scrape still fills fields, and a strip
-/// wider than the view is clipped on its last item.
-fn summary_strip<'a, M: Clone + 'a>(
-    values: &'a [view_model::template::SummaryValue],
-    ctx: &RenderCtx<'a>,
-) -> Element<'a, M> {
-    let row_height = u32::from(row_height_px(ctx.density)) as f32;
-    let items: Vec<Element<'a, M>> = values
-        .iter()
-        .map(|value| {
-            let shown = if value.pending {
-                format!("{}\u{2026}", value.text)
-            } else {
-                value.text.clone()
-            };
-            row![
-                text(value.label.clone())
-                    .size(px(ctx, TextSize::Sm))
-                    .color(col(ctx, ColorToken::TextMuted))
-                    .wrapping(text::Wrapping::None),
-                text(shown)
-                    .size(px(ctx, TextSize::Sm))
-                    .color(col(ctx, ColorToken::Text))
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(4)
-            .into()
-        })
-        .collect();
-    let surface = col(ctx, ColorToken::SurfaceAlt);
-    container(
-        row(items)
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(row_height))
-    .padding(Padding::from([0.0, 8.0]))
-    .clip(true)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(surface)),
-        ..container::Style::default()
-    })
-    .into()
+    Element::new(TemplateView::new(
+        inner,
+        state,
+        ctx,
+        map,
+        if node.kind == TemplateKind::Grid {
+            0.0
+        } else {
+            row_height
+        },
+    ))
 }
 
 fn header<'a, M: Clone + 'a>(
@@ -131,22 +73,8 @@ fn header<'a, M: Clone + 'a>(
     row_height: f32,
 ) -> Element<'a, M> {
     let mut cells: Vec<Element<'a, M>> = Vec::new();
-    for column in &state.display().columns {
-        if column.button.is_some() {
-            // A button column has no field to sort by.
-            cells.push(
-                container(
-                    text(column.label.clone().unwrap_or_default())
-                        .size(px(ctx, TextSize::Md))
-                        .color(col(ctx, ColorToken::TextMuted)),
-                )
-                .padding(Padding::from([4.0, 6.0]))
-                .width(Length::FillPortion(column.width.get()))
-                .align_x(alignment(column.align))
-                .into(),
-            );
-            continue;
-        }
+    let widths = column_widths_of(&state.display().columns, state.width());
+    for (column, width) in state.display().columns.iter().zip(widths) {
         let label = column
             .label
             .clone()
@@ -170,7 +98,7 @@ fn header<'a, M: Clone + 'a>(
             .on_press((map)(TemplateMessage::HeaderClicked(field)));
         cells.push(
             container(button)
-                .width(Length::FillPortion(column.width.get()))
+                .width(Length::Fixed(width))
                 .align_x(alignment(column.align))
                 .into(),
         );
@@ -204,9 +132,14 @@ fn body<'a, M: Clone + 'a>(
     let order = state.display();
     let layout = state.bands();
     let range = visible_range(state.scroll_request().1, state.viewport(), layout);
+    let widths = column_widths_of(&order.columns, state.width());
+    // Where a table row ends; a grid has no row extent.
+    let row_extent = if node.grid.is_some() {
+        f32::INFINITY
+    } else {
+        widths.iter().sum()
+    };
     let (top, bottom) = layout.spacers(range.clone());
-    let grid = node.grid;
-    let tile_height = state.tile_px().map_or(0, |(_, height)| height);
     let mut children: Vec<Element<'a, M>> = vec![spacer(top)];
     for index in range {
         match layout.band(index) {
@@ -214,15 +147,7 @@ fn body<'a, M: Clone + 'a>(
                 Some(Row::Entry { id, depth, chevron }) => {
                     if let Some(entry) = store.get(id) {
                         children.push(entry_row(
-                            entry,
-                            *depth,
-                            *chevron,
-                            selection,
-                            ctx,
-                            order,
-                            &state.config.columns,
-                            store,
-                            map,
+                            entry, *depth, *chevron, selection, ctx, order, store, map, &widths,
                         ));
                     }
                 }
@@ -239,29 +164,23 @@ fn body<'a, M: Clone + 'a>(
             Some(Band::Tiles { first, len }) => {
                 let mut tiles: Vec<Element<'a, M>> = Vec::new();
                 for at in first..first + len {
-                    let Some(entry) = order.entry_ids.get(at).and_then(|id| store.get(id)) else {
-                        continue;
-                    };
-                    if let Some(cards) = node.cards {
-                        tiles.push(cards::card(
-                            entry,
-                            cards,
-                            ctx,
-                            selection.contains(&entry.id),
-                            selection.focus() == Some(&entry.id),
-                            store.is_cut(&entry.id),
-                        ));
-                    } else if let Some(grid) = grid {
+                    if let Some(id) = order.entry_ids.get(at)
+                        && let Some(entry) = store.get(id)
+                        && let Some(grid) = node.grid
+                    {
                         tiles.push(grid_tile(entry, grid, selection, ctx, store));
                     }
                 }
-                children.push(
-                    row(tiles)
-                        .spacing(if node.cards.is_some() { 0 } else { 4 })
-                        .width(Length::Fill)
-                        .height(Length::Fixed(tile_height as f32))
-                        .into(),
-                );
+                if let Some(grid) = node.grid {
+                    let (_, tile_height) = tile_px(grid.tile, ctx.density);
+                    children.push(
+                        row(tiles)
+                            .spacing(4)
+                            .width(Length::Fill)
+                            .height(Length::Fixed(tile_height as f32))
+                            .into(),
+                    );
+                }
             }
             None => {}
         }
@@ -278,6 +197,7 @@ fn body<'a, M: Clone + 'a>(
             .map(|grid| tile_px(grid.tile, ctx.density).0)
             .unwrap_or(1),
         col(ctx, ColorToken::Accent),
+        row_extent,
     ));
     let epoch = state.scroll_request().0;
     scrollable(body)
@@ -306,9 +226,9 @@ fn entry_row<'a, M: Clone + 'a>(
     selection: &'a Selection,
     ctx: &RenderCtx<'a>,
     order: &'a DisplayOrder,
-    originals: &'a [view_model::template::ColumnSpec],
     store: &'a EntryStore,
     map: &'a dyn Fn(TemplateMessage) -> M,
+    widths: &[f32],
 ) -> Element<'a, M> {
     let selected = selection.contains(&entry.id);
     let focused = selection.focus() == Some(&entry.id);
@@ -322,46 +242,18 @@ fn entry_row<'a, M: Clone + 'a>(
     };
     let mut cells: Vec<Element<'a, M>> = Vec::new();
 
-    let at = format_time(ctx);
-    for column in &order.columns {
-        if let Some(row_button) = &column.button {
-            // The column's index in the Definition, not in the shown columns:
-            // hidden columns are gone from the latter.
-            let index = originals
-                .iter()
-                .position(|original| original == column)
-                .unwrap_or(0);
-            cells.push(
-                container(row_button_view(
-                    row_button, index, &entry.id, ctx, text_color, map,
-                ))
-                .width(Length::FillPortion(column.width.get()))
-                .align_x(alignment(column.align))
-                .into(),
-            );
-            continue;
-        }
-        let drawn = cell(entry, column, at);
-        // A rule's tone colours the text, but a selected or cut row keeps its
-        // own colour so the text stays readable.
-        let color = if cut || selected {
-            text_color
-        } else {
-            drawn
-                .tone
-                .map_or(text_color, |tone| tone_color(ctx.palette, tone))
-        };
+    for (column, width) in order.columns.iter().zip(widths.iter().copied()) {
         if column.field == FieldRef::Name {
             cells.push(
-                container(name_cell(entry, depth, chevron, ctx, color, map))
-                    .width(Length::FillPortion(column.width.get()))
+                container(name_cell(entry, depth, chevron, ctx, text_color, map))
+                    .width(Length::Fixed(width))
                     .align_x(alignment(column.align))
                     .into(),
             );
         } else {
             cells.push(
-                container(cell_view(drawn, ctx, color, cut || selected))
-                    .width(Length::FillPortion(column.width.get()))
+                container(cell(entry, &column.field, ctx, text_color))
+                    .width(Length::Fixed(width))
                     .align_x(alignment(column.align))
                     .into(),
             );
@@ -369,8 +261,10 @@ fn entry_row<'a, M: Clone + 'a>(
     }
 
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
+    // The row is as wide as its columns, so its highlight stops at the last
+    // column and the rest of the line is empty space.
     container(row(cells).height(Length::Fixed(row_height)).spacing(0))
-        .width(Length::Fill)
+        .width(Length::Fixed(widths.iter().sum()))
         .height(Length::Fixed(row_height))
         .style(row_style(
             selected,
@@ -430,86 +324,14 @@ fn name_cell<'a, M: Clone + 'a>(
         .into()
 }
 
-/// The tooltip of a row button that opens an entry with an application
-/// (Requirement 49.4): the application's name, or that none is configured.
-#[must_use]
-pub fn row_button_tip(
-    action: &view_model::template::RowAction,
-    roles: &dyn crate::template::RoleLookup,
-) -> Option<String> {
-    match action {
-        view_model::template::RowAction::OpenWith(role) => Some(match roles.label(*role) {
-            Some(display) => format!("Open in {display}"),
-            None => format!("No {} configured", role.as_str()),
-        }),
-        _ => None,
-    }
-}
-
-/// One Row_Button_Column button: a small button with the column's label whose
-/// press names its column and row (Requirement 49.10).
-fn row_button_view<'a, M: Clone + 'a>(
-    row_button: &'a view_model::template::RowButton,
-    column: usize,
-    entry: &SessionId,
+fn cell<'a, M: Clone + 'a>(
+    entry: &StoreEntry,
+    field: &FieldRef,
     ctx: &RenderCtx<'a>,
     text_color: Color,
-    map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
-    let pressed = (map)(TemplateMessage::RowButton {
-        column,
-        entry: entry.clone(),
-    });
-    let widget = button(
-        text(row_button.label.clone())
-            .size(px(ctx, TextSize::Sm))
-            .color(text_color),
-    )
-    .padding(Padding::from([2.0, 8.0]))
-    .style(crate::theme::primitive_button(
-        ctx.palette,
-        view_model::node::ButtonStyle::Secondary,
-    ))
-    .on_press(pressed);
-    match row_button_tip(&row_button.action, ctx.roles) {
-        Some(tip) => iced::widget::tooltip(
-            widget,
-            text(tip).size(px(ctx, TextSize::Sm)),
-            iced::widget::tooltip::Position::Bottom,
-        )
-        .gap(4)
-        .padding(4)
-        .style(crate::theme::tooltip(ctx.palette))
-        .into(),
-        None => widget.into(),
-    }
-}
-
-/// The time and zone a cell formats with.
-fn format_time<'a>(ctx: &'a RenderCtx<'_>) -> view_model::format::FormatTime<'a> {
-    view_model::format::FormatTime {
-        zone: &ctx.zone,
-        now_ms: ctx.now_ms,
-    }
-}
-
-/// The palette colour of a rule's tone.
-pub fn tone_color(palette: view_model::palette::Palette, tone: view_model::tokens::Tone) -> Color {
-    crate::theme::color(palette.get(tone.color()))
-}
-
-/// Draws one formatted cell: text in the rule's tone, in a badge when the rule
-/// asks for one (Requirement 21.3).
-fn cell_view<'a, M: Clone + 'a>(
-    drawn: Cell,
-    ctx: &RenderCtx<'a>,
-    text_color: Color,
-    plain: bool,
-) -> Element<'a, M> {
-    let badge = drawn.badge && !plain;
-    let tone = drawn.tone;
-    let content: Element<'a, M> = match drawn.content {
-        CellContent::Empty => return Space::new().into(),
+    match cell_text(entry, field, &ctx.zone) {
+        CellContent::Empty => Space::new().into(),
         CellContent::Text(value) => text(value)
             .size(px(ctx, TextSize::Md))
             .color(text_color)
@@ -519,23 +341,7 @@ fn cell_view<'a, M: Clone + 'a>(
             .size(px(ctx, TextSize::Md))
             .color(text_color)
             .into(),
-    };
-    if !badge {
-        return content;
     }
-    let tint = tone.map_or(text_color, |tone| tone_color(ctx.palette, tone));
-    container(content)
-        .padding(Padding::from([1.0, 6.0]))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: 0.14, ..tint })),
-            border: Border {
-                color: Color { a: 0.5, ..tint },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
 }
 
 fn group_row<'a, M: Clone + 'a>(title: &str, count: u64, ctx: &RenderCtx<'a>) -> Element<'a, M> {
@@ -559,7 +365,7 @@ fn group_row<'a, M: Clone + 'a>(title: &str, count: u64, ctx: &RenderCtx<'a>) ->
 
 fn grid_tile<'a, M: Clone + 'a>(
     entry: &'a StoreEntry,
-    grid: &view_model::template::GridSpec,
+    grid: &'a view_model::template::GridSpec,
     selection: &'a Selection,
     ctx: &RenderCtx<'a>,
     store: &'a EntryStore,
@@ -580,21 +386,8 @@ fn grid_tile<'a, M: Clone + 'a>(
         CellContent::Text(value) => value,
         CellContent::Badges(items) => items.join(", "),
     };
-    // An image entry shows its thumbnail, or the image icon in the same square
-    // until the Shell has decoded it (Requirement 35.5).
-    let picture: Element<'a, M> = if icon.base == IconName::Image {
-        thumbs::image_slot(
-            Some(&entry.id),
-            IconName::Image,
-            card_image_px(grid.tile) as u16,
-            ctx,
-            text_color,
-        )
-    } else {
-        icon_element(icon, ctx, text_color)
-    };
     let mut parts: Vec<Element<'a, M>> = vec![
-        picture,
+        icon_element(icon, ctx, text_color),
         text(title)
             .size(px(ctx, TextSize::Sm))
             .color(text_color)
@@ -715,15 +508,8 @@ fn field_label(field: &FieldRef) -> String {
         FieldRef::Size => "Size".to_owned(),
         FieldRef::Modified => "Modified".to_owned(),
         FieldRef::Created => "Created".to_owned(),
-        FieldRef::Accessed => "Accessed".to_owned(),
-        FieldRef::Mode => "Permissions".to_owned(),
-        FieldRef::Owner => "Owner".to_owned(),
-        FieldRef::Group => "Group".to_owned(),
-        FieldRef::Attributes => "Attributes".to_owned(),
         FieldRef::Kind => "Kind".to_owned(),
         FieldRef::Ext => "Ext".to_owned(),
-        FieldRef::ChildCount => "Items".to_owned(),
-        FieldRef::Computed(name) => name.as_str().to_owned(),
         FieldRef::Scraped(name) => name.as_str().to_owned(),
     }
 }
@@ -929,13 +715,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for TemplateView<'_, M> {
             let width = bounds.width;
             let height = (bounds.height - self.header_height).max(0.0);
             let view = tree.state.downcast_mut::<ViewState>();
-            // Also compare with what the template state holds: a rebuilt state
-            // (a reloaded plugin, a draft loaded or unloaded) starts at a
-            // viewport of 0 and would otherwise build only the overscan rows.
             if (view.width - width).abs() > f32::EPSILON
                 || (view.height - height).abs() > f32::EPSILON
-                || (self.state.width() - width).abs() > f32::EPSILON
-                || (self.state.viewport() - height).abs() > f32::EPSILON
             {
                 view.width = width;
                 view.height = height;
@@ -1039,6 +820,8 @@ struct BandBody<'a, M> {
     map: &'a dyn Fn(TemplateMessage) -> M,
     tile_width: u32,
     accent: Color,
+    /// Where a table row ends, in body coordinates; infinite in a grid.
+    row_extent: f32,
 }
 
 impl<'a, M> BandBody<'a, M> {
@@ -1049,6 +832,7 @@ impl<'a, M> BandBody<'a, M> {
         map: &'a dyn Fn(TemplateMessage) -> M,
         tile_width: u32,
         accent: Color,
+        row_extent: f32,
     ) -> Self {
         Self {
             content,
@@ -1057,8 +841,33 @@ impl<'a, M> BandBody<'a, M> {
             map,
             tile_width,
             accent,
+            row_extent,
         }
     }
+}
+
+impl<M> BandBody<'_, M> {
+    /// What a press at `position` (body coordinates) hits. Past the last
+    /// column a table row is empty space, so the press clears the
+    /// selection, starts a drag rectangle and opens the folder menu.
+    fn target(&self, position: iced::Point) -> crate::template::RowHit {
+        if position.x >= self.row_extent {
+            return crate::template::RowHit::Void;
+        }
+        hit(
+            self.layout,
+            self.order,
+            position.x,
+            position.y,
+            self.tile_width,
+        )
+    }
+}
+
+/// The pixel widths of a template's columns in a view `available` px wide.
+fn column_widths_of(columns: &[view_model::template::ColumnSpec], available: f32) -> Vec<f32> {
+    let weights: Vec<u16> = columns.iter().map(|column| column.width.get()).collect();
+    crate::template::geometry::column_widths(&weights, available)
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
@@ -1206,6 +1015,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
                             (area.x, area.y),
                             (area.x + area.width, area.y + area.height),
                             self.tile_width,
+                            self.row_extent,
                         );
                         if ids != drag.last {
                             drag.last.clone_from(&ids);
@@ -1222,13 +1032,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 if let Some(position) = cursor.position_in(layout.bounds()) {
-                    let row = hit(
-                        self.layout,
-                        self.order,
-                        position.x,
-                        position.y,
-                        self.tile_width,
-                    );
+                    // Past the last column is empty space: the folder menu.
+                    let row = self.target(position);
                     shell.publish((self.map)(TemplateMessage::ContextPress(row)));
                     shell.capture_event();
                     return;
@@ -1257,13 +1062,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
             let body = tree.state.downcast_mut::<BodyState>();
             let click = mouse::Click::new(position, mouse::Button::Left, body.previous_click);
             body.previous_click = Some(click);
-            let row = hit(
-                self.layout,
-                self.order,
-                position.x,
-                position.y,
-                self.tile_width,
-            );
+            let row = self.target(position);
+            let body = tree.state.downcast_mut::<BodyState>();
             body.drag = Some(Drag {
                 origin: position,
                 current: position,

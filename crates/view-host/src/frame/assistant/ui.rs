@@ -30,7 +30,6 @@ use crate::frame::assistant::{cards, landing, project, screens, timeline};
 use crate::frame::message::FrameMessage;
 use crate::frame::metrics;
 use crate::frame::state::FrameState;
-use crate::frame::toolbar::{self, LabelMode};
 use crate::frame::ui::{BOLD, col, icon_element, px, space};
 use crate::theme;
 
@@ -84,69 +83,18 @@ pub(crate) fn body<'a, M: Clone + 'a>(
     })
 }
 
-/// The Assistant control appended after the View group's Settings control.
-pub(crate) fn toolbar_control<'a>(
-    state: &'a FrameState,
-    assets: &'a Assets,
-    palette: Palette,
-    mode: LabelMode,
-) -> Element<'a, FrameMessage> {
-    let active = state.assistant.open;
-    let color = if active {
-        col(palette, ColorToken::OnSelection)
-    } else {
-        col(palette, ColorToken::Text)
-    };
-    let mut content = vec![icon_element(
-        assets,
-        IconName::Assistant,
-        f32::from(metrics::TOOLBAR_ICON),
-        color,
-    )];
-    if mode == LabelMode::IconAndLabel {
-        content.push(
-            text(toolbar::ASSISTANT_LABEL)
-                .size(px(state, TextSize::Md))
-                .color(color)
-                .into(),
-        );
-    }
-
-    let labelled = mode == LabelMode::IconAndLabel;
-    let button = crate::frame::ui::toolbar_button(
-        content,
-        labelled,
-        palette,
-        active,
-        Some(FrameMessage::Assistant(PanelMessage::Toggle)),
-    );
-
-    iced::widget::tooltip(
-        button,
-        text(toolbar::assistant_tooltip()).size(px(state, TextSize::Sm)),
-        iced::widget::tooltip::Position::Bottom,
-    )
-    .gap(space(SpaceToken::Xs))
-    .padding(space(SpaceToken::Xs))
-    .style(theme::tooltip(palette))
-    .delay(crate::frame::metrics::TOOLTIP_DELAY)
-    .into()
-}
-
 fn panel_element<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
     secret: Option<&'a str>,
 ) -> Element<'a, FrameMessage> {
+    // The same soft edge as the sidebar's, mirrored: the view is on the left.
     let divider = mouse_area(
-        container(
-            rule::vertical(f32::from(metrics::DIVIDER_WIDTH))
-                .style(theme::divider(palette, state.assistant.dragging)),
-        )
-        .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
-        .height(Length::Fill)
-        .align_x(Alignment::Center),
+        container(iced::widget::Space::new())
+            .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
+            .height(Length::Fill)
+            .style(theme::divider(palette, state.assistant.dragging, false)),
     )
     .on_press(FrameMessage::Assistant(PanelMessage::DividerPressed))
     .interaction(mouse::Interaction::ResizingHorizontally);

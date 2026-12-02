@@ -8,6 +8,8 @@ pub const TITLE_BAR_HEIGHT: u16 = 36;
 pub const CAPTION_BUTTON_WIDTH: u16 = 46;
 /// Path-bar height in logical pixels.
 pub const PATH_BAR_HEIGHT: u16 = 42;
+/// Size of the square buttons in the status bar.
+pub const STATUS_BUTTON: u16 = 24;
 /// Status-bar height in logical pixels.
 pub const STATUS_BAR_HEIGHT: u16 = 32;
 /// Minimum window size in logical pixels.

@@ -19,6 +19,7 @@ pub struct Dropdown<'a, M> {
     card: Option<Element<'a, M>>,
     on_dismiss: M,
     gap: f32,
+    above: bool,
 }
 
 impl<'a, M> Dropdown<'a, M> {
@@ -34,7 +35,16 @@ impl<'a, M> Dropdown<'a, M> {
             card,
             on_dismiss,
             gap,
+            above: false,
         }
+    }
+
+    /// Opens the card above the anchor instead, for a control at the bottom
+    /// of the window such as the status bar's.
+    #[must_use]
+    pub fn above(mut self) -> Self {
+        self.above = true;
+        self
     }
 }
 
@@ -175,6 +185,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Dropdown<'a, M> {
             tree: &mut card_tree[0],
             anchor: anchor_bounds,
             gap: self.gap,
+            above: self.above,
             on_dismiss: self.on_dismiss.clone(),
         }));
         Some(match base {
@@ -196,6 +207,7 @@ struct Menu<'a, 'b, M> {
     tree: &'b mut Tree,
     anchor: Rectangle,
     gap: f32,
+    above: bool,
     on_dismiss: M,
 }
 
@@ -212,7 +224,11 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         let x = (self.anchor.x + self.anchor.width - size.width)
             .min(bounds.width - size.width)
             .max(0.0);
-        let y = self.anchor.y + self.anchor.height + self.gap;
+        let y = if self.above {
+            (self.anchor.y - self.gap - size.height).max(0.0)
+        } else {
+            self.anchor.y + self.anchor.height + self.gap
+        };
         node.move_to(Point::new(x, y))
     }
 

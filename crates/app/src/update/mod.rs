@@ -318,6 +318,8 @@ fn handle_request(state: &mut AppState, request: HostRequest) -> Vec<Command> {
         HostRequest::ConfirmDeleteWithoutTrash => operations::confirm_delete_without_trash(state),
         HostRequest::NewFolder => operations::new_folder(state),
         HostRequest::CreateFolder { name } => operations::create_folder(state, &name),
+        HostRequest::NewFile(kind) => operations::new_file(state, kind),
+        HostRequest::CreateFile { name } => operations::create_file(state, &name),
         HostRequest::Rename => operations::rename_request(state),
         HostRequest::SubmitRename { name } => operations::submit_rename(state, &name),
         HostRequest::CancelOperation => {

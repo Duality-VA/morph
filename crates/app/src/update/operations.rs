@@ -462,6 +462,56 @@ pub fn create_folder(state: &mut AppState, name: &str) -> Vec<Command> {
     }]
 }
 
+/// How many numbered names a new file may try before giving up.
+const FILE_ATTEMPTS: u64 = 100;
+
+/// `NewFile` opens the name dialog with the first free name of its kind:
+/// `New text document.txt`, then `New text document (2).txt` and so on.
+/// Names are compared without case, so the suggestion is free on Windows too.
+pub fn new_file(state: &mut AppState, kind: view_host::frame::state::NewFileKind) -> Vec<Command> {
+    let existing: std::collections::HashSet<String> = state
+        .entries
+        .location
+        .iter()
+        .map(|(_, entry)| entry.display_name.to_lowercase())
+        .collect();
+    let (stem, extension) = (kind.stem(), kind.extension());
+    let candidates: Vec<String> = (1..=FILE_ATTEMPTS)
+        .map(|number| {
+            if number == 1 {
+                format!("{stem}{extension}")
+            } else {
+                format!("{stem} ({number}){extension}")
+            }
+        })
+        .filter(|name| !existing.contains(&name.to_lowercase()))
+        .collect();
+    let prefill = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("{stem}{extension}"));
+    state.dialog = Some(PendingDialog::NewFile {
+        candidates,
+        attempt: 0,
+    });
+    apply_host_update(
+        state,
+        HostUpdate::OpenDialog(DialogRequest::NewFile { name: prefill }),
+    )
+}
+
+/// `CreateFile` creates an empty file with the name exactly as given.
+pub fn create_file(state: &mut AppState, name: &str) -> Vec<Command> {
+    let Some(parent) = state.location.clone() else {
+        return apply_host_update(state, HostUpdate::DialogRejected(no_location()));
+    };
+    vec![Command::CreateFile {
+        generation: state.load_generation,
+        parent,
+        name: name.to_owned(),
+    }]
+}
+
 /// A `create_dir` reply (Requirements 18.3 to 18.6).
 pub fn created(
     state: &mut AppState,
@@ -508,17 +558,23 @@ fn retry_new_folder(state: &mut AppState, submitted: &str) -> Vec<Command> {
     let Some(parent) = state.location.clone() else {
         return apply_host_update(state, HostUpdate::DialogRejected(no_location()));
     };
-    let Some(PendingDialog::NewFolder {
-        candidates,
-        attempt,
-    }) = state.dialog.as_ref().cloned()
-    else {
-        return apply_host_update(
-            state,
-            HostUpdate::DialogRejected(EngineError::AlreadyExists { path: parent }),
-        );
+    // A new file walks its own candidates the same way a new folder does.
+    let (candidates, attempt, file) = match state.dialog.as_ref().cloned() {
+        Some(PendingDialog::NewFolder {
+            candidates,
+            attempt,
+        }) => (candidates, attempt, false),
+        Some(PendingDialog::NewFile {
+            candidates,
+            attempt,
+        }) => (candidates, attempt, true),
+        _ => {
+            return apply_host_update(
+                state,
+                HostUpdate::DialogRejected(EngineError::AlreadyExists { path: parent }),
+            );
+        }
     };
-
     let prefilled = candidates
         .get(attempt)
         .is_some_and(|name| name == submitted);
@@ -527,19 +583,30 @@ fn retry_new_folder(state: &mut AppState, submitted: &str) -> Vec<Command> {
         let error = EngineError::AlreadyExists { path: parent };
         return apply_host_update(state, HostUpdate::DialogRejected(error));
     }
-
     let name = candidates[next].clone();
-    state.dialog = Some(PendingDialog::NewFolder {
-        candidates,
-        attempt: next,
-    });
-    vec![Command::CreateDir {
-        generation: state.load_generation,
-        parent,
-        name,
-    }]
+    let generation = state.load_generation;
+    if file {
+        state.dialog = Some(PendingDialog::NewFile {
+            candidates,
+            attempt: next,
+        });
+        vec![Command::CreateFile {
+            generation,
+            parent,
+            name,
+        }]
+    } else {
+        state.dialog = Some(PendingDialog::NewFolder {
+            candidates,
+            attempt: next,
+        });
+        vec![Command::CreateDir {
+            generation,
+            parent,
+            name,
+        }]
+    }
 }
-
 /// `Rename` needs exactly one selected entry (Requirement 18.7).
 pub fn rename_request(state: &mut AppState) -> Vec<Command> {
     if state.selection.len() != 1 {

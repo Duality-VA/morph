@@ -16,6 +16,11 @@ pub enum DialogRequest {
         /// The prefilled name.
         name: String,
     },
+    /// Create an empty file with a prefilled name.
+    NewFile {
+        /// The prefilled name.
+        name: String,
+    },
     /// Rename an entry.
     Rename {
         /// The current name.
@@ -72,6 +77,8 @@ pub enum DialogRequest {
 pub enum Dialog {
     /// The New_Folder_Dialog.
     NewFolder(NameDialog),
+    /// The new-file dialog.
+    NewFile(NameDialog),
     /// The Rename_Dialog.
     Rename(NameDialog),
     /// The Delete_Dialog.
@@ -173,6 +180,12 @@ impl Dialog {
     /// Builds the dialog for a request, cutting delete names to three.
     pub fn from_request(request: DialogRequest) -> Self {
         match request {
+            DialogRequest::NewFile { name } => Self::NewFile(NameDialog {
+                text: name,
+                original: None,
+                error: None,
+                pending: false,
+            }),
             DialogRequest::NewFolder { name } => Self::NewFolder(NameDialog {
                 text: name,
                 original: None,
@@ -236,6 +249,7 @@ impl Dialog {
     pub fn title(&self) -> String {
         match self {
             Self::NewFolder(_) => "New folder".to_owned(),
+            Self::NewFile(_) => "New file".to_owned(),
             Self::Rename(_) => "Rename".to_owned(),
             Self::DeletePermanently(confirm) => delete_title(confirm.count, &confirm.names),
             Self::NoTrash(_) => no_trash_title().to_owned(),
@@ -248,7 +262,7 @@ impl Dialog {
     /// The confirm button's label.
     pub fn confirm_label(&self) -> &'static str {
         match self {
-            Self::NewFolder(_) => "Create",
+            Self::NewFolder(_) | Self::NewFile(_) => "Create",
             Self::Rename(_) => "Rename",
             Self::DeletePermanently(_) | Self::NoTrash(_) => "Delete permanently",
             Self::OpenUri(_) | Self::OpenWith(_) => "Open",
@@ -258,7 +272,10 @@ impl Dialog {
 
     /// Whether this is a name dialog.
     pub fn is_name(&self) -> bool {
-        matches!(self, Self::NewFolder(_) | Self::Rename(_))
+        matches!(
+            self,
+            Self::NewFolder(_) | Self::NewFile(_) | Self::Rename(_)
+        )
     }
 
     /// Whether this is a delete dialog.
@@ -269,7 +286,7 @@ impl Dialog {
     /// The name dialog, when this is one.
     pub fn name(&self) -> Option<&NameDialog> {
         match self {
-            Self::NewFolder(name) | Self::Rename(name) => Some(name),
+            Self::NewFolder(name) | Self::NewFile(name) | Self::Rename(name) => Some(name),
             _ => None,
         }
     }
@@ -277,7 +294,7 @@ impl Dialog {
     /// The name dialog mutably, when this is one.
     pub fn name_mut(&mut self) -> Option<&mut NameDialog> {
         match self {
-            Self::NewFolder(name) | Self::Rename(name) => Some(name),
+            Self::NewFolder(name) | Self::NewFile(name) | Self::Rename(name) => Some(name),
             _ => None,
         }
     }
@@ -285,7 +302,7 @@ impl Dialog {
     /// The pending flag, for every dialog kind.
     pub fn pending(&self) -> bool {
         match self {
-            Self::NewFolder(name) | Self::Rename(name) => name.pending,
+            Self::NewFolder(name) | Self::NewFile(name) | Self::Rename(name) => name.pending,
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => confirm.pending,
             Self::OpenUri(open) => open.pending,
             Self::OpenWith(open) => open.pending,
@@ -296,7 +313,7 @@ impl Dialog {
     /// Sets the inline error on either dialog kind.
     pub fn set_error(&mut self, error: Option<String>) {
         match self {
-            Self::NewFolder(name) | Self::Rename(name) => name.error = error,
+            Self::NewFolder(name) | Self::NewFile(name) | Self::Rename(name) => name.error = error,
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => {
                 confirm.error = error;
             }
@@ -309,7 +326,9 @@ impl Dialog {
     /// Marks the dialog pending or not.
     pub fn set_pending(&mut self, pending: bool) {
         match self {
-            Self::NewFolder(name) | Self::Rename(name) => name.pending = pending,
+            Self::NewFolder(name) | Self::NewFile(name) | Self::Rename(name) => {
+                name.pending = pending
+            }
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => {
                 confirm.pending = pending;
             }
@@ -327,7 +346,9 @@ pub fn confirm_enabled(dialog: &Dialog) -> bool {
     }
 
     match dialog {
-        Dialog::NewFolder(name) | Dialog::Rename(name) => !name.text.trim().is_empty(),
+        Dialog::NewFolder(name) | Dialog::NewFile(name) | Dialog::Rename(name) => {
+            !name.text.trim().is_empty()
+        }
         Dialog::DeletePermanently(_)
         | Dialog::NoTrash(_)
         | Dialog::OpenUri(_)

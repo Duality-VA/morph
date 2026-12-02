@@ -170,6 +170,13 @@ pub enum PendingDialog {
         /// How many have been tried.
         attempt: usize,
     },
+    /// The new-file dialog and the candidate names it walks, as for a folder.
+    NewFile {
+        /// The candidate names, in order.
+        candidates: Vec<String>,
+        /// How many have been tried.
+        attempt: usize,
+    },
     /// The Rename dialog.
     Rename {
         /// The entry being renamed.

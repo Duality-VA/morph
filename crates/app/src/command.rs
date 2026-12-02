@@ -166,6 +166,16 @@ pub enum Command {
         /// The name, already trimmed by the frame and never normalised here.
         name: String,
     },
+    /// Create one empty file with the name exactly as given; an existing
+    /// entry of that name is never replaced.
+    CreateFile {
+        /// The load generation the request belongs to.
+        generation: u64,
+        /// The folder to create inside.
+        parent: VfsPath,
+        /// The name, already trimmed by the frame.
+        name: String,
+    },
     /// Rename one entry (Requirement 18.8).
     Rename {
         /// The load generation the request belongs to.
@@ -929,6 +939,25 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
         } => {
             ctx.handle.spawn(async move {
                 let result = ctx.vfs.create_dir(&parent, &name).await;
+                let _ = sink.send(Msg::Reply(Reply::Created {
+                    generation,
+                    name,
+                    result,
+                }));
+            });
+        }
+        // The reply is the same one a new folder gets, so the dialog, the
+        // retry with the next free name and selecting the result are shared.
+        Command::CreateFile {
+            generation,
+            parent,
+            name,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = ctx
+                    .vfs
+                    .write_file(&parent, &name, &[], engine_core::WriteMode::CreateNew)
+                    .await;
                 let _ = sink.send(Msg::Reply(Reply::Created {
                     generation,
                     name,

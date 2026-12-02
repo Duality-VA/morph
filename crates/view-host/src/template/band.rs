@@ -279,7 +279,8 @@ pub fn hit(
 ///
 /// `top..bottom` and `left..right` are in the body's content coordinates,
 /// the same space [`hit`] uses. A table or tree row spans the full width, so
-/// only its vertical extent matters; a tile counts when its column overlaps
+/// only its vertical extent and `row_extent`, where its last column ends,
+/// matter; a tile counts when its column overlaps
 /// the rectangle horizontally. Group_Headers are never selected.
 pub fn entries_in(
     layout: &BandLayout,
@@ -287,6 +288,7 @@ pub fn entries_in(
     (left, top): (f32, f32),
     (right, bottom): (f32, f32),
     tile_width: u32,
+    row_extent: f32,
 ) -> Vec<SessionId> {
     let mut ids = Vec::new();
     if !(top.is_finite() && bottom.is_finite() && left.is_finite() && right.is_finite()) {
@@ -306,7 +308,8 @@ pub fn entries_in(
             break;
         }
         match layout.band(index) {
-            Some(Band::Row { row }) => {
+            // A row counts only when the rectangle reaches its columns.
+            Some(Band::Row { row }) if left < row_extent => {
                 if let Some(Row::Entry { id, .. }) = order.rows.get(row) {
                     ids.push(id.clone());
                 }

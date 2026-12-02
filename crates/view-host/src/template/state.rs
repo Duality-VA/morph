@@ -56,6 +56,8 @@ impl TemplateState {
                 x: self.context_at.0,
                 y: self.context_at.1,
                 on_entry,
+                new_open: false,
+                pending: None,
             },
         ))
     }
@@ -287,11 +289,14 @@ impl TemplateState {
                 )));
                 outputs.push(self.context_menu(false));
             }
-            TemplateMessage::ContextPress(row) => match row {
-                crate::template::RowHit::Entry(id) if self.display.entry_ids.contains(&id) => {
-                    // Right-clicking inside the selection keeps it, so a
-                    // group can be cut or copied; outside it, the entry
-                    // becomes the selection.
+            // A right-click on any row opens the item menu (open, cut, copy,
+            // paste, rename, delete) for that row, selecting it first when it
+            // is not already selected. Only below the rows does the folder
+            // menu that `ContextAt` opened (new folder, refresh) stay.
+            TemplateMessage::ContextPress(row) => {
+                if let crate::template::RowHit::Entry(id) = row
+                    && self.display.entry_ids.contains(&id)
+                {
                     if !selection.contains(&id) {
                         push_if_changed(
                             &mut outputs,
@@ -305,16 +310,7 @@ impl TemplateState {
                     }
                     outputs.push(self.context_menu(true));
                 }
-                crate::template::RowHit::Void => {
-                    push_if_changed(
-                        &mut outputs,
-                        selection,
-                        &self.display.entry_ids,
-                        Gesture::Clear,
-                    );
-                }
-                _ => {}
-            },
+            }
             TemplateMessage::PointerDown => {
                 self.type_ahead.clear();
                 outputs.push(TemplateOutput::Frame(FrameMessage::RegionPressed(

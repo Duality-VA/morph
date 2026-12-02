@@ -220,9 +220,27 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.context_menu = Some(menu);
             Vec::new()
         }
+        // "New" only opens its submenu; every other item runs and closes.
+        // A click on "New" opens its submenu at once, without the delay.
+        FrameMessage::ContextChosen(crate::frame::state::ContextItem::New) => {
+            if let Some(menu) = state.context_menu.as_mut() {
+                menu.new_open = true;
+                menu.pending = None;
+            }
+            Vec::new()
+        }
         FrameMessage::ContextChosen(item) => {
             state.context_menu = None;
             context_command(state, item)
+        }
+        // Hovering only schedules the change; `Tick` carries it out, and a
+        // hover that returns to the current state cancels it.
+        FrameMessage::ContextSubmenu(open) => {
+            if let Some(menu) = state.context_menu.as_mut() {
+                menu.pending = (open != menu.new_open)
+                    .then_some(crate::frame::state::SubmenuChange { open, since: None });
+            }
+            Vec::new()
         }
         FrameMessage::ConsumePress => Vec::new(),
         FrameMessage::CancelOperation => {
@@ -266,6 +284,25 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             if state.assistant.chat.running {
                 let chat = &mut state.assistant.chat;
                 chat.anim = chat.anim.wrapping_add(1);
+            }
+            if let Some(menu) = state.context_menu.as_mut()
+                && let Some(change) = menu.pending.as_mut()
+            {
+                use crate::frame::state::SubmenuChange;
+                match change.since {
+                    None => change.since = Some(now),
+                    Some(since) => {
+                        let delay = if change.open {
+                            SubmenuChange::OPEN_DELAY
+                        } else {
+                            SubmenuChange::CLOSE_DELAY
+                        };
+                        if now.saturating_duration_since(since) >= delay {
+                            menu.new_open = change.open;
+                            menu.pending = None;
+                        }
+                    }
+                }
             }
             Vec::new()
         }
@@ -314,6 +351,12 @@ fn reduce_dialog(state: &mut FrameState, message: DialogMessage) -> Vec<Effect> 
                         name: name.text.trim().to_owned(),
                     }
                 }
+                Dialog::NewFile(name) => {
+                    name.pending = true;
+                    HostRequest::CreateFile {
+                        name: name.text.trim().to_owned(),
+                    }
+                }
                 Dialog::Rename(name) => {
                     name.pending = true;
                     HostRequest::SubmitRename {
@@ -354,6 +397,11 @@ fn open_dialog(state: &mut FrameState, request: dialog::DialogRequest) -> Vec<Ef
     let selection = match &request {
         dialog::DialogRequest::NewFolder { name } => {
             Some(dialog::grapheme_range(name, 0..name.len()))
+        }
+        // Like a rename: the name is selected, the extension is kept.
+        dialog::DialogRequest::NewFile { name } => {
+            let range = dialog::stem_range(name, false);
+            Some(dialog::grapheme_range(name, range))
         }
         dialog::DialogRequest::Rename { name, is_folder } => {
             let range = dialog::stem_range(name, *is_folder);
@@ -696,7 +744,12 @@ fn context_command(state: &mut FrameState, item: crate::frame::state::ContextIte
         ContextItem::Paste => action(state, ToolbarControl::Paste, HostRequest::Paste),
         ContextItem::Rename => action(state, ToolbarControl::Rename, HostRequest::Rename),
         ContextItem::Delete => action(state, ToolbarControl::Delete, HostRequest::Trash),
+        ContextItem::New => Vec::new(),
         ContextItem::NewFolder => action(state, ToolbarControl::NewFolder, HostRequest::NewFolder),
+        // A file needs the same writable folder a new folder does.
+        ContextItem::NewFile(kind) => {
+            action(state, ToolbarControl::NewFolder, HostRequest::NewFile(kind))
+        }
         ContextItem::Refresh => action(state, ToolbarControl::Refresh, HostRequest::Refresh),
         ContextItem::ToggleHidden => toggle_hidden(state),
         ContextItem::SelectAll => vec![Effect::Request(HostRequest::SelectAll)],

@@ -63,19 +63,6 @@ pub fn view<'a, M: Clone + 'a>(
     view_area: Element<'a, M>,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
 ) -> Element<'a, M> {
-    view_with_secret(state, assets, view_area, map, None)
-}
-
-/// Builds the whole window, with the Shell's secret draft available only to
-/// the revealed Setup key field. The value is borrowed for this render and is
-/// never copied into [`FrameState`].
-pub fn view_with_secret<'a, M: Clone + 'a>(
-    state: &'a FrameState,
-    assets: &'a Assets,
-    view_area: Element<'a, M>,
-    map: impl Fn(FrameMessage) -> M + Clone + 'a,
-    secret: Option<&'a str>,
-) -> Element<'a, M> {
     let palette = palette(state, assets);
     let corner = window_corner(state);
     // The window is transparent, so any widget that paints no background
@@ -110,14 +97,6 @@ fn frame_content<'a, M: Clone + 'a>(
     })
     .width(Length::Fill)
     .height(Length::Fixed(f32::from(metrics::TOOLBAR_HEIGHT)))
-    .into();
-
-    let path_map = map.clone();
-    let path_bar: Element<'a, M> = Responsive::new(move |size| {
-        path_bar_view(state, assets, palette, size.width).map(path_map.clone())
-    })
-    .width(Length::Fill)
-    .height(Length::Fixed(f32::from(metrics::PATH_BAR_HEIGHT)))
     .into();
 
     let sidebar = sidebar_view(state, assets, palette).map(map.clone());
@@ -159,7 +138,6 @@ fn frame_content<'a, M: Clone + 'a>(
         assets,
         view_region.into(),
         notifications,
-        secret,
         palette,
         map.clone(),
     );
@@ -170,7 +148,7 @@ fn frame_content<'a, M: Clone + 'a>(
 
     let title_bar = title_bar_view(state, assets, palette).map(map.clone());
 
-    let base: Element<'a, M> = column![title_bar, toolbar, path_bar, body, status_bar]
+    let base: Element<'a, M> = column![title_bar, toolbar, body, status_bar]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -202,6 +180,8 @@ fn frame_content<'a, M: Clone + 'a>(
 const MENU_ROW: f32 = 28.0;
 /// Height of one context-menu separator, its margins included.
 const MENU_SEPARATOR: f32 = 9.0;
+/// Height of the context menu's row of icon buttons.
+const MENU_BAR: f32 = 52.0;
 /// Width of the context menu.
 const MENU_WIDTH: f32 = 230.0;
 
@@ -214,7 +194,27 @@ enum MenuLine {
         shortcut: Option<&'static str>,
         enabled: bool,
     },
+    /// A row that opens a submenu; drawn with a chevron instead of a shortcut.
+    Submenu {
+        item: crate::frame::state::ContextItem,
+        icon: IconName,
+        label: &'static str,
+        enabled: bool,
+    },
     Separator,
+    /// The quick-action buttons across the top, icon over label, as in the
+    /// Windows 11 menu.
+    Bar(Vec<MenuLine>),
+}
+
+impl MenuLine {
+    fn height(&self) -> f32 {
+        match self {
+            Self::Item { .. } | Self::Submenu { .. } => MENU_ROW,
+            Self::Separator => MENU_SEPARATOR,
+            Self::Bar(_) => MENU_BAR,
+        }
+    }
 }
 
 /// The lines of the menu for an entry or for empty space.
@@ -232,6 +232,34 @@ fn context_lines(state: &FrameState, on_entry: bool) -> Vec<MenuLine> {
     };
     if on_entry {
         vec![
+            MenuLine::Bar(vec![
+                control(ContextItem::Cut, ToolbarControl::Cut, IconName::Cut, "Cut"),
+                control(
+                    ContextItem::Copy,
+                    ToolbarControl::Copy,
+                    IconName::Copy,
+                    "Copy",
+                ),
+                control(
+                    ContextItem::Paste,
+                    ToolbarControl::Paste,
+                    IconName::Paste,
+                    "Paste",
+                ),
+                control(
+                    ContextItem::Rename,
+                    ToolbarControl::Rename,
+                    IconName::Rename,
+                    "Rename",
+                ),
+                control(
+                    ContextItem::Delete,
+                    ToolbarControl::Delete,
+                    IconName::Trash,
+                    "Delete",
+                ),
+            ]),
+            MenuLine::Separator,
             MenuLine::Item {
                 item: ContextItem::Open,
                 icon: IconName::FolderOpen,
@@ -239,33 +267,6 @@ fn context_lines(state: &FrameState, on_entry: bool) -> Vec<MenuLine> {
                 shortcut: Some("Enter"),
                 enabled: state.pane.selection.count >= 1,
             },
-            MenuLine::Separator,
-            control(ContextItem::Cut, ToolbarControl::Cut, IconName::Cut, "Cut"),
-            control(
-                ContextItem::Copy,
-                ToolbarControl::Copy,
-                IconName::Copy,
-                "Copy",
-            ),
-            control(
-                ContextItem::Paste,
-                ToolbarControl::Paste,
-                IconName::Paste,
-                "Paste",
-            ),
-            MenuLine::Separator,
-            control(
-                ContextItem::Rename,
-                ToolbarControl::Rename,
-                IconName::Rename,
-                "Rename",
-            ),
-            control(
-                ContextItem::Delete,
-                ToolbarControl::Delete,
-                IconName::Trash,
-                "Delete",
-            ),
         ]
     } else {
         let hidden_label = if state.settings.show_hidden {
@@ -278,12 +279,12 @@ fn context_lines(state: &FrameState, on_entry: bool) -> Vec<MenuLine> {
             .find(|binding| binding.command == crate::frame::keymap::FrameCommand::SelectAll)
             .map(|binding| binding.label);
         vec![
-            control(
-                ContextItem::NewFolder,
-                ToolbarControl::NewFolder,
-                IconName::NewFolder,
-                "New folder",
-            ),
+            MenuLine::Submenu {
+                item: ContextItem::New,
+                icon: IconName::File,
+                label: "New",
+                enabled: toolbar::is_enabled(ToolbarControl::NewFolder, state),
+            },
             control(
                 ContextItem::Paste,
                 ToolbarControl::Paste,
@@ -319,9 +320,221 @@ fn context_lines(state: &FrameState, on_entry: bool) -> Vec<MenuLine> {
     }
 }
 
+/// The lines of the "New" submenu: a folder, then each kind of empty file.
+fn new_lines(state: &FrameState) -> Vec<MenuLine> {
+    use crate::frame::state::{ContextItem, NewFileKind};
+    let enabled = toolbar::is_enabled(ToolbarControl::NewFolder, state);
+    let mut lines = vec![
+        MenuLine::Item {
+            item: ContextItem::NewFolder,
+            icon: IconName::NewFolder,
+            label: "Folder",
+            shortcut: toolbar::shortcut(ToolbarControl::NewFolder),
+            enabled,
+        },
+        MenuLine::Separator,
+    ];
+    lines.extend(NewFileKind::ALL.into_iter().map(|kind| MenuLine::Item {
+        item: ContextItem::NewFile(kind),
+        icon: match kind {
+            NewFileKind::Blank => IconName::File,
+            NewFileKind::Text => IconName::Text,
+            NewFileKind::Markdown => IconName::Document,
+        },
+        label: kind.label(),
+        shortcut: None,
+        enabled,
+    }));
+    lines
+}
+
+/// Draws menu lines into a card `width` wide.
+///
+/// `is_submenu` is true for the "New" submenu's own card: hovering its rows
+/// must keep it open, while hovering the main card's other rows closes it.
+fn menu_card<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    lines: Vec<MenuLine>,
+    width: f32,
+    submenu_open: bool,
+    is_submenu: bool,
+) -> Element<'a, FrameMessage> {
+    let pad = space(SpaceToken::Xs);
+    let ink_for = |enabled: bool| {
+        if enabled {
+            col(palette, ColorToken::Text)
+        } else {
+            theme::disabled(col(palette, ColorToken::TextMuted))
+        }
+    };
+    let list_row = move |icon: IconName,
+                         label: &'static str,
+                         trailing: Option<Element<'a, FrameMessage>>,
+                         enabled: bool,
+                         active: bool,
+                         message: FrameMessage| {
+        let ink = ink_for(enabled);
+        let muted = if enabled {
+            col(palette, ColorToken::TextMuted)
+        } else {
+            ink
+        };
+        let mut parts: Vec<Element<'a, FrameMessage>> = vec![
+            icon_element(assets, icon, f32::from(metrics::POPOVER_ICON), muted),
+            text(label)
+                .size(px(state, TextSize::Sm))
+                .color(ink)
+                .width(Length::Fill)
+                .into(),
+        ];
+        parts.extend(trailing);
+        button(
+            container(
+                row(parts)
+                    .spacing(space(SpaceToken::Sm))
+                    .align_y(Alignment::Center),
+            )
+            .center_y(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(MENU_ROW))
+        .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+        .style(theme::toolbar_button(palette, active))
+        .on_press_maybe(enabled.then_some(message))
+    };
+    let rows = lines.into_iter().map(|line| -> Element<'a, FrameMessage> {
+        match line {
+            MenuLine::Bar(items) => {
+                let buttons = items.into_iter().filter_map(|line| match line {
+                    MenuLine::Item {
+                        item,
+                        icon,
+                        label,
+                        enabled,
+                        ..
+                    } => {
+                        let ink = ink_for(enabled);
+                        let face = column![
+                            icon_element(assets, icon, f32::from(metrics::TOOLBAR_ICON), ink),
+                            text(label).size(px(state, TextSize::Xs)).color(ink),
+                        ]
+                        .spacing(space(SpaceToken::Xs))
+                        .align_x(Alignment::Center);
+                        Some(Element::from(
+                            button(container(face).center(Length::Fill))
+                                .width(Length::Fill)
+                                .height(Length::Fixed(MENU_BAR))
+                                .padding(Padding::from(0))
+                                .style(theme::toolbar_button(palette, false))
+                                .on_press_maybe(
+                                    enabled.then_some(FrameMessage::ContextChosen(item)),
+                                ),
+                        ))
+                    }
+                    _ => None,
+                });
+                row(buttons).spacing(2.0).width(Length::Fill).into()
+            }
+            MenuLine::Separator => {
+                container(rule::horizontal(1.0).style(theme::separator(palette)))
+                    .padding(Padding::from([4.0, 0.0]))
+                    .into()
+            }
+            // Hovering another row of the main card closes the submenu;
+            // hovering a row of the submenu itself keeps it open.
+            MenuLine::Item {
+                item,
+                icon,
+                label,
+                shortcut,
+                enabled,
+            } => {
+                let trailing = shortcut.map(|shortcut| {
+                    Element::from(
+                        text(shortcut)
+                            .size(px(state, TextSize::Xs))
+                            .color(col(palette, ColorToken::TextMuted)),
+                    )
+                });
+                mouse_area(list_row(
+                    icon,
+                    label,
+                    trailing,
+                    enabled,
+                    false,
+                    FrameMessage::ContextChosen(item),
+                ))
+                .on_enter(FrameMessage::ContextSubmenu(is_submenu))
+                .into()
+            }
+            // Hovering or pressing it opens the submenu, as in Windows.
+            MenuLine::Submenu {
+                item,
+                icon,
+                label,
+                enabled,
+            } => {
+                // The chevron takes the accent while its submenu is open, so
+                // the two cards read as one.
+                let chevron = icon_element(
+                    assets,
+                    IconName::ChevronRight,
+                    f32::from(metrics::CRUMB_SEPARATOR_ICON),
+                    col(
+                        palette,
+                        if submenu_open {
+                            ColorToken::Accent
+                        } else {
+                            ColorToken::TextMuted
+                        },
+                    ),
+                );
+                let row = list_row(
+                    icon,
+                    label,
+                    Some(chevron),
+                    enabled,
+                    submenu_open,
+                    FrameMessage::ContextChosen(item),
+                );
+                if enabled {
+                    mouse_area(row)
+                        .on_enter(FrameMessage::ContextSubmenu(true))
+                        .into()
+                } else {
+                    row.into()
+                }
+            }
+        }
+    });
+    let card = container(column(rows).width(Length::Fill))
+        .width(Length::Fixed(width))
+        .padding(pad)
+        .style(theme::popover(palette));
+    // Presses on the card must not reach the dismiss layer beneath it. The
+    // submenu card also stays open while the pointer is anywhere on it, its
+    // padding and separators included.
+    let card = mouse_area(card)
+        .on_press(FrameMessage::ConsumePress)
+        .on_right_press(FrameMessage::ConsumePress);
+    if is_submenu {
+        card.on_enter(FrameMessage::ContextSubmenu(true)).into()
+    } else {
+        card.into()
+    }
+}
+
+/// Width of the "New" submenu.
+const SUBMENU_WIDTH: f32 = 200.0;
+/// Space between the context menu and its submenu.
+const SUBMENU_GAP: f32 = 4.0;
+
 /// The right-click menu over the whole window: a click anywhere outside the
-/// card closes it, and the card opens at the pointer, flipped up or left
-/// when it would run off the window.
+/// cards closes it, and the card opens at the pointer, flipped up or left
+/// when it would run off the window. The "New" submenu opens beside its row,
+/// on the left instead when there is no room on the right.
 fn context_menu_layer<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
@@ -333,15 +546,16 @@ fn context_menu_layer<'a>(
     Responsive::new(move |size| {
         let lines = context_lines(state, menu.on_entry);
         let pad = space(SpaceToken::Xs);
-        let height = lines
-            .iter()
-            .map(|line| match line {
-                MenuLine::Item { .. } => MENU_ROW,
-                MenuLine::Separator => MENU_SEPARATOR,
-            })
-            .sum::<f32>()
-            + 2.0 * pad
-            + 2.0;
+        let card_height =
+            |lines: &[MenuLine]| lines.iter().map(MenuLine::height).sum::<f32>() + 2.0 * pad + 2.0;
+        let height = card_height(&lines);
+        // Where the "New" row sits inside the card, for the submenu.
+        let new_row_top = pad
+            + lines
+                .iter()
+                .take_while(|line| !matches!(line, MenuLine::Submenu { .. }))
+                .map(MenuLine::height)
+                .sum::<f32>();
         let (x, y) = (f32::from(menu.x), f32::from(menu.y));
         let left = if x + MENU_WIDTH > size.width {
             (x - MENU_WIDTH).max(0.0)
@@ -354,81 +568,58 @@ fn context_menu_layer<'a>(
             y
         };
 
-        let rows = lines.into_iter().map(|line| match line {
-            MenuLine::Separator => {
-                container(rule::horizontal(1.0).style(theme::separator(palette)))
-                    .padding(Padding::from([4.0, 0.0]))
-                    .into()
-            }
-            MenuLine::Item {
-                item,
-                icon,
-                label,
-                shortcut,
-                enabled,
-            } => {
-                let ink = if enabled {
-                    col(palette, ColorToken::Text)
-                } else {
-                    theme::disabled(col(palette, ColorToken::TextMuted))
-                };
-                let muted = if enabled {
-                    col(palette, ColorToken::TextMuted)
-                } else {
-                    ink
-                };
-                let mut parts: Vec<Element<'a, FrameMessage>> = vec![
-                    icon_element(assets, icon, f32::from(metrics::POPOVER_ICON), muted),
-                    text(label)
-                        .size(px(state, TextSize::Sm))
-                        .color(ink)
-                        .width(Length::Fill)
-                        .into(),
-                ];
-                if let Some(shortcut) = shortcut {
-                    parts.push(
-                        text(shortcut)
-                            .size(px(state, TextSize::Xs))
-                            .color(muted)
-                            .into(),
-                    );
-                }
-                button(
-                    container(
-                        row(parts)
-                            .spacing(space(SpaceToken::Sm))
-                            .align_y(Alignment::Center),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .width(Length::Fill)
-                .height(Length::Fixed(MENU_ROW))
-                .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
-                .style(theme::toolbar_button(palette, false))
-                .on_press_maybe(enabled.then_some(FrameMessage::ContextChosen(item)))
-                .into()
-            }
-        });
-        let card = container(column(rows).width(Length::Fill))
-            .width(Length::Fixed(MENU_WIDTH))
-            .padding(pad)
-            .style(theme::popover(palette));
-        // Presses on the card must not reach the dismiss layer beneath it.
-        let card = mouse_area(card)
-            .on_press(FrameMessage::ConsumePress)
-            .on_right_press(FrameMessage::ConsumePress);
-        let placed = container(card).padding(Padding::default().left(left).top(top));
-        let dismiss = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-            .on_press(FrameMessage::ClosePopover)
-            .on_right_press(FrameMessage::ClosePopover);
-        stack(vec![dismiss.into(), placed.into()])
+        let card = menu_card(
+            state,
+            assets,
+            palette,
+            lines,
+            MENU_WIDTH,
+            menu.new_open,
+            false,
+        );
+        let mut layers: Vec<Element<'a, FrameMessage>> = vec![
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(FrameMessage::ClosePopover)
+                .on_right_press(FrameMessage::ClosePopover)
+                .into(),
+            container(card)
+                .padding(Padding::default().left(left).top(top))
+                .into(),
+        ];
+        if menu.new_open && !menu.on_entry {
+            let sub_lines = new_lines(state);
+            let sub_height = card_height(&sub_lines);
+            // A small gap keeps the two cards' borders and shadows apart,
+            // and the submenu's first row sits level with "New".
+            let sub_left = if left + MENU_WIDTH + SUBMENU_GAP + SUBMENU_WIDTH > size.width {
+                (left - SUBMENU_GAP - SUBMENU_WIDTH).max(0.0)
+            } else {
+                left + MENU_WIDTH + SUBMENU_GAP
+            };
+            let sub_top = (top + new_row_top - pad)
+                .min(size.height - sub_height)
+                .max(0.0);
+            layers.push(
+                container(menu_card(
+                    state,
+                    assets,
+                    palette,
+                    sub_lines,
+                    SUBMENU_WIDTH,
+                    false,
+                    true,
+                ))
+                .padding(Padding::default().left(sub_left).top(sub_top))
+                .into(),
+            );
+        }
+        stack(layers)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
     })
     .into()
 }
-
 fn palette(state: &FrameState, assets: &Assets) -> Palette {
     match state.settings.theme.resolve(state.system_mode) {
         ThemeMode::Light => assets.light,
@@ -607,27 +798,32 @@ fn toolbar_view<'a>(
     palette: Palette,
     available_width: f32,
 ) -> Element<'a, FrameMessage> {
+    // One row: navigation, the breadcrumbs (or the address or search field)
+    // filling the middle, then the view controls. Creating, clipboard and
+    // organising commands live in the context menu and their shortcuts.
     let mode = toolbar::label_mode(available_width, state.settings.font_scale);
-    let mut children = Vec::with_capacity(ToolbarControl::ALL.len() * 2);
-    let mut group: Option<ToolbarGroup> = None;
-
-    for control in ToolbarControl::ALL {
-        let next = control.group();
-        match group {
-            None => {}
-            Some(previous) if previous == next => {}
-            Some(_) if next == ToolbarGroup::View => {
-                children.push(Space::new().width(Length::Fill).into());
-            }
-            Some(_) => children.push(toolbar_separator(palette)),
+    let mut children: Vec<Element<'a, FrameMessage>> =
+        Vec::with_capacity(ToolbarControl::SHOWN.len() + 2);
+    for control in ToolbarControl::SHOWN {
+        if control.group() == ToolbarGroup::Navigation {
+            children.push(toolbar_control(state, assets, palette, mode, control));
         }
-        group = Some(next);
-        children.push(toolbar_control(state, assets, palette, mode, control));
     }
-    children.push(crate::frame::assistant::ui::toolbar_control(
-        state, assets, palette, mode,
-    ));
-
+    children.push(
+        container(
+            Responsive::new(move |size| path_field(state, assets, palette, size.width))
+                .width(Length::Fill)
+                .height(Length::Fixed(f32::from(metrics::FIELD_HEIGHT))),
+        )
+        .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+        .width(Length::Fill)
+        .into(),
+    );
+    for control in ToolbarControl::SHOWN {
+        if control.group() == ToolbarGroup::View {
+            children.push(toolbar_control(state, assets, palette, mode, control));
+        }
+    }
     container(
         row(children)
             .width(Length::Fill)
@@ -679,19 +875,6 @@ pub(crate) fn toolbar_button<'a>(
             .width(Length::Fixed(f32::from(metrics::TOOLBAR_BUTTON)))
             .into()
     }
-}
-
-fn toolbar_separator<'a>(palette: Palette) -> Element<'a, FrameMessage> {
-    container(
-        rule::vertical(f32::from(metrics::TOOLBAR_SEPARATOR_WIDTH))
-            .style(theme::separator(palette)),
-    )
-    .height(Length::Fixed(f32::from(metrics::TOOLBAR_SEPARATOR_HEIGHT)))
-    .padding(Padding::from([
-        0.0,
-        f32::from(metrics::TOOLBAR_SEPARATOR_MARGIN),
-    ]))
-    .into()
 }
 
 fn toolbar_control<'a>(
@@ -793,7 +976,9 @@ fn toolbar_control<'a>(
     .into()
 }
 
-fn path_bar_view<'a>(
+/// The breadcrumbs, or the address editor or search field in their place,
+/// sized to the space the toolbar leaves them.
+fn path_field<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
@@ -855,30 +1040,13 @@ fn path_bar_view<'a>(
     } else {
         row![path_content, Space::new().width(Length::Fill)]
     };
-    let blank = mouse_area(
+    mouse_area(
         path_row
             .width(Length::Fill)
             .height(Length::Fill)
             .align_y(Alignment::Center),
     )
-    .on_press(FrameMessage::PathBarBlankPressed);
-
-    container(
-        row![blank]
-            .width(Length::Fill)
-            // Same side inset as the toolbar, so the first crumb lines up
-            // with the Back button above it.
-            .padding(Padding::from([
-                space(SpaceToken::Xs),
-                space(SpaceToken::Sm),
-            ]))
-            .height(Length::Fixed(f32::from(metrics::PATH_BAR_HEIGHT)))
-            .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    // No focus ring around the bar: the path editor and the filter show their
-    // own focus, and a frame around both reads as a box.
-    .style(panel(palette, ColorToken::Surface))
+    .on_press(FrameMessage::PathBarBlankPressed)
     .into()
 }
 
@@ -898,7 +1066,7 @@ fn crumb_row<'a>(
         .iter()
         .map(|crumb| estimate_crumb_width(crumb, text_size as u16))
         .collect::<Vec<_>>();
-    let available = (available_width - 2.0 * space(SpaceToken::Sm)).max(160.0);
+    let available = available_width.max(160.0);
     let collapsed = collapse(
         &widths,
         available,
@@ -1378,19 +1546,23 @@ fn place_icon(kind: PlaceKind) -> IconName {
 /// The sidebar's edge. Dragging it resizes the sidebar, and dragging it far
 /// enough left collapses it to the icon rail (see `sidebar_snap_point`).
 fn divider_view<'a>(dragging: bool, palette: Palette) -> Element<'a, FrameMessage> {
+    // No drawn line: the whole handle is a soft blend from the sidebar's
+    // colour into the view's (see `theme::divider`).
     mouse_area(
-        container(
-            rule::vertical(f32::from(metrics::DIVIDER_WIDTH))
-                .style(theme::divider(palette, dragging)),
-        )
-        .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
-        .height(Length::Fill)
-        .align_x(Alignment::Center),
+        container(Space::new())
+            .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
+            .height(Length::Fill)
+            .style(theme::divider(palette, dragging, true)),
     )
     .on_press(FrameMessage::DividerPressed)
     .interaction(mouse::Interaction::ResizingHorizontally)
     .into()
 }
+/// Line height for status-bar text. The default 1.3 adds space below the
+/// letters, so a centred text box puts them lower than the centred icon
+/// buttons beside them; 1.0 centres the letters themselves.
+const STATUS_LINE: iced::widget::text::LineHeight = iced::widget::text::LineHeight::Relative(1.0);
+
 /// The status bar: muted text only, no icons, chips or dividers.
 ///
 /// Left: how many items the folder shows and, when something is selected, how
@@ -1399,14 +1571,22 @@ fn divider_view<'a>(dragging: bool, palette: Palette) -> Element<'a, FrameMessag
 /// updating. The height is fixed, so a changing selection never moves the bar.
 fn status_view<'a>(
     state: &'a FrameState,
-    _assets: &'a Assets,
+    assets: &'a Assets,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
     let size = px(state, TextSize::Sm);
     let muted = col(palette, ColorToken::TextMuted);
     let warning = col(palette, ColorToken::Warning);
 
-    let mut bar: Vec<Element<'a, FrameMessage>> = Vec::new();
+    // Settings in the bottom-left corner, before the item count.
+    let mut bar: Vec<Element<'a, FrameMessage>> = vec![status_menu_button(
+        state,
+        assets,
+        palette,
+        IconName::Settings,
+        ToolbarControl::Settings,
+        Popover::Settings,
+    )];
     if state.pane.location.is_some() {
         bar.push(
             text(status::listing_text(
@@ -1414,6 +1594,7 @@ fn status_view<'a>(
                 !state.pane.filter.is_empty(),
             ))
             .size(size)
+            .line_height(STATUS_LINE)
             .color(muted)
             .into(),
         );
@@ -1421,7 +1602,13 @@ fn status_view<'a>(
     if let Some(selection) =
         status::selection_text(&state.pane.selection, state.pane.folder_size.as_ref())
     {
-        bar.push(text(selection).size(size).color(muted).into());
+        bar.push(
+            text(selection)
+                .size(size)
+                .line_height(STATUS_LINE)
+                .color(muted)
+                .into(),
+        );
     }
     bar.push(Space::new().width(Length::Fill).into());
 
@@ -1429,6 +1616,7 @@ fn status_view<'a>(
         bar.push(
             text(status::operation_text(operation, state.queued_operations))
                 .size(size)
+                .line_height(STATUS_LINE)
                 .color(muted)
                 .into(),
         );
@@ -1441,54 +1629,94 @@ fn status_view<'a>(
         );
         bar.push(
             container(
-                button(text("Cancel").size(size).color(muted))
-                    .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-                    .style(theme::toolbar_button(palette, false))
-                    .on_press(FrameMessage::CancelOperation),
+                button(
+                    text("Cancel")
+                        .size(size)
+                        .line_height(STATUS_LINE)
+                        .color(muted),
+                )
+                .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+                .style(theme::toolbar_button(palette, false))
+                .on_press(FrameMessage::CancelOperation),
             )
             .id(widget::Id::new(CANCEL_OPERATION_ID))
             .into(),
         );
     }
-    if let Some(note) = &state.status_note {
-        bar.push(text(note.text.clone()).size(size).color(muted).into());
-    }
-
-    if let Some(scrape) = &state.scrape
-        && let Some(text_value) = status::scrape_text(scrape)
-    {
-        bar.push(text(text_value).size(size).color(muted).into());
-    }
-
     if let Some(issues) = status::issues_text(state.plugin_issues) {
         bar.push(
-            button(text(issues).size(size).color(warning))
-                .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-                .style(theme::issues_badge(palette))
-                .on_press(FrameMessage::OpenDiagnostics)
-                .into(),
+            button(
+                text(issues)
+                    .size(size)
+                    .line_height(STATUS_LINE)
+                    .color(warning),
+            )
+            .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
+            .style(theme::issues_badge(palette))
+            .on_press(FrameMessage::OpenDiagnostics)
+            .into(),
         );
     }
     // "Live" is the normal case and says nothing; only the failure shows.
     if let Some((label, reason)) = status::watch_indicator(&state.pane.watch)
         && !matches!(state.pane.watch, WatchState::Live)
     {
-        let item = text(label).size(size).color(warning);
+        let item = text(label)
+            .size(size)
+            .line_height(STATUS_LINE)
+            .color(warning);
         bar.push(match reason {
-            Some(reason) => tooltip(item, text(reason).size(size), tooltip::Position::Top)
-                .gap(space(SpaceToken::Xs))
-                .padding(space(SpaceToken::Xs))
-                .style(theme::tooltip(palette))
-                .delay(crate::frame::metrics::TOOLTIP_DELAY)
-                .into(),
+            Some(reason) => tooltip(
+                item,
+                text(reason).size(size).line_height(STATUS_LINE),
+                tooltip::Position::Top,
+            )
+            .gap(space(SpaceToken::Xs))
+            .padding(space(SpaceToken::Xs))
+            .style(theme::tooltip(palette))
+            .delay(crate::frame::metrics::TOOLTIP_DELAY)
+            .into(),
             None => item.into(),
         });
     }
 
+    // The view switcher at the far right, wearing the icon of the view on
+    // screen.
+    if !state.pane.views.is_empty() {
+        let current = state
+            .pane
+            .views
+            .iter()
+            .find(|view| view.active)
+            .map_or(IconName::Views, |view| view.icon);
+        bar.push(status_menu_button(
+            state,
+            assets,
+            palette,
+            current,
+            ToolbarControl::ViewSwitcher,
+            Popover::ViewSwitcher,
+        ));
+    }
+    // The assistant toggle in the bottom-right corner, drawn like its
+    // neighbours and filled while the panel is open.
+    bar.push(status_icon_button(
+        state,
+        assets,
+        palette,
+        IconName::Assistant,
+        toolbar::assistant_tooltip(),
+        toolbar::assistant_active(state),
+        FrameMessage::Assistant(crate::frame::assistant::message::PanelMessage::Toggle),
+    ));
+
     container(
         row(bar)
-            .spacing(space(SpaceToken::Lg))
-            .padding(Padding::from([0.0, space(SpaceToken::Md)]))
+            .spacing(space(SpaceToken::Md))
+            // Both ends are square buttons, so the bar keeps only a 4 px
+            // inset and they sit in the corners: centred on the 32 px bar,
+            // 4 px from the bottom and from the side.
+            .padding(Padding::from([0.0, space(SpaceToken::Xs)]))
             .height(Length::Fixed(f32::from(metrics::STATUS_BAR_HEIGHT)))
             .align_y(Alignment::Center),
     )
@@ -1496,6 +1724,87 @@ fn status_view<'a>(
     .style(theme::status_bar(palette, window_corner(state)))
     .into()
 }
+/// One square icon button of the status bar: the muted icon on a clear
+/// face, a rounded fill on hover, and the selection fill while `active`.
+/// Every status-bar button is drawn by this, so they match in both themes.
+fn status_icon_button<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    icon: IconName,
+    tip: String,
+    active: bool,
+    on_press: FrameMessage,
+) -> Element<'a, FrameMessage> {
+    let tint = if active {
+        col(palette, ColorToken::OnSelection)
+    } else {
+        col(palette, ColorToken::TextMuted)
+    };
+    let face = button(
+        container(icon_element(
+            assets,
+            icon,
+            f32::from(metrics::POPOVER_ICON),
+            tint,
+        ))
+        .center(Length::Fill),
+    )
+    .width(Length::Fixed(f32::from(metrics::STATUS_BUTTON)))
+    .height(Length::Fixed(f32::from(metrics::STATUS_BUTTON)))
+    .padding(Padding::from(0))
+    .style(theme::toolbar_button(palette, active))
+    .on_press(on_press);
+    tooltip(
+        face,
+        text(tip).size(px(state, TextSize::Sm)),
+        tooltip::Position::Top,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
+    .into()
+}
+
+/// A square icon button in the status bar that opens a menu above itself.
+///
+/// The same toolbar command and popover open it as before; only the
+/// placement differs. The menu opens upward because the bar is at the
+/// bottom of the window, and the dropdown keeps it inside the window at
+/// either corner.
+fn status_menu_button<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    icon: IconName,
+    control: ToolbarControl,
+    popover: Popover,
+) -> Element<'a, FrameMessage> {
+    let active = state.popover == Some(popover);
+    let anchor = status_icon_button(
+        state,
+        assets,
+        palette,
+        icon,
+        toolbar::tooltip(control),
+        active,
+        FrameMessage::Toolbar(control),
+    );
+    let card = active.then(|| match popover {
+        Popover::Settings => settings_card(state, assets, palette),
+        Popover::ViewSwitcher => view_switcher_card(state, assets, palette),
+    });
+    crate::frame::dropdown::Dropdown::new(
+        anchor,
+        card,
+        FrameMessage::ClosePopover,
+        space(SpaceToken::Xs),
+    )
+    .above()
+    .into()
+}
+
 fn operation_progress(operation: &OperationStatus) -> f32 {
     status::operation_percentage(operation).map_or(0.0, |percentage| percentage as f32)
 }
@@ -1620,39 +1929,57 @@ fn settings_card<'a>(
     .into()
 }
 
+/// The view switcher: a compact list as wide as its longest title, in the
+/// context menu's row style, with a check on the active view.
 fn view_switcher_card<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
+    let size = px(state, TextSize::Sm);
+    let icon = f32::from(metrics::POPOVER_ICON);
+    let gap = space(SpaceToken::Sm);
+    let side = space(SpaceToken::Sm);
+    let pad = space(SpaceToken::Xs);
     let mut rows: Vec<Element<'a, FrameMessage>> = Vec::new();
-
     if state.pane.views.is_empty() {
         rows.push(
-            text("No views available")
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::TextMuted))
-                .into(),
+            container(
+                text("No views available")
+                    .size(size)
+                    .color(col(palette, ColorToken::TextMuted)),
+            )
+            .padding(Padding::from([4.0, side]))
+            .into(),
         );
     } else {
         for view in &state.pane.views {
             rows.push(view_row(state, assets, palette, view));
         }
     }
-
-    container(
-        column![
-            text("Views")
-                .size(px(state, TextSize::Lg))
-                .color(col(palette, ColorToken::Text)),
-            column(rows).spacing(space(SpaceToken::Xs)),
-        ]
-        .spacing(space(SpaceToken::Sm)),
-    )
-    .width(Length::Fixed(300.0))
-    .padding(Padding::from(space(SpaceToken::Md)))
-    .style(theme::popover(palette))
-    .into()
+    // A card cannot shrink to rows that fill it, so its width is worked out:
+    // the widest title plus the icon, the check and the gaps around them.
+    let widest = state
+        .pane
+        .views
+        .iter()
+        .map(|view| {
+            estimate_crumb_width(
+                &Crumb {
+                    label: view.title.clone(),
+                    kind: CrumbKind::Folder,
+                    depth: 0,
+                },
+                size as u16,
+            ) - 16.0
+        })
+        .fold(0.0_f32, f32::max);
+    let width = (widest + 2.0 * icon + 2.0 * gap + 2.0 * side + 2.0 * pad + 2.0).max(140.0);
+    container(column(rows).width(Length::Fill))
+        .width(Length::Fixed(width))
+        .padding(Padding::from(pad))
+        .style(theme::popover(palette))
+        .into()
 }
 
 fn view_row<'a>(
@@ -1661,56 +1988,43 @@ fn view_row<'a>(
     palette: Palette,
     view: &'a ViewChoice,
 ) -> Element<'a, FrameMessage> {
-    let color = if view.active {
-        col(palette, ColorToken::OnSelection)
-    } else {
-        col(palette, ColorToken::Text)
-    };
-
-    let mut content = vec![icon_element(
-        assets,
-        view.icon,
-        f32::from(metrics::POPOVER_ICON),
-        color,
-    )];
-    content.push(
-        text(view.title.clone())
-            .size(px(state, TextSize::Md))
-            .color(color)
-            .into(),
-    );
-    if view.draft {
-        content.push(
-            text("Draft")
-                .size(px(state, TextSize::Xs))
-                .color(if view.active {
-                    color
-                } else {
-                    col(palette, ColorToken::Warning)
-                })
-                .into(),
-        );
-    }
-    if view.active {
-        content.push(icon_element(
+    let ink = col(palette, ColorToken::Text);
+    let icon = f32::from(metrics::POPOVER_ICON);
+    // The check column is always reserved, so titles line up whichever view
+    // is active.
+    let check: Element<'a, FrameMessage> = if view.active {
+        icon_element(
             assets,
             IconName::Check,
-            f32::from(metrics::POPOVER_ICON),
-            color,
-        ));
-    }
-
+            icon,
+            col(palette, ColorToken::Accent),
+        )
+    } else {
+        Space::new().width(Length::Fixed(icon)).into()
+    };
     button(
-        row(content)
+        container(
+            row![
+                icon_element(assets, view.icon, icon, col(palette, ColorToken::TextMuted)),
+                text(view.title.clone())
+                    .size(px(state, TextSize::Sm))
+                    .color(ink)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .width(Length::Fill),
+                check,
+            ]
             .spacing(space(SpaceToken::Sm))
             .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
     )
-    .padding(Padding::from([4.0, space(SpaceToken::Xs)]))
-    .style(theme::toolbar_button(palette, view.active))
+    .width(Length::Fill)
+    .height(Length::Fixed(MENU_ROW))
+    .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+    .style(theme::toolbar_button(palette, false))
     .on_press(FrameMessage::ViewChosen(view.id.clone()))
     .into()
 }
-
 fn segment<'a>(
     state: &'a FrameState,
     palette: Palette,
@@ -1750,17 +2064,22 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
     };
     let theme = iced::system::theme_changes()
         .map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)));
-    // A running Turn animates its indicator, so it ticks faster than the
-    // notification timeout needs; one subscription serves both.
-    let notifications = if state.assistant.open && state.assistant.chat.running {
-        iced::time::every(std::time::Duration::from_millis(120)).map(FrameMessage::Tick)
-    } else if state.notifications.has_timed() || state.status_note.is_some() {
+    let notifications = if state.notifications.has_timed() {
         iced::time::every(std::time::Duration::from_millis(250)).map(FrameMessage::Tick)
     } else {
         Subscription::none()
     };
+    // Only while a submenu change is waiting out its delay.
+    let submenu = if state
+        .context_menu
+        .is_some_and(|menu| menu.pending.is_some())
+    {
+        iced::time::every(std::time::Duration::from_millis(30)).map(FrameMessage::Tick)
+    } else {
+        Subscription::none()
+    };
 
-    Subscription::batch([keys, mouse, presses, theme, notifications])
+    Subscription::batch([keys, mouse, presses, theme, notifications, submenu])
 }
 
 fn press_event(
@@ -1892,9 +2211,6 @@ pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
             // target, so an id no widget uses clears every text field.
             Effect::BlurFields => Some(iced::widget::operation::focus::<FrameMessage>(
                 widget::Id::new(NO_FOCUS_ID),
-            )),
-            Effect::SnapTranscript => Some(iced::widget::operation::snap_to_end::<FrameMessage>(
-                widget::Id::new(crate::frame::assistant::ui::TRANSCRIPT_ID),
             )),
             // Only one of the two fields exists at a time, so either answers.
             Effect::QueryPathEditorFocus => Some(

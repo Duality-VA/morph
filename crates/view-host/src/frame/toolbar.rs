@@ -57,6 +57,11 @@ impl ToolbarControl {
         Self::Settings,
     ];
 
+    /// The controls the toolbar draws: navigation only. The rest are still
+    /// commands with no toolbar button: Settings and the view switcher sit in
+    /// the status bar, and hidden files, editing and clipboard commands are
+    /// in the context menu and on their shortcuts.
+    pub const SHOWN: [Self; 4] = [Self::Back, Self::Forward, Self::Up, Self::Refresh];
     /// The control's group.
     pub fn group(self) -> ToolbarGroup {
         match self {
@@ -231,45 +236,38 @@ pub enum LabelMode {
     IconOnly,
 }
 
-/// Picks the label mode for the available width.
+/// Room the breadcrumbs keep before the labels give way, so a long path is
+/// not squeezed to a stub just to show "View" and "Assistant" as words.
+pub const PATH_RESERVE: f32 = 520.0;
+
+/// Picks the label mode for the available width: labels show when the
+/// drawn controls, with labels, still leave the breadcrumbs `PATH_RESERVE`.
 pub fn label_mode(available_width: f32, scale: FontScale) -> LabelMode {
     let text = text_px(TextSize::Md, scale);
-    let mut width = 0.0;
-    for control in ToolbarControl::ALL {
-        let control_width = if let Some(label) = control.label() {
-            let crumb = Crumb {
-                label: label.to_owned(),
-                kind: CrumbKind::Root,
-                depth: 0,
-            };
-            estimate_crumb_width(&crumb, text) + 8.0
-        } else {
-            f32::from(metrics::TOOLBAR_BUTTON) + 8.0
+    let labelled = |label: &str| {
+        let crumb = Crumb {
+            label: label.to_owned(),
+            kind: CrumbKind::Root,
+            depth: 0,
         };
-        width += control_width;
-    }
-
-    // The Assistant control is appended after Settings, in the View group.
-    let assistant = Crumb {
-        label: ASSISTANT_LABEL.to_owned(),
-        kind: CrumbKind::Root,
-        depth: 0,
+        estimate_crumb_width(&crumb, text) + 8.0
     };
-    width += estimate_crumb_width(&assistant, text) + 8.0;
-
-    let separator = f32::from(metrics::TOOLBAR_SEPARATOR_WIDTH)
-        + 2.0 * f32::from(metrics::TOOLBAR_SEPARATOR_MARGIN);
-    // Navigation, Create, Clipboard and Organise are separated by three rules;
-    // the View group is pushed right by flexible space instead.
-    width += 3.0 * separator;
-
+    let mut width: f32 = ToolbarControl::SHOWN
+        .iter()
+        .map(|control| match control.label() {
+            Some(label) => labelled(label),
+            None => f32::from(metrics::TOOLBAR_BUTTON) + 8.0,
+        })
+        .sum();
+    // The Assistant control is appended after Settings, in the View group.
+    width += labelled(ASSISTANT_LABEL);
+    width += PATH_RESERVE;
     if width > available_width {
         LabelMode::IconOnly
     } else {
         LabelMode::IconAndLabel
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -37,6 +37,9 @@ pub enum FrameMessage {
     OpenContextMenu(crate::frame::state::ContextMenu),
     /// A context-menu command was chosen.
     ContextChosen(crate::frame::state::ContextItem),
+    /// The pointer entered a context-menu row: `true` for the "New" row,
+    /// which opens its submenu, `false` for any other, which closes it.
+    ContextSubmenu(bool),
     /// A mouse button was pressed anywhere while the path editor was open.
     PointerPressed,
     /// The pointer moved while a path bar was open.
@@ -144,6 +147,13 @@ pub enum HostRequest {
     Refresh,
     /// Create a folder.
     NewFolder,
+    /// Create an empty file of this kind, after asking for its name.
+    NewFile(crate::frame::state::NewFileKind),
+    /// Create an empty file with this name.
+    CreateFile {
+        /// The trimmed name.
+        name: String,
+    },
     /// Cut the selection.
     Cut,
     /// Copy the selection.

@@ -626,8 +626,75 @@ pub struct ContextMenu {
     /// The pointer position in window coordinates.
     pub y: u16,
     /// Whether it opened on an entry (open, cut, copy, rename, delete) or on
-    /// empty space (new folder, paste, refresh, view options).
+    /// empty space (new, paste, refresh, view options).
     pub on_entry: bool,
+    /// Whether the "New" submenu is showing.
+    pub new_open: bool,
+    /// A hover asked to open or close the submenu; it happens once the
+    /// pointer has rested long enough (see `SubmenuChange`).
+    pub pending: Option<SubmenuChange>,
+}
+
+/// A submenu change waiting out its hover delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubmenuChange {
+    /// Whether the submenu should open.
+    pub open: bool,
+    /// The first tick after the hover. The reducer reads no clock, so the
+    /// wait starts there; the timer ticks every 30 ms, so that is close.
+    pub since: Option<std::time::Instant>,
+}
+
+impl SubmenuChange {
+    /// How long the pointer must rest on "New" before the submenu opens, so
+    /// passing over it does not flash the submenu.
+    pub const OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+    /// How long the pointer may rest elsewhere before the submenu closes, so
+    /// a diagonal move from "New" into the submenu can cross another row.
+    pub const CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+}
+
+/// A kind of empty file the "New" menu can create.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewFileKind {
+    /// A file with no extension.
+    Blank,
+    /// A `.txt` text document.
+    Text,
+    /// A `.md` Markdown document.
+    Markdown,
+}
+
+impl NewFileKind {
+    /// Every kind, in menu order.
+    pub const ALL: [Self; 3] = [Self::Blank, Self::Text, Self::Markdown];
+
+    /// The menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blank => "File",
+            Self::Text => "Text document",
+            Self::Markdown => "Markdown document",
+        }
+    }
+
+    /// The name the dialog suggests, before any numbering.
+    pub fn stem(self) -> &'static str {
+        match self {
+            Self::Blank => "New file",
+            Self::Text => "New text document",
+            Self::Markdown => "New document",
+        }
+    }
+
+    /// The extension, with its dot, or empty.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Blank => "",
+            Self::Text => ".txt",
+            Self::Markdown => ".md",
+        }
+    }
 }
 
 /// One right-click menu command.
@@ -645,8 +712,12 @@ pub enum ContextItem {
     Rename,
     /// Move the selection to the trash.
     Delete,
+    /// Show or hide the "New" submenu.
+    New,
     /// Create a folder here.
     NewFolder,
+    /// Create an empty file of this kind here.
+    NewFile(NewFileKind),
     /// Re-read the folder.
     Refresh,
     /// Show or hide hidden files.

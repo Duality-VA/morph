@@ -152,8 +152,42 @@ pub fn parent_of(order: &DisplayOrder, entry_index: usize) -> Option<usize> {
     None
 }
 
+/// Pixels one unit of column weight is worth at full size. With the default
+/// weights (name 3, other fields 1) a table is 720 px wide.
+pub const COLUMN_UNIT_PX: f32 = 120.0;
+
+/// The pixel width of each table or tree column.
+///
+/// A column is `weight * COLUMN_UNIT_PX` wide, so the columns stop where
+/// their content ends and the rest of a wide view stays empty, as in
+/// Explorer's details view. When the view is narrower than that, every
+/// column shrinks by the same factor, so the weights stay relative and the
+/// table still fits.
+pub fn column_widths(weights: &[u16], available: f32) -> Vec<f32> {
+    let natural: f32 = weights
+        .iter()
+        .map(|weight| f32::from(*weight) * COLUMN_UNIT_PX)
+        .sum();
+    let scale = if available.is_finite() && available > 0.0 && available < natural {
+        available / natural
+    } else {
+        1.0
+    };
+    weights
+        .iter()
+        .map(|weight| (f32::from(*weight) * COLUMN_UNIT_PX * scale).floor())
+        .collect()
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn columns_keep_their_width_in_a_wide_view_and_shrink_in_a_narrow_one() {
+        assert_eq!(column_widths(&[3, 1, 1], 2000.0), vec![360.0, 120.0, 120.0]);
+        assert_eq!(column_widths(&[3, 1, 1], 300.0), vec![180.0, 60.0, 60.0]);
+        // An unknown width (before the first viewport report) keeps full size.
+        assert_eq!(column_widths(&[3, 1], 0.0), vec![360.0, 120.0]);
+        assert_eq!(column_widths(&[3, 1], f32::NAN), vec![360.0, 120.0]);
+    }
     use super::*;
     use crate::template::band::BandLayout;
     use crate::template::display::{Chevron, DisplayOrder};

@@ -34,7 +34,7 @@ pub(crate) fn dialog_card<'a>(
 
     let mut body: Vec<Element<'a, FrameMessage>> = Vec::new();
     match dialog {
-        Dialog::NewFolder(name) | Dialog::Rename(name) => {
+        Dialog::NewFolder(name) | Dialog::NewFile(name) | Dialog::Rename(name) => {
             body.extend(name_body(state, palette, name));
         }
         Dialog::DeletePermanently(confirm) | Dialog::NoTrash(confirm) => {

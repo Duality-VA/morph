@@ -1,8 +1,11 @@
 <!--
-tags: [sparkles, ai, assistant, magic, stars]
+tags: [ai, assistant, mark]
 category: System
-version: "1.0"
-unicode: "f6a8"
+version: "2.0"
+The Morph assistant mark: an open "A" whose bar returns to its right leg, a
+parallel stroke, and a dot. Drawn in the icon pack's style (24-unit box,
+2 px round strokes in currentColor) so it takes the theme's colour in light
+and dark mode like every other icon.
 -->
 <svg
   xmlns="http://www.w3.org/2000/svg"
@@ -15,6 +18,7 @@ unicode: "f6a8"
   stroke-linecap="round"
   stroke-linejoin="round"
 >
-  <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-  <path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6" />
+  <path d="M3 19.5l6 -11l6.5 11h-7.5" />
+  <path d="M14.5 8.5l6.5 11" />
+  <circle cx="12.5" cy="4.5" r="1.25" fill="currentColor" stroke="none" />
 </svg>
