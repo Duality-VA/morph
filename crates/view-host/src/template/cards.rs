@@ -6,13 +6,15 @@
 //! stay aligned across cards.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, column, container, row, stack, svg, text};
+use iced::widget::{Space, column, container, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use view_model::action::SessionId;
 use view_model::field::FieldRef;
 use view_model::format::FormatTime;
 use view_model::icon::IconName;
-use view_model::template::{CardsSpec, ColumnSpec};
+use view_model::template::{CardImage, CardsSpec, ColumnSpec};
 use view_model::tokens::{ColorToken, TextSize, text_px};
+use view_model::value::FieldValue;
 
 use crate::template::band::{
     CARD_PADDING_PX, CARD_TITLE_PX, CardLines, card_image_px, card_line_px, card_px,
@@ -20,6 +22,7 @@ use crate::template::band::{
 use crate::template::icons::icon_for;
 use crate::template::kind::{Cell, CellContent, cell};
 use crate::template::store::StoreEntry;
+use crate::template::thumbs;
 use crate::template::widget::tone_color;
 use crate::template::{RenderCtx, TemplateConfig};
 
@@ -111,6 +114,20 @@ pub fn badge_of(entry: &StoreEntry, spec: &CardsSpec, at: FormatTime<'_>) -> Opt
     matches!(drawn.content, CellContent::Text(_)).then_some(drawn)
 }
 
+/// The entry a card's image slot shows: the entry itself for `"entry"`, or the
+/// entry a `file` field names (Requirement 24.4). `None` draws the icon.
+#[must_use]
+pub fn image_source<'a>(entry: &'a StoreEntry, spec: &CardsSpec) -> Option<&'a SessionId> {
+    match spec.image.as_ref()? {
+        CardImage::Entry => Some(&entry.id),
+        CardImage::Field(FieldRef::Scraped(name)) => match entry.fields.get(name) {
+            Some(FieldValue::File(id)) => Some(id),
+            _ => None,
+        },
+        CardImage::Field(_) => None,
+    }
+}
+
 fn field_label(field: &FieldRef) -> String {
     match field {
         FieldRef::Name => "Name".to_owned(),
@@ -180,14 +197,14 @@ pub fn card<'a, M: Clone + 'a>(
     if spec.image.is_some() {
         let slot = card_image_px(spec.tile);
         let icon = icon_for(entry.kind, &entry.ext, false);
-        let picture: Element<'a, M> = container(
-            svg(ctx.assets.icon_handle(icon.base))
-                .width(Length::Fixed(slot as f32 * 0.6))
-                .height(Length::Fixed(slot as f32 * 0.6))
-                .style(move |_, _| iced::widget::svg::Style {
-                    color: Some(text_color),
-                }),
-        )
+        let source = image_source(entry, spec);
+        let picture: Element<'a, M> = container(thumbs::image_slot(
+            source,
+            icon.base,
+            slot as u16,
+            ctx,
+            text_color,
+        ))
         .width(Length::Fill)
         .height(Length::Fixed(slot as f32))
         .align_x(Alignment::Center)

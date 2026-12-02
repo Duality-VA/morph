@@ -839,33 +839,33 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `crates/app/tests/projects_example.rs`: a `proptest` over truncation points inside the entry section of each fixture index and single-byte flips in its header, in which `parse_index` returns without a Lua error and Dirty is never `no`. Beside it, the remaining variants the property names, built in temporary folders from the fixture: a symbolic link entry, a merge stage, a tracked `.gitattributes` and lowered confirmation caps, each giving `yes` only where a difference exists and `?` otherwise.
     - **Validates: Requirements 48.3, 48.4, 48.5, 48.6, 48.7, 48.8, 48.13**
 
-  - [ ] 5.24 [UI] Draw image slots in grids and cards
+  - [x] 5.24 [UI] Draw image slots in grids and cards
     - Consumes: `ThumbLookup` and `RenderCtx.thumbs` (5.8), `ThumbBucket` (5.8), the Shell's handles (5.9), `CardImage` (3.5).
     - New `crates/view-host/src/template/thumbs.rs`: `image_slot(id, icon, px, ctx)` draws the handle centred in a `px` square with `ContentFit::Contain`, and the entry icon while not ready or failed, at the same size.
     - `template/widget.rs` `grid_tile` uses it for image entries; `template/cards.rs` fills the image slot (64, 96 or 128 px) from `"entry"` or a `file` field, with the badge kept on top.
     - Tests in `crates/view-host/tests/templates.rs`: the icon is drawn until a handle exists, then the image, at the same size.
     - _Requirements: 24.4, 35.5, 35.7_
 
-  - [ ] 5.25 [UI] Render the `ui.image` primitive
+  - [x] 5.25 [UI] Render the `ui.image` primitive
     - Consumes: `ImageNode` (5.8), `image_slot` (5.24), `apply_sizing` (3.29).
     - `crates/view-host/src/view_area/render.rs`: `ViewNode::Image` through `image_slot` and `apply_sizing` at 64, 128 or 256 logical px; an entry that `ThumbLookup::known` rejects draws an empty box of that size with a muted border. Replace the `// UI: task 5.25` placeholder. Test in `crates/view-host/tests/templates.rs`.
     - _Requirements: 36.1, 36.2, 36.3_
 
-  - [ ] 5.26 [UI] Show the Permission sections on the draft card and the Save card
+  - [x] 5.26 [UI] Show the Permission sections on the draft card and the Save card
     - Consumes: the draft permission Approval_Card and its `Approve` / `Deny` options, the Save card's `PermissionLine { permission, description, granted }` list and the Shell entry points `approve_draft_permission` / `deny_draft_permission` (5.19), `Permission::description` (5.15).
     - `crates/view-host/src/frame/assistant/cards.rs`: the draft permission card titled `Allow draft <id> to <description>` with `Approve` and `Deny`, drawn in the timeline without blocking the Turn. The Save card (task 1.48) gains a `This plugin asks to:` section with one line per pending Permission and its description, and `Allowed: <description>` lines for Permissions already granted; a Save without declared Permissions shows no section.
     - `message.rs` / `reduce.rs`: the `PanelMessage` and `PanelEffect` variants for the two answers; `crates/app/src/assistant/update.rs` maps them to the 5.19 entry points.
     - Message-driven tests in `crates/view-host/tests/`: both cards draw their texts; `Approve` and `Deny` emit their effects; an E2E test through the Update_Function in which approving the draft card lets the next scrape list `.git` and denying it keeps `NotGranted`.
     - _Requirements: 47.3, 47.4_
 
-  - [ ] 5.27 [UI] Add `Grant` and `Revoke` to the Plugin_Landing rows
+  - [x] 5.27 [UI] Add `Grant` and `Revoke` to the Plugin_Landing rows
     - Consumes: `PluginRow.permissions: Vec<PermissionRow { permission, description, state }>` (5.18), the Shell entry points `grant_from_panel` and `revoke_from_panel` (5.18), the landing of task 2.10.
     - `crates/view-host/src/frame/assistant/landing.rs`: a row with a `Pending` Permission shows `Asks to: <description>` and a `Grant` control, which opens a confirmation dialog in `frame/dialog.rs` naming the plugin and the description, with `Grant` and `Cancel`; a row with `Granted` Permissions lists each with `Revoke`. The design and Requirements 47.6 and 47.7 place both controls on the Plugin_Landing rows; there is no separate Panel Settings screen for them.
     - `message.rs` / `reduce.rs` / `crates/app/src/assistant/update.rs`: the grant, confirm and revoke messages mapped to the 5.18 entry points; `PluginRowsChanged` refreshes the rows after a change.
     - Message-driven tests: `Grant` asks before granting and `Cancel` grants nothing; `Revoke` removes the line; an E2E test in which a revoke drops the plugin's scrape cache and the rescrape shows `?` in the projects view.
     - _Requirements: 47.6, 47.7_
 
-  - [ ] 5.28 Checkpoint CP5: folder scrapers, hidden entries, the Projects_Example and images
+  - [x] 5.28 Checkpoint CP5: folder scrapers, hidden entries, the Projects_Example and images
     - Exit test (design, CP5): the `plugin-host` tests that a folder-accepting `wants` receives folder entries and that `fs.find` results are usable by `doc.read`; the File_Field validation tests and Property 25; the Thumbnail_Cache bound and eviction tests and Property 26; the Hidden_Entries_Permission property (Property 35); the Projects_Example fixture tests (43.9) and Property 38; the OD-8 measurement recorded by task 5.22. The games and projects steps of the Demo_Script are a manual run by the user, after `make demo-fixtures`.
     - Confirm with the user that the wording amendments for Requirements 38.4, 48.11, 48.2, 2.4, 14.1 and 3.9 (design, "Requirement wording amendments") are accepted before CP5 is declared reached.
     - Run the quality gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `make test`, then `node tests/windows/windows-test.mjs test` and `node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings` after pushing. Report the observed results.

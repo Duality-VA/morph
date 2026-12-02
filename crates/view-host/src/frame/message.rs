@@ -162,6 +162,13 @@ pub enum HostRequest {
     ConfirmDeletePermanently,
     /// Confirm the permanent delete because there is no Trash.
     ConfirmDeleteWithoutTrash,
+    /// Grant a plugin a Permission the user just confirmed.
+    GrantPermission {
+        /// The plugin id.
+        plugin: String,
+        /// The Permission's manifest name.
+        permission: String,
+    },
     /// Retry a plugin.
     RetryPlugin(PluginRef),
     /// Use the default explorer instead of the failed view.

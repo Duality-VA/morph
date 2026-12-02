@@ -37,6 +37,15 @@ pub enum DialogRequest {
         /// The names to show, at most three are kept.
         names: Vec<String>,
     },
+    /// Confirm that a plugin may use a Permission (Requirement 47.6).
+    GrantPermission {
+        /// The plugin id.
+        plugin: String,
+        /// The Permission's manifest name.
+        permission: String,
+        /// The text that says what the Permission allows.
+        description: String,
+    },
 }
 
 /// One open dialog.
@@ -50,6 +59,23 @@ pub enum Dialog {
     DeletePermanently(ConfirmDialog),
     /// The No_Trash_Dialog.
     NoTrash(ConfirmDialog),
+    /// The dialog that asks before a Permission is granted.
+    GrantPermission(GrantDialog),
+}
+
+/// The state of the dialog that asks before a Permission is granted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantDialog {
+    /// The plugin id.
+    pub plugin: String,
+    /// The Permission's manifest name.
+    pub permission: String,
+    /// The text that says what the Permission allows.
+    pub description: String,
+    /// The inline error, when the last submission was rejected.
+    pub error: Option<String>,
+    /// Whether a request is in flight.
+    pub pending: bool,
 }
 
 /// The state of a name dialog.
@@ -119,6 +145,17 @@ impl Dialog {
                 error: None,
                 pending: false,
             }),
+            DialogRequest::GrantPermission {
+                plugin,
+                permission,
+                description,
+            } => Self::GrantPermission(GrantDialog {
+                plugin,
+                permission,
+                description,
+                error: None,
+                pending: false,
+            }),
         }
     }
 
@@ -129,6 +166,7 @@ impl Dialog {
             Self::Rename(_) => "Rename".to_owned(),
             Self::DeletePermanently(confirm) => delete_title(confirm.count, &confirm.names),
             Self::NoTrash(_) => no_trash_title().to_owned(),
+            Self::GrantPermission(grant) => grant_title(&grant.plugin),
         }
     }
 
@@ -138,6 +176,7 @@ impl Dialog {
             Self::NewFolder(_) => "Create",
             Self::Rename(_) => "Rename",
             Self::DeletePermanently(_) | Self::NoTrash(_) => "Delete permanently",
+            Self::GrantPermission(_) => "Grant",
         }
     }
 
@@ -172,6 +211,7 @@ impl Dialog {
         match self {
             Self::NewFolder(name) | Self::Rename(name) => name.pending,
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => confirm.pending,
+            Self::GrantPermission(grant) => grant.pending,
         }
     }
 
@@ -182,6 +222,7 @@ impl Dialog {
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => {
                 confirm.error = error;
             }
+            Self::GrantPermission(grant) => grant.error = error,
         }
     }
 
@@ -192,6 +233,7 @@ impl Dialog {
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => {
                 confirm.pending = pending;
             }
+            Self::GrantPermission(grant) => grant.pending = pending,
         }
     }
 }
@@ -204,7 +246,7 @@ pub fn confirm_enabled(dialog: &Dialog) -> bool {
 
     match dialog {
         Dialog::NewFolder(name) | Dialog::Rename(name) => !name.text.trim().is_empty(),
-        Dialog::DeletePermanently(_) | Dialog::NoTrash(_) => true,
+        Dialog::DeletePermanently(_) | Dialog::NoTrash(_) | Dialog::GrantPermission(_) => true,
     }
 }
 
@@ -292,6 +334,11 @@ pub fn delete_title(count: u64, names: &[String]) -> String {
     }
 
     format!("Delete {} permanently?", item_count(count, "item"))
+}
+
+/// The title of the dialog that asks before a Permission is granted.
+pub fn grant_title(plugin: &str) -> String {
+    format!("Allow {plugin} to use a Permission?")
 }
 
 /// The No_Trash_Dialog title.

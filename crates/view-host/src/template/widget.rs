@@ -21,6 +21,7 @@ use view_model::tokens::{ColorToken, TextSize, row_height_px, text_px};
 use crate::frame::keymap::Mods;
 use crate::frame::state::FocusRegion;
 use crate::frame::ui::chord_from_iced;
+use crate::template::band::card_image_px;
 use crate::template::band::{Band, BandLayout, hit, tile_px, visible_range};
 use crate::template::cards;
 use crate::template::display::{Chevron, DisplayOrder, Row};
@@ -28,6 +29,7 @@ use crate::template::icons::{EntryIcon, icon_for};
 use crate::template::kind::{Cell, CellContent, cell, cell_text};
 use crate::template::state::TemplateState;
 use crate::template::store::{EntryStore, StoreEntry};
+use crate::template::thumbs;
 use crate::template::{
     RenderCtx, TEMPLATE_SCROLL_ID, TemplateConfig, TemplateMessage, ViewportReport,
 };
@@ -478,8 +480,21 @@ fn grid_tile<'a, M: Clone + 'a>(
         CellContent::Text(value) => value,
         CellContent::Badges(items) => items.join(", "),
     };
+    // An image entry shows its thumbnail, or the image icon in the same square
+    // until the Shell has decoded it (Requirement 35.5).
+    let picture: Element<'a, M> = if icon.base == IconName::Image {
+        thumbs::image_slot(
+            Some(&entry.id),
+            IconName::Image,
+            card_image_px(grid.tile) as u16,
+            ctx,
+            text_color,
+        )
+    } else {
+        icon_element(icon, ctx, text_color)
+    };
     let mut parts: Vec<Element<'a, M>> = vec![
-        icon_element(icon, ctx, text_color),
+        picture,
         text(title)
             .size(px(ctx, TextSize::Sm))
             .color(text_color)

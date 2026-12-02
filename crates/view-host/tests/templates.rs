@@ -1624,3 +1624,338 @@ mod summary_strip {
         }
     }
 }
+
+// ---- CP5: image slots in grids and cards (task 5.24) ----
+
+mod thumbs {
+    use super::*;
+    use iced::widget::image::Handle;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use view_host::template::ThumbLookup;
+    use view_host::template::thumbs::{bucket_for, image_slot};
+    use view_model::field::FieldName;
+    use view_model::icon::IconName;
+    use view_model::template::{CardImage, CardsSpec, ThumbBucket};
+    use view_model::value::FieldValue;
+
+    /// A lookup that records what was asked of it.
+    #[derive(Default)]
+    pub struct Lookup {
+        ready: HashMap<String, Handle>,
+        asked: RefCell<Vec<(String, ThumbBucket)>>,
+    }
+
+    impl Lookup {
+        pub fn with(id: &str) -> Self {
+            let mut lookup = Self::default();
+            lookup.ready.insert(
+                id.to_owned(),
+                Handle::from_rgba(2, 2, vec![255_u8; 2 * 2 * 4]),
+            );
+            lookup
+        }
+
+        pub fn asked(&self) -> Vec<(String, ThumbBucket)> {
+            self.asked.borrow().clone()
+        }
+    }
+
+    impl ThumbLookup for Lookup {
+        fn get(&self, id: &SessionId, bucket: ThumbBucket) -> Option<&Handle> {
+            self.asked
+                .borrow_mut()
+                .push((id.as_str().to_owned(), bucket));
+            self.ready.get(id.as_str())
+        }
+
+        fn known(&self, id: &SessionId) -> bool {
+            self.ready.contains_key(id.as_str())
+        }
+    }
+
+    fn with_thumbs<'a>(assets: &'a Assets, lookup: &'a Lookup) -> RenderCtx<'a> {
+        RenderCtx {
+            thumbs: lookup,
+            ..ctx(assets, Density::Comfortable)
+        }
+    }
+
+    fn slot_size<M: Clone + 'static>(element: &Element<'_, M>) -> Size<iced::Length> {
+        element.as_widget().size()
+    }
+
+    #[test]
+    fn the_slot_is_the_same_square_with_and_without_a_thumbnail() {
+        let assets = Assets::load().expect("assets load");
+        let waiting = Lookup::default();
+        let ready = Lookup::with("pic");
+        let id = SessionId::new("pic");
+        for px in [64_u16, 96, 128] {
+            let icon: Element<'_, TemplateMessage> = image_slot(
+                Some(&id),
+                IconName::Image,
+                px,
+                &with_thumbs(&assets, &waiting),
+                iced::Color::BLACK,
+            );
+            let picture: Element<'_, TemplateMessage> = image_slot(
+                Some(&id),
+                IconName::Image,
+                px,
+                &with_thumbs(&assets, &ready),
+                iced::Color::BLACK,
+            );
+            let side = iced::Length::Fixed(f32::from(px));
+            assert_eq!(
+                slot_size(&icon),
+                Size {
+                    width: side,
+                    height: side
+                }
+            );
+            assert_eq!(slot_size(&icon), slot_size(&picture), "{px}");
+        }
+    }
+
+    #[test]
+    fn a_slot_asks_for_the_bucket_that_covers_it() {
+        assert_eq!(bucket_for(64), ThumbBucket::Px64);
+        assert_eq!(bucket_for(96), ThumbBucket::Px128);
+        assert_eq!(bucket_for(128), ThumbBucket::Px128);
+        assert_eq!(bucket_for(256), ThumbBucket::Px256);
+    }
+
+    fn image_entry(id: &str) -> view_host::template::StoreEntry {
+        FixtureStore::file_with_ext(id, &format!("{id}.png"), "png")
+    }
+
+    #[test]
+    fn a_grid_asks_for_the_thumbnail_of_each_image_entry_only() {
+        let assets = Assets::load().expect("assets load");
+        let lookup = Lookup::with("a");
+        let store = FixtureStore::store(vec![
+            image_entry("a"),
+            FixtureStore::file_with_ext("t", "t.txt", "txt"),
+        ]);
+        let grid = GridSpec::default();
+        let config = TemplateConfig {
+            kind: TemplateKind::Grid,
+            columns: &[],
+            grid: Some(&grid),
+            cards: None,
+            sort: None,
+            groups: None,
+            folders_first: false,
+            group_by: None,
+            summary: &[],
+            now_ms: 0,
+            scraping: false,
+        };
+        let metrics = TemplateMetrics::for_config(Density::Comfortable, &config);
+        let (state, _) = TemplateState::create(&config, &store, metrics);
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                with_thumbs(&assets, &lookup),
+            ),
+        );
+        assert!(ui.find("a.png").is_ok(), "the tile is drawn with its title");
+        let asked = lookup.asked();
+        assert!(
+            asked
+                .iter()
+                .all(|(id, bucket)| id == "a" && *bucket == ThumbBucket::Px128),
+            "{asked:?}"
+        );
+        assert!(!asked.is_empty(), "the image entry was looked up");
+    }
+
+    fn cards_with(image: Option<CardImage>) -> CardsSpec {
+        CardsSpec {
+            image,
+            ..CardsSpec::default()
+        }
+    }
+
+    #[test]
+    fn a_card_image_comes_from_the_entry_or_a_file_field() {
+        use view_host::template::cards::image_source;
+        let mut entry = image_entry("a");
+        let cover = FieldName::new("cover").expect("a field name");
+        entry
+            .fields
+            .insert(cover.clone(), FieldValue::File(SessionId::new("cover-id")));
+
+        assert_eq!(
+            image_source(&entry, &cards_with(Some(CardImage::Entry))),
+            Some(&SessionId::new("a"))
+        );
+        assert_eq!(
+            image_source(
+                &entry,
+                &cards_with(Some(CardImage::Field(FieldRef::Scraped(cover))))
+            ),
+            Some(&SessionId::new("cover-id"))
+        );
+        // A file field the entry lacks, or no image property, draws the icon.
+        let other = FieldName::new("other").expect("a field name");
+        assert_eq!(
+            image_source(
+                &entry,
+                &cards_with(Some(CardImage::Field(FieldRef::Scraped(other))))
+            ),
+            None
+        );
+        assert_eq!(image_source(&entry, &cards_with(None)), None);
+    }
+
+    #[test]
+    fn a_card_asks_for_its_image_in_the_bucket_of_its_slot() {
+        let assets = Assets::load().expect("assets load");
+        let lookup = Lookup::with("a");
+        let spec = cards_with(Some(CardImage::Entry));
+        let config = TemplateConfig {
+            kind: TemplateKind::Cards,
+            columns: &[],
+            grid: None,
+            cards: Some(&spec),
+            sort: None,
+            groups: None,
+            folders_first: false,
+            group_by: None,
+            summary: &[],
+            now_ms: 0,
+            scraping: false,
+        };
+        let metrics = TemplateMetrics::for_config(Density::Comfortable, &config);
+        let store = FixtureStore::store(vec![image_entry("a")]);
+        let (state, _) = TemplateState::create(&config, &store, metrics);
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                with_thumbs(&assets, &lookup),
+            ),
+        );
+        assert!(ui.find("a.png").is_ok());
+        // `md` cards have a 96 px slot, which the 128 bucket covers.
+        assert!(
+            lookup
+                .asked()
+                .iter()
+                .any(|(id, bucket)| id == "a" && *bucket == ThumbBucket::Px128),
+            "{:?}",
+            lookup.asked()
+        );
+    }
+}
+
+// ---- CP5: the `ui.image` primitive (task 5.25) ----
+
+mod image_node {
+    use super::thumbs::Lookup;
+    use super::*;
+    use view_model::node::{ImageNode, ImageSize};
+
+    fn definition(entry: Option<&str>, size: ImageSize) -> ViewNode {
+        ViewNode::Column(Layout {
+            children: vec![
+                ViewNode::Image(ImageNode {
+                    entry: entry.map(SessionId::new),
+                    size,
+                    sizing: Default::default(),
+                }),
+                ViewNode::Text {
+                    value: "after".to_owned(),
+                    size: view_model::tokens::TextSize::Md,
+                    tone: view_model::tokens::Tone::Default,
+                    weight: view_model::tokens::Weight::Regular,
+                    wrap: false,
+                    sizing: Default::default(),
+                },
+            ],
+            ..Layout::default()
+        })
+    }
+
+    /// The top of the text under the image, which is the image's height plus
+    /// whatever sits above it.
+    fn text_top(definition: ViewNode, lookup: &Lookup) -> f32 {
+        let assets = Assets::load().expect("assets load");
+        let mut area = ViewArea::new(std::time::Instant::now());
+        area.set_listing(ListingPhase::Complete);
+        area.set_definition(definition, source());
+        let frame = frame();
+        let map = |message: ViewAreaMessage| message;
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 700.0),
+            area.view_with_thumbs(&frame, &assets, &map, None, lookup),
+        );
+        ui.find("after")
+            .expect("the text under the image")
+            .bounds()
+            .y
+    }
+
+    #[test]
+    fn the_image_is_drawn_at_its_size_whether_ready_waiting_or_unknown() {
+        for (size, side) in [
+            (ImageSize::Sm, 64.0),
+            (ImageSize::Md, 128.0),
+            (ImageSize::Lg, 256.0),
+        ] {
+            let empty = Lookup::default();
+            let unknown = text_top(definition(Some("nobody"), size), &empty);
+            let ready = Lookup::with("pic");
+            let drawn = text_top(definition(Some("pic"), size), &ready);
+            assert!(
+                (unknown - drawn).abs() < 0.5,
+                "{size:?}: an unknown id takes the same room ({unknown} vs {drawn})"
+            );
+            assert!(drawn >= side, "{size:?}: the text starts below {side}");
+            assert!(drawn < side + 40.0, "{size:?}: at {drawn}");
+        }
+    }
+
+    #[test]
+    fn a_known_entry_is_looked_up_in_the_bucket_of_its_size() {
+        let lookup = Lookup::with("pic");
+        let _ = text_top(definition(Some("pic"), ImageSize::Md), &lookup);
+        assert!(
+            lookup
+                .asked()
+                .iter()
+                .any(|(id, bucket)| id == "pic"
+                    && *bucket == view_model::template::ThumbBucket::Px128),
+            "{:?}",
+            lookup.asked()
+        );
+    }
+
+    #[test]
+    fn an_unknown_entry_is_never_looked_up() {
+        let lookup = Lookup::default();
+        let _ = text_top(definition(Some("nobody"), ImageSize::Md), &lookup);
+        assert!(lookup.asked().is_empty(), "{:?}", lookup.asked());
+    }
+
+    #[test]
+    fn an_image_without_an_entry_draws_an_empty_box() {
+        let lookup = Lookup::default();
+        let top = text_top(definition(None, ImageSize::Sm), &lookup);
+        assert!(top >= 64.0);
+    }
+}

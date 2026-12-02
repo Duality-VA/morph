@@ -157,6 +157,70 @@ fn plan_row<'a>(
     iced::widget::column(lines).spacing(2.0).into()
 }
 
+/// Whether the card asks to let a Draft use a Permission (Requirement 47.3).
+///
+/// Its one row only repeats the title, so the card draws no row list.
+pub(crate) fn is_draft_permission(card: &ApprovalCard) -> bool {
+    card.title.starts_with("Allow draft")
+}
+
+/// The text of a Permission line of a Save card, and whether it is granted.
+///
+/// A pending line reads `asks to <description>` and a granted one
+/// `allowed: <description>`. Anything else is a file row.
+fn permission_line(row_data: &ApprovalRow) -> Option<(bool, &str)> {
+    let verb = row_data.verb.as_deref()?;
+    if let Some(text) = row_data.description.strip_prefix("asks to ")
+        && verb == "Allow"
+    {
+        return Some((false, text));
+    }
+    if let Some(text) = row_data.description.strip_prefix("allowed: ")
+        && verb == "Allowed"
+    {
+        return Some((true, text));
+    }
+    None
+}
+
+/// The Permission section of a Save card: `This plugin asks to:` with one
+/// line per pending Permission, then `Allowed: <description>` for each one
+/// that is already granted. A card without Permissions has no section.
+fn permission_section<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    card: &'a ApprovalCard,
+) -> Vec<Element<'a, FrameMessage>> {
+    if !card.title.starts_with("Save plugin") {
+        return Vec::new();
+    }
+    let lines: Vec<(bool, &str)> = card.rows.iter().filter_map(permission_line).collect();
+    let mut section: Vec<Element<'a, FrameMessage>> = Vec::new();
+    if lines.iter().any(|(granted, _)| !granted) {
+        section.push(
+            text("This plugin asks to:")
+                .size(px(state, TextSize::Sm))
+                .font(BOLD)
+                .color(col(palette, ColorToken::Text))
+                .into(),
+        );
+        for (_, description) in lines.iter().filter(|(granted, _)| !granted) {
+            section.push(
+                text(format!("\u{2022} {description}"))
+                    .size(px(state, TextSize::Sm))
+                    .color(col(palette, ColorToken::Text))
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+    }
+    for (_, description) in lines.iter().filter(|(granted, _)| *granted) {
+        section.push(muted(state, palette, format!("Allowed: {description}")));
+    }
+    section
+}
+
 /// The rows in a box that stops growing and scrolls.
 fn rows_list<'a>(
     state: &'a FrameState,
@@ -164,10 +228,15 @@ fn rows_list<'a>(
     card: &'a ApprovalCard,
     with_results: bool,
 ) -> Element<'a, FrameMessage> {
-    let rows: Vec<Element<'a, FrameMessage>> = card
+    if is_draft_permission(card) {
+        return iced::widget::Space::new().into();
+    }
+    let is_save = card.title.starts_with("Save plugin");
+    let mut rows: Vec<Element<'a, FrameMessage>> = card
         .rows
         .iter()
         .enumerate()
+        .filter(|(_, row_data)| !(is_save && permission_line(row_data).is_some()))
         .map(|(index, row_data)| {
             let result = with_results
                 .then(|| card.outcomes.get(index).map(String::as_str))
@@ -175,6 +244,15 @@ fn rows_list<'a>(
             plan_row(state, palette, row_data, result)
         })
         .collect();
+    let section = permission_section(state, palette, card);
+    if !section.is_empty() {
+        rows.push(
+            iced::widget::column(section)
+                .spacing(2.0)
+                .padding(Padding::from([space(SpaceToken::Xs), 0.0]))
+                .into(),
+        );
+    }
     scrollable(
         container(iced::widget::column(rows).spacing(space(SpaceToken::Sm)))
             .width(Length::Fill)
@@ -195,8 +273,20 @@ fn verb_summary<'a>(
     palette: Palette,
     card: &ApprovalCard,
 ) -> Element<'a, FrameMessage> {
-    let line = card
-        .verb_counts()
+    // The Permission lines of a Save card are not files and are not counted.
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for row_data in card
+        .rows
+        .iter()
+        .filter(|row| permission_line(row).is_none())
+    {
+        let Some(verb) = &row_data.verb else { continue };
+        match counts.iter_mut().find(|(name, _)| name == verb) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((verb.clone(), 1)),
+        }
+    }
+    let line = counts
         .into_iter()
         .map(|(verb, count)| format!("{verb} {count}"))
         .collect::<Vec<_>>()
@@ -290,7 +380,7 @@ pub(crate) fn approval_dock<'a>(
 
     let mut sections: Vec<Element<'a, FrameMessage>> =
         vec![iced::widget::column(ask).spacing(4.0).into()];
-    if !card.rows.is_empty() {
+    if !card.rows.is_empty() && !is_draft_permission(card) {
         sections.push(rule(palette));
         sections.push(rows_list_capped(state, palette, card));
     }

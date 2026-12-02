@@ -153,6 +153,11 @@ fn apply(state: &mut AppState, effects: Vec<PanelEffect>) -> Vec<Command> {
             PanelEffect::CloseProject => {
                 commands.extend(crate::assistant::project::close_project(state));
             }
+            PanelEffect::RevokePermission { plugin, permission } => {
+                if let Some(permission) = plugin_host::Permission::parse(&permission) {
+                    commands.extend(crate::grants::revoke_from_panel(state, &plugin, permission));
+                }
+            }
             PanelEffect::RevokeGrant { capability, folder } => {
                 commands.extend(revoke_grant(state, capability, &folder));
             }

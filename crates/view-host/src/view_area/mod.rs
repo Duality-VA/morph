@@ -526,6 +526,19 @@ impl ViewArea {
         map: &'a dyn Fn(ViewAreaMessage) -> M,
         templates: Option<&TemplateSlot<'a, M>>,
     ) -> Element<'a, M> {
+        self.view_with_thumbs(frame, assets, map, templates, &crate::template::NO_THUMBS)
+    }
+
+    /// Builds the view-area element with the thumbnails the Shell decoded, so a
+    /// `ui.image` draws its picture (Requirement 36).
+    pub fn view_with_thumbs<'a, M: Clone + 'a>(
+        &'a self,
+        frame: &'a FrameState,
+        assets: &'a Assets,
+        map: &'a dyn Fn(ViewAreaMessage) -> M,
+        templates: Option<&TemplateSlot<'a, M>>,
+        thumbs: &'a dyn crate::template::ThumbLookup,
+    ) -> Element<'a, M> {
         use view_model::palette::ThemeMode;
 
         let palette = match frame.settings.theme.resolve(frame.system_mode) {
@@ -541,6 +554,7 @@ impl ViewArea {
             drafts: &self.drafts,
             map,
             templates,
+            thumbs,
         };
         let state = self.state(frame);
         ui::render(state, &cx, self.definition.as_ref())

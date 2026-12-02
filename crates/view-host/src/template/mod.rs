@@ -33,6 +33,7 @@ pub mod sort;
 pub mod state;
 pub mod store;
 pub mod summary;
+pub mod thumbs;
 pub mod typeahead;
 pub mod widget;
 

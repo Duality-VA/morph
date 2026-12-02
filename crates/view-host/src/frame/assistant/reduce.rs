@@ -111,6 +111,13 @@ pub enum PanelEffect {
     DiscardProject,
     /// Close the open project, keeping its Draft.
     CloseProject,
+    /// Remove a plugin's grant of one Permission.
+    RevokePermission {
+        /// The plugin id.
+        plugin: String,
+        /// The Permission's manifest name.
+        permission: String,
+    },
 }
 
 /// The result of offering a key event to the panel.

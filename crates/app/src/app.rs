@@ -227,10 +227,13 @@ impl App {
             &self.state.selection,
             context,
         );
-        let area =
-            self.state
-                .view_area
-                .view(&self.state.frame, &self.shell.assets, map, Some(&slot));
+        let area = self.state.view_area.view_with_thumbs(
+            &self.state.frame,
+            &self.shell.assets,
+            map,
+            Some(&slot),
+            &self.state,
+        );
         let secret = self
             .state
             .assistant

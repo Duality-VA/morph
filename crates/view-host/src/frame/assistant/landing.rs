@@ -9,7 +9,9 @@ use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 use view_model::icon::IconName;
 use view_model::palette::Palette;
-use view_model::project::{PluginLoad, PluginOrigin, PluginRow, STARTER_PROMPTS, Starter};
+use view_model::project::{
+    PermissionRow, PermissionState, PluginLoad, PluginOrigin, PluginRow, STARTER_PROMPTS, Starter,
+};
 use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
 
 use crate::assets::Assets;
@@ -224,7 +226,7 @@ fn plugin_row<'a>(
     } else {
         plugin.view_titles.join(", ")
     };
-    let details = column![
+    let mut lines: Vec<Element<'a, FrameMessage>> = vec![
         row![
             text(&plugin.name)
                 .size(px(state, TextSize::Md))
@@ -235,14 +237,18 @@ fn plugin_row<'a>(
                 .color(col(palette, ColorToken::TextMuted)),
         ]
         .spacing(space(SpaceToken::Sm))
-        .align_y(Alignment::Center),
-        row(marks).spacing(space(SpaceToken::Xs)),
+        .align_y(Alignment::Center)
+        .into(),
+        row(marks).spacing(space(SpaceToken::Xs)).into(),
         text(views)
             .size(px(state, TextSize::Xs))
-            .color(col(palette, ColorToken::TextMuted)),
-    ]
-    .spacing(2.0)
-    .width(Length::Fill);
+            .color(col(palette, ColorToken::TextMuted))
+            .into(),
+    ];
+    for permission in &plugin.permissions {
+        lines.push(permission_line(state, palette, &plugin.id, permission));
+    }
+    let details = column(lines).spacing(2.0).width(Length::Fill);
 
     container(
         row![
@@ -268,6 +274,55 @@ fn plugin_row<'a>(
         ColorToken::SurfaceAlt,
         Some(ColorToken::Border),
     ))
+    .into()
+}
+
+/// One Permission of a row: `Asks to: <description>` with `Grant`, or the
+/// description with `Revoke` once it is granted (Requirements 47.6 and 47.7).
+fn permission_line<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    plugin: &str,
+    permission: &'a PermissionRow,
+) -> Element<'a, FrameMessage> {
+    let (label, tone, control) = match permission.state {
+        PermissionState::Granted => (
+            format!("Allowed: {}", permission.description),
+            ColorToken::TextMuted,
+            ("Revoke", Kind::Ghost, true),
+        ),
+        PermissionState::Pending => (
+            format!("Asks to: {}", permission.description),
+            ColorToken::Warning,
+            ("Grant", Kind::Secondary, false),
+        ),
+        PermissionState::Denied => (
+            format!("Denied in the project: {}", permission.description),
+            ColorToken::TextMuted,
+            ("Grant", Kind::Secondary, false),
+        ),
+    };
+    let message = if control.2 {
+        ProjectMessage::Revoke {
+            plugin: plugin.to_owned(),
+            permission: permission.permission.clone(),
+        }
+    } else {
+        ProjectMessage::Grant {
+            plugin: plugin.to_owned(),
+            permission: permission.permission.clone(),
+        }
+    };
+    row![
+        text(label)
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, tone))
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .width(Length::Fill),
+        text_button(state, palette, control.0, Some(project(message)), control.1),
+    ]
+    .spacing(space(SpaceToken::Sm))
+    .align_y(Alignment::Center)
     .into()
 }
 

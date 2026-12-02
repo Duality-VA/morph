@@ -43,6 +43,8 @@ pub(crate) struct Cx<'a, 'b, M> {
     pub map: &'a dyn Fn(ViewAreaMessage) -> M,
     /// The optional template renderer supplied by the application.
     pub templates: Option<&'b TemplateSlot<'a, M>>,
+    /// The thumbnails the Shell decoded, for `ui.image`.
+    pub thumbs: &'a dyn crate::template::ThumbLookup,
 }
 
 impl<M> Cx<'_, '_, M> {
@@ -180,6 +182,22 @@ fn lengths_if_set(size: Sizing, fixes: &[Substitution]) -> (Option<Length>, Opti
 
 fn spread(align: Option<Align>) -> bool {
     matches!(align, Some(Align::Center | Align::End))
+}
+
+/// The part of the template render context an image slot reads.
+fn template_ctx<'a, M>(cx: &Cx<'a, '_, M>) -> crate::template::RenderCtx<'a> {
+    crate::template::RenderCtx {
+        assets: cx.assets,
+        palette: cx.palette,
+        density: cx.density,
+        scale: cx.scale,
+        zone: view_model::format::FixedOffset::UTC,
+        focus: crate::frame::state::FocusRegion::ViewArea,
+        captures_input: false,
+        now_ms: 0,
+        scraping: false,
+        thumbs: cx.thumbs,
+    }
 }
 
 fn padding_of(value: Option<SpaceToken>) -> Padding {
@@ -677,19 +695,45 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 None => template_box(cx, definition),
             }
         }
-        ViewNode::Image(node) => {
-            // UI: task 5.25 draws the handle through `image_slot`.
-            let side = f32::from(node.size.px());
-            container("")
-                .width(Length::Fixed(side))
-                .height(Length::Fixed(side))
-                .style(theme::container_tone_rounded(
-                    cx.palette,
-                    SurfaceTone::Surface,
-                    true,
-                    None,
-                ))
-                .into()
+        ViewNode::Image(image) => {
+            let side = image.size.px();
+            let known = image.entry.as_ref().filter(|id| cx.thumbs.known(id));
+            let slot: Element<'a, M> = match known {
+                // A known entry shows its thumbnail, or the image icon in the
+                // same square until it is decoded.
+                Some(id) => crate::template::thumbs::image_slot(
+                    Some(id),
+                    view_model::icon::IconName::Image,
+                    side,
+                    &template_ctx(cx),
+                    col(cx, Tone::Muted.color()),
+                ),
+                // An id the session does not know draws an empty box of the
+                // same size (Requirement 36.3).
+                None => container("")
+                    .width(Length::Fixed(f32::from(side)))
+                    .height(Length::Fixed(f32::from(side)))
+                    .style(theme::container_tone_rounded(
+                        cx.palette,
+                        SurfaceTone::None,
+                        true,
+                        None,
+                    ))
+                    .into(),
+            };
+            let (width, height) = lengths_if_set(image.sizing, fixes);
+            if width.is_none() && height.is_none() {
+                slot
+            } else {
+                let mut wrapper = container(slot);
+                if let Some(width) = width {
+                    wrapper = wrapper.width(width);
+                }
+                if let Some(height) = height {
+                    wrapper = wrapper.height(height);
+                }
+                wrapper.into()
+            }
         }
         _ => container(
             text("Unsupported primitive")

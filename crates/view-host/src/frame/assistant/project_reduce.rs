@@ -8,11 +8,14 @@
 use std::collections::BTreeSet;
 
 use view_model::assistant::Mode;
-use view_model::project::{ProjectHeader, ProjectStatus, STARTER_PROMPTS, Starter, fork_id};
+use view_model::project::{
+    PermissionState, ProjectHeader, ProjectStatus, STARTER_PROMPTS, Starter, fork_id,
+};
 
 use crate::frame::assistant::message::ProjectMessage;
 use crate::frame::assistant::reduce::{PanelEffect, send};
 use crate::frame::assistant::state::{LandingDialog, PanelFocus, PanelScreen, ProjectConfirm};
+use crate::frame::dialog::{Dialog, DialogRequest};
 use crate::frame::state::FrameState;
 
 /// Which header controls are enabled (Requirements 15.4 and 15.6).
@@ -232,6 +235,30 @@ pub(crate) fn reduce(state: &mut FrameState, message: ProjectMessage) -> Vec<Pan
             }
             Vec::new()
         }
+        ProjectMessage::Grant { plugin, permission } => {
+            // The grant waits for the dialog's own Grant button.
+            let description = permission_row(state, &plugin, &permission)
+                .filter(|row| row.state != PermissionState::Granted)
+                .map(|row| row.description.clone());
+            if let Some(description) = description {
+                state.popover = None;
+                state.dialog = Some(Dialog::from_request(DialogRequest::GrantPermission {
+                    plugin,
+                    permission,
+                    description,
+                }));
+            }
+            Vec::new()
+        }
+        ProjectMessage::Revoke { plugin, permission } => {
+            let granted = permission_row(state, &plugin, &permission)
+                .is_some_and(|row| row.state == PermissionState::Granted);
+            if granted {
+                vec![PanelEffect::RevokePermission { plugin, permission }]
+            } else {
+                Vec::new()
+            }
+        }
         ProjectMessage::ShowDiagnostics => {
             if state.assistant.project.is_some() {
                 state.assistant.diagnostics_open = !state.assistant.diagnostics_open;
@@ -273,6 +300,23 @@ pub(crate) fn reduce(state: &mut FrameState, message: ProjectMessage) -> Vec<Pan
             Vec::new()
         }
     }
+}
+
+/// One Permission line of one landing row.
+fn permission_row<'a>(
+    state: &'a FrameState,
+    plugin: &str,
+    permission: &str,
+) -> Option<&'a view_model::project::PermissionRow> {
+    state
+        .assistant
+        .landing
+        .rows
+        .iter()
+        .find(|row| row.id == plugin)?
+        .permissions
+        .iter()
+        .find(|row| row.permission == permission)
 }
 
 /// The header controls for the open project and the current Turn state.

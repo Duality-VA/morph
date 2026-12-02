@@ -385,6 +385,14 @@ fn layout_props(node: &ViewNode) -> Option<LayoutProps> {
             is_column: false,
             is_row: false,
         }),
+        ViewNode::Image(image) => Some(LayoutProps {
+            size: image.sizing,
+            align_x: None,
+            align_y: None,
+            max_width: None,
+            is_column: false,
+            is_row: false,
+        }),
         ViewNode::Text { sizing, .. } => Some(LayoutProps {
             size: *sizing,
             align_x: None,

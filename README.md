@@ -227,7 +227,9 @@ repository's branch, short commit, last commit and a Dirty value of `yes`, `no`
 or `?`; the committed `tests/fixtures/demo/projects-src/` repositories cover a
 clean tree, a size change, a same-size content change, a detached HEAD, a
 packed-refs-only branch, an index v4, a git file inside and one pointing
-outside, and a plain folder. No window Acceptance_Run
+outside, and a plain folder. The draft and Save cards ask for a declared
+Permission, and the Plugin_Landing rows carry `Grant` (after a confirmation) and
+`Revoke`, covered by headless rendering and message tests. No window Acceptance_Run
 has been recorded for this change, so a capability is marked working only where
 a test or a run observed it.
 

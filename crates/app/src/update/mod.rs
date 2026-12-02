@@ -304,6 +304,14 @@ fn handle_request(state: &mut AppState, request: HostRequest) -> Vec<Command> {
             operations::cancel(state);
             Vec::new()
         }
+        HostRequest::GrantPermission { plugin, permission } => {
+            let mut commands = match plugin_host::Permission::parse(&permission) {
+                Some(permission) => crate::grants::grant_from_panel(state, &plugin, permission),
+                None => Vec::new(),
+            };
+            commands.extend(apply_host_update(state, HostUpdate::DialogClosed));
+            commands
+        }
         HostRequest::RetryPlugin(plugin) => diagnostics::retry_plugin(state, &plugin),
         HostRequest::UseDefaultExplorer => diagnostics::use_default_explorer(state),
         HostRequest::OpenDiagnostics => diagnostics::open(state),

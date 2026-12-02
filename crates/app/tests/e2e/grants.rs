@@ -163,3 +163,112 @@ fn a_revoke_writes_the_store_without_the_grant() {
     };
     assert!(stored.get(&id, Permission::HiddenEntries).is_none());
 }
+
+// ---- The landing controls through the Update_Function (task 5.27) ----
+
+use view_host::frame::assistant::{PanelMessage, ProjectMessage};
+use view_host::frame::dialog::DialogMessage;
+use view_model::assistant::Mode;
+
+fn panel_message(driver: &mut HeadlessDriver, message: ProjectMessage) {
+    driver.send(Msg::Frame(FrameMessage::Assistant(PanelMessage::Project(
+        message,
+    ))));
+}
+
+fn has_hidden_count(state: &morph::state::AppState) -> bool {
+    let name = FieldName::new("hidden_count").expect("a field name");
+    state
+        .fields
+        .values()
+        .any(|fields| fields.get(&name).is_some())
+}
+
+/// Revoke on the landing row drops the scraped values; Grant asks first, and
+/// its confirmation brings them back.
+#[test]
+fn the_landing_controls_revoke_and_grant_through_the_update_function() {
+    let mut driver = driver();
+    open_path(&mut driver, &fake_path("home"));
+    driver.wait_until(has_hidden_count);
+    driver.send(Msg::Frame(FrameMessage::Assistant(
+        PanelMessage::ModeChanged(Mode::Plugin),
+    )));
+
+    let shown = |driver: &HeadlessDriver| {
+        driver
+            .state()
+            .frame
+            .assistant
+            .landing
+            .rows
+            .iter()
+            .find(|row| row.id == PLUGIN)
+            .map(|row| row.permissions.iter().map(|p| p.state).collect::<Vec<_>>())
+    };
+    assert_eq!(shown(&driver), Some(vec![PermissionState::Granted]));
+
+    panel_message(
+        &mut driver,
+        ProjectMessage::Revoke {
+            plugin: PLUGIN.to_owned(),
+            permission: "hidden_entries".to_owned(),
+        },
+    );
+    assert_eq!(shown(&driver), Some(vec![PermissionState::Pending]));
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        driver.send(Msg::Frame(FrameMessage::Tick(std::time::Instant::now())));
+        if !has_hidden_count(driver.state()) {
+            break;
+        }
+    }
+    assert!(
+        !has_hidden_count(driver.state()),
+        "the revoke dropped the scraped values"
+    );
+
+    // Pressing Grant only asks.
+    panel_message(
+        &mut driver,
+        ProjectMessage::Grant {
+            plugin: PLUGIN.to_owned(),
+            permission: "hidden_entries".to_owned(),
+        },
+    );
+    assert!(driver.state().frame.dialog.is_some());
+    assert_eq!(shown(&driver), Some(vec![PermissionState::Pending]));
+
+    driver.send(Msg::Frame(FrameMessage::Dialog(DialogMessage::Submit)));
+    assert!(driver.state().frame.dialog.is_none(), "the dialog closed");
+    assert_eq!(shown(&driver), Some(vec![PermissionState::Granted]));
+    driver.wait_until(has_hidden_count);
+    assert_eq!(hidden_counts(&driver), ["0", "1"]);
+}
+
+/// Cancel leaves the Permission pending.
+#[test]
+fn cancelling_the_grant_dialog_grants_nothing() {
+    let mut driver = driver();
+    driver.send(Msg::Frame(FrameMessage::Assistant(
+        PanelMessage::ModeChanged(Mode::Plugin),
+    )));
+    panel_message(
+        &mut driver,
+        ProjectMessage::Revoke {
+            plugin: PLUGIN.to_owned(),
+            permission: "hidden_entries".to_owned(),
+        },
+    );
+    panel_message(
+        &mut driver,
+        ProjectMessage::Grant {
+            plugin: PLUGIN.to_owned(),
+            permission: "hidden_entries".to_owned(),
+        },
+    );
+    assert!(driver.state().frame.dialog.is_some());
+    driver.send(Msg::Frame(FrameMessage::Dialog(DialogMessage::Cancel)));
+    assert!(driver.state().frame.dialog.is_none());
+    assert_eq!(row(&driver).permissions[0].state, PermissionState::Pending);
+}

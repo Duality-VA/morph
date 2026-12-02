@@ -9,7 +9,7 @@ use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize, Tone};
 
 use crate::assets::Assets;
 use crate::frame::diagnostics::{self, DiagnosticsPanel};
-use crate::frame::dialog::{self, ConfirmDialog, Dialog, NameDialog};
+use crate::frame::dialog::{self, ConfirmDialog, Dialog, GrantDialog, NameDialog};
 use crate::frame::message::{FrameMessage, NotificationMessage};
 use crate::frame::state::FrameState;
 use crate::frame::ui::{BOLD, col, icon_element, px, space};
@@ -37,6 +37,9 @@ pub(crate) fn dialog_card<'a>(
         }
         Dialog::DeletePermanently(confirm) | Dialog::NoTrash(confirm) => {
             body.extend(delete_body(state, palette, dialog, confirm));
+        }
+        Dialog::GrantPermission(grant) => {
+            body.extend(grant_body(state, palette, grant));
         }
     }
 
@@ -107,6 +110,38 @@ fn name_body<'a>(
         .color(col(palette, ColorToken::Danger));
 
     vec![input.into(), error.into()]
+}
+
+fn grant_body<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    grant: &'a GrantDialog,
+) -> Vec<Element<'a, FrameMessage>> {
+    let mut children: Vec<Element<'a, FrameMessage>> = vec![
+        text(format!("{} asks to:", grant.plugin))
+            .size(px(state, TextSize::Md))
+            .color(col(palette, ColorToken::Text))
+            .into(),
+        text(grant.description.clone())
+            .size(px(state, TextSize::Md))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text))
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+        text("You can revoke this later from the Plugin list.")
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::TextMuted))
+            .into(),
+    ];
+    if let Some(error) = &grant.error {
+        children.push(
+            text(error.clone())
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Danger))
+                .into(),
+        );
+    }
+    children
 }
 
 fn delete_body<'a>(

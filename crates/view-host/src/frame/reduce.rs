@@ -245,6 +245,13 @@ fn reduce_dialog(state: &mut FrameState, message: DialogMessage) -> Vec<Effect> 
                     confirm.pending = true;
                     HostRequest::ConfirmDeleteWithoutTrash
                 }
+                Dialog::GrantPermission(grant) => {
+                    grant.pending = true;
+                    HostRequest::GrantPermission {
+                        plugin: grant.plugin.clone(),
+                        permission: grant.permission.clone(),
+                    }
+                }
             };
 
             vec![Effect::Request(request)]
@@ -261,9 +268,9 @@ fn open_dialog(state: &mut FrameState, request: dialog::DialogRequest) -> Vec<Ef
             let range = dialog::stem_range(name, *is_folder);
             Some(dialog::grapheme_range(name, range))
         }
-        dialog::DialogRequest::DeletePermanently { .. } | dialog::DialogRequest::NoTrash { .. } => {
-            None
-        }
+        dialog::DialogRequest::DeletePermanently { .. }
+        | dialog::DialogRequest::NoTrash { .. }
+        | dialog::DialogRequest::GrantPermission { .. } => None,
     };
 
     state.popover = None;

@@ -52,6 +52,20 @@ pub enum ProjectMessage {
     ConfirmDiscard,
     /// The header's error count was pressed.
     ShowDiagnostics,
+    /// A row's `Grant` was pressed; the frame asks before anything is granted.
+    Grant {
+        /// The plugin id.
+        plugin: String,
+        /// The Permission's manifest name.
+        permission: String,
+    },
+    /// A row's `Revoke` was pressed.
+    Revoke {
+        /// The plugin id.
+        plugin: String,
+        /// The Permission's manifest name.
+        permission: String,
+    },
 
     // ---- From the Shell ----
     /// The Shell rebuilt the plugin list.
