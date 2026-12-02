@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use view_model::action::{Action, ActionKey, ActionValue};
 use view_model::field::FieldRef;
-use view_model::node::{SelectOption, ViewNode};
+use view_model::layout::{Length, MaxWidth, Sizing};
+use view_model::node::{Align, SelectOption, ViewNode};
 use view_model::rules::{CellRule, Condition, Literal, RuleEffect, RuleTest};
 use view_model::template::{
     CardBadge, CardField, CardImage, CardsSpec, ColumnFormat, ColumnSpec, GridSpec, Group, GroupBy,
@@ -32,20 +33,31 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             tone,
             border,
             child,
-            ..
+            size,
+            align_x,
+            align_y,
+            max_width,
+            radius,
         } => {
             let table = OwnedSource::table()
                 .with("type", OwnedSource::string("container"))
                 .with("tone", OwnedSource::string(tone.as_str()))
                 .with("border", OwnedSource::boolean(*border));
             let table = optional_space(table, "padding", *padding);
+            let table = sizing_source(table, *size);
+            let table = align_source(table, *align_x, *align_y);
+            let table = max_width_source(table, *max_width);
+            let table = match radius {
+                Some(radius) => table.with("radius", OwnedSource::string(radius.as_str())),
+                None => table,
+            };
             table.with_index(1, node_source(child))
         }
         ViewNode::Scrollable {
             id,
             direction,
             child,
-            ..
+            size,
         } => {
             let table = OwnedSource::table()
                 .with("type", OwnedSource::string("scrollable"))
@@ -54,6 +66,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
                 Some(id) => table.with("id", OwnedSource::string(id.as_str())),
                 None => table,
             };
+            let table = sizing_source(table, *size);
             table.with_index(1, node_source(child))
         }
         ViewNode::Spacer { grow } => OwnedSource::table()
@@ -66,14 +79,17 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             tone,
             weight,
             wrap,
-            ..
-        } => OwnedSource::table()
-            .with("type", OwnedSource::string("text"))
-            .with("value", OwnedSource::string(value))
-            .with("size", OwnedSource::string(size.as_str()))
-            .with("tone", OwnedSource::string(tone.as_str()))
-            .with("weight", OwnedSource::string(weight.as_str()))
-            .with("wrap", OwnedSource::boolean(*wrap)),
+            sizing,
+        } => {
+            let table = OwnedSource::table()
+                .with("type", OwnedSource::string("text"))
+                .with("value", OwnedSource::string(value))
+                .with("size", OwnedSource::string(size.as_str()))
+                .with("tone", OwnedSource::string(tone.as_str()))
+                .with("weight", OwnedSource::string(weight.as_str()))
+                .with("wrap", OwnedSource::boolean(*wrap));
+            sizing_source(table, *sizing)
+        }
         ViewNode::Icon { name, tone, size } => OwnedSource::table()
             .with("type", OwnedSource::string("icon"))
             .with("name", OwnedSource::string(name.as_str()))
@@ -92,7 +108,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             icon,
             style,
             on_press,
-            ..
+            size,
         } => {
             let table = OwnedSource::table()
                 .with("type", OwnedSource::string("button"))
@@ -105,6 +121,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
                 Some(icon) => table.with("icon", OwnedSource::string(icon.as_str())),
                 None => table,
             };
+            let table = sizing_source(table, *size);
             match on_press {
                 Some(action) => table.with("on_press", action_source(action)),
                 None => table,
@@ -187,6 +204,9 @@ fn layout_source(
         .with("align", OwnedSource::string(layout.align.as_str()));
     let table = optional_space(table, "gap", layout.gap);
     let table = optional_space(table, "padding", layout.padding);
+    let table = sizing_source(table, layout.size);
+    let table = align_source(table, layout.align_x, layout.align_y);
+    let table = max_width_source(table, layout.max_width);
     if let Some(child) = child {
         return table.with_index(1, node_source(child));
     }
@@ -200,6 +220,45 @@ fn layout_source(
 fn optional_space(table: OwnedSource, key: &str, value: Option<Space>) -> OwnedSource {
     match value {
         Some(value) => table.with(key, OwnedSource::string(value.as_str())),
+        None => table,
+    }
+}
+
+fn sizing_source(mut table: OwnedSource, size: Sizing) -> OwnedSource {
+    if size.width != Length::Shrink {
+        table = length_source(table, "width", size.width);
+    }
+    if size.height != Length::Shrink {
+        table = length_source(table, "height", size.height);
+    }
+    table
+}
+
+fn length_source(table: OwnedSource, key: &str, length: Length) -> OwnedSource {
+    match length {
+        Length::Shrink => table.with(key, OwnedSource::string("shrink")),
+        Length::Fill => table.with(key, OwnedSource::string("fill")),
+        Length::Portion(portion) => table.with(
+            key,
+            OwnedSource::table().with("portion", OwnedSource::integer(i64::from(portion.get()))),
+        ),
+    }
+}
+
+fn align_source(table: OwnedSource, align_x: Option<Align>, align_y: Option<Align>) -> OwnedSource {
+    let table = match align_x {
+        Some(align) => table.with("align_x", OwnedSource::string(align.as_str())),
+        None => table,
+    };
+    match align_y {
+        Some(align) => table.with("align_y", OwnedSource::string(align.as_str())),
+        None => table,
+    }
+}
+
+fn max_width_source(table: OwnedSource, max_width: Option<MaxWidth>) -> OwnedSource {
+    match max_width {
+        Some(width) => table.with("max_width", OwnedSource::string(width.as_str())),
         None => table,
     }
 }

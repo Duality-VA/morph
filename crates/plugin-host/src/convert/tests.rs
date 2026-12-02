@@ -1143,6 +1143,102 @@ fn a_badge_string_uses_the_field_and_no_rules() {
     assert!(badge.rules.is_empty());
 }
 
+// --- Task 3.10: layout props ---------------------------------------------
+
+#[test]
+fn layout_props_read_every_token() {
+    let column = table("column")
+        .with("width", OwnedSource::string("fill"))
+        .with(
+            "height",
+            OwnedSource::table().with("portion", OwnedSource::integer(2)),
+        )
+        .with("align_x", OwnedSource::string("center"))
+        .with("align_y", OwnedSource::string("end"))
+        .with("max_width", OwnedSource::string("lg"))
+        .with("align", OwnedSource::string("start"));
+    let converted = convert(&column).expect("column");
+    let ViewNode::Column(layout) = converted.node else {
+        panic!("a column");
+    };
+    assert_eq!(layout.size.width, view_model::layout::Length::Fill);
+    assert_eq!(
+        layout.size.height,
+        view_model::layout::Length::Portion(std::num::NonZeroU8::new(2).expect("nonzero"))
+    );
+    assert_eq!(layout.align_x, Some(Align::Center));
+    assert_eq!(layout.align_y, Some(Align::End));
+    assert_eq!(layout.max_width, Some(view_model::layout::MaxWidth::Lg));
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.key == "align"
+                && warning.reason == super::elements::WarningReason::Ignored)
+    );
+
+    let container = table("container")
+        .with_index(1, table("divider"))
+        .with("radius", OwnedSource::string("md"))
+        .with("max_width", OwnedSource::string("sm"))
+        .with("height", OwnedSource::string("fill"));
+    let converted = convert(&container).expect("container");
+    let ViewNode::Container {
+        radius,
+        max_width,
+        size,
+        ..
+    } = converted.node
+    else {
+        panic!("a container");
+    };
+    assert_eq!(radius, Some(view_model::layout::CornerRadius::Md));
+    assert_eq!(max_width, Some(view_model::layout::MaxWidth::Sm));
+    assert_eq!(size.height, view_model::layout::Length::Fill);
+
+    let text = table("text").with("value", OwnedSource::string("x")).with(
+        "width",
+        OwnedSource::table().with("portion", OwnedSource::integer(3)),
+    );
+    let converted = convert(&text).expect("text");
+    let ViewNode::Text { sizing, .. } = converted.node else {
+        panic!("text");
+    };
+    assert_eq!(
+        sizing.width,
+        view_model::layout::Length::Portion(std::num::NonZeroU8::new(3).expect("nonzero"))
+    );
+}
+
+#[test]
+fn bad_layout_props_warn_and_keep_the_default() {
+    let column = table("column")
+        .with("width", OwnedSource::string("wide"))
+        .with(
+            "height",
+            OwnedSource::table().with("portion", OwnedSource::integer(0)),
+        )
+        .with("align_y", OwnedSource::string("middle"))
+        .with("max_width", OwnedSource::string("huge"))
+        .with_index(1, table("divider"));
+    let converted = convert(&column).expect("column");
+    let ViewNode::Column(layout) = converted.node else {
+        panic!("a column");
+    };
+    assert_eq!(layout.size.width, view_model::layout::Length::Shrink);
+    assert_eq!(layout.size.height, view_model::layout::Length::Shrink);
+    assert_eq!(layout.align_y, None);
+    assert_eq!(layout.max_width, None);
+    assert_eq!(
+        converted
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason == super::elements::WarningReason::InvalidToken)
+            .count(),
+        4
+    );
+}
+
 // --- Rejections -----------------------------------------------------------
 
 #[test]

@@ -7,6 +7,8 @@
 use std::str::FromStr;
 
 use view_model::field::{FieldName, FieldRef};
+use view_model::layout::{CornerRadius, Length, MaxWidth, Sizing};
+use view_model::node::Align;
 use view_model::rules::{CellRule, Condition, Literal, Num, RuleEffect, RuleTest};
 use view_model::template::{Aggregate, ColumnFormat, ComputedSpec, Currency, GroupBy, SummaryItem};
 use view_model::tokens::Tone;
@@ -998,4 +1000,198 @@ fn summary_item<S: Source>(
         format,
         filter,
     }))
+}
+
+/// Reads the `width` and `height` keys of a sizable primitive.
+pub(super) fn sizing<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+) -> Result<Sizing, Rejection> {
+    Ok(Sizing {
+        width: length(w, table, path, "width")?.unwrap_or(Length::Shrink),
+        height: length(w, table, path, "height")?.unwrap_or(Length::Shrink),
+    })
+}
+
+fn length<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+    key: &str,
+) -> Result<Option<Length>, Rejection> {
+    let value = table
+        .get(key)
+        .map_err(|error| Rejection::at(path, error.0))?;
+    match value.shape() {
+        Shape::Nil => Ok(None),
+        Shape::Str(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            match text.as_ref() {
+                "fill" => Ok(Some(Length::Fill)),
+                "shrink" => Ok(Some(Length::Shrink)),
+                _ => {
+                    w.warn(
+                        path,
+                        key,
+                        WarningReason::InvalidToken,
+                        Some(text.into_owned()),
+                    );
+                    Ok(None)
+                }
+            }
+        }
+        Shape::Table(table) => {
+            let portion = table
+                .get("portion")
+                .map_err(|error| Rejection::at(path, error.0))?;
+            let portion = match portion.shape() {
+                Shape::Integer(value) if (1..=12).contains(&value) => Some(value as u8),
+                Shape::Number(value)
+                    if value.is_finite()
+                        && value.fract() == 0.0
+                        && (1.0..=12.0).contains(&value) =>
+                {
+                    Some(value as u8)
+                }
+                _ => {
+                    w.warn(
+                        path,
+                        key,
+                        WarningReason::InvalidToken,
+                        Some(type_name(&portion).to_owned()),
+                    );
+                    None
+                }
+            };
+            match portion.and_then(std::num::NonZeroU8::new) {
+                Some(portion) => Ok(Some(Length::Portion(portion))),
+                None => Ok(None),
+            }
+        }
+        _ => {
+            w.warn(
+                path,
+                key,
+                WarningReason::InvalidToken,
+                Some(type_name(&value).to_owned()),
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Reads `align_x` or `align_y`.
+pub(super) fn align_axis<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+    key: &str,
+) -> Result<Option<Align>, Rejection> {
+    let value = table
+        .get(key)
+        .map_err(|error| Rejection::at(path, error.0))?;
+    match value.shape() {
+        Shape::Nil => Ok(None),
+        Shape::Str(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            match Align::from_name(&text) {
+                Some(align) => Ok(Some(align)),
+                None => {
+                    w.warn(
+                        path,
+                        key,
+                        WarningReason::InvalidToken,
+                        Some(text.into_owned()),
+                    );
+                    Ok(None)
+                }
+            }
+        }
+        _ => {
+            w.warn(
+                path,
+                key,
+                WarningReason::InvalidToken,
+                Some(type_name(&value).to_owned()),
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Reads the `max_width` key.
+pub(super) fn max_width<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+) -> Result<Option<MaxWidth>, Rejection> {
+    let value = table
+        .get("max_width")
+        .map_err(|error| Rejection::at(path, error.0))?;
+    match value.shape() {
+        Shape::Nil => Ok(None),
+        Shape::Str(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            match MaxWidth::from_name(&text) {
+                Some(width) => Ok(Some(width)),
+                None => {
+                    w.warn(
+                        path,
+                        "max_width",
+                        WarningReason::InvalidToken,
+                        Some(text.into_owned()),
+                    );
+                    Ok(None)
+                }
+            }
+        }
+        _ => {
+            w.warn(
+                path,
+                "max_width",
+                WarningReason::InvalidToken,
+                Some(type_name(&value).to_owned()),
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Reads the `radius` key of a container.
+pub(super) fn radius<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+) -> Result<Option<CornerRadius>, Rejection> {
+    let value = table
+        .get("radius")
+        .map_err(|error| Rejection::at(path, error.0))?;
+    match value.shape() {
+        Shape::Nil => Ok(None),
+        Shape::Str(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            match CornerRadius::from_name(&text) {
+                Some(radius) => Ok(Some(radius)),
+                None => {
+                    w.warn(
+                        path,
+                        "radius",
+                        WarningReason::InvalidToken,
+                        Some(text.into_owned()),
+                    );
+                    Ok(None)
+                }
+            }
+        }
+        _ => {
+            w.warn(
+                path,
+                "radius",
+                WarningReason::InvalidToken,
+                Some(type_name(&value).to_owned()),
+            );
+            Ok(None)
+        }
+    }
 }

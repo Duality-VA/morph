@@ -170,16 +170,41 @@ impl ElementType {
     /// The properties this type accepts, in Table 11.1 order.
     fn properties(self) -> &'static [&'static str] {
         match self {
-            Self::Column | Self::Row => &["type", "gap", "padding", "align"],
-            Self::Container => &["type", "padding", "tone", "border"],
-            Self::Scrollable => &["type", "id", "direction"],
+            Self::Column | Self::Row => &[
+                "type",
+                "gap",
+                "padding",
+                "align",
+                "width",
+                "height",
+                "align_x",
+                "align_y",
+                "max_width",
+            ],
+            Self::Container => &[
+                "type",
+                "padding",
+                "tone",
+                "border",
+                "width",
+                "height",
+                "align_x",
+                "align_y",
+                "max_width",
+                "radius",
+            ],
+            Self::Scrollable => &["type", "id", "direction", "width", "height"],
             Self::Spacer => &["type", "grow"],
             Self::Divider => &["type"],
-            Self::Text => &["type", "value", "size", "tone", "weight", "wrap"],
+            Self::Text => &[
+                "type", "value", "size", "tone", "weight", "wrap", "width", "height",
+            ],
             Self::Icon => &["type", "name", "tone", "size"],
             Self::Badge => &["type", "label", "tone"],
             Self::Progress => &["type", "value", "tone"],
-            Self::Button => &["type", "label", "icon", "style", "on_press"],
+            Self::Button => &[
+                "type", "label", "icon", "style", "on_press", "width", "height",
+            ],
             Self::Input => &[
                 "type",
                 "id",
@@ -446,6 +471,11 @@ impl Walker {
                     .token::<SurfaceTone, _>(&table, &path, "tone")?
                     .unwrap_or(SurfaceTone::None);
                 let border = self.boolean(&table, &path, "border")?.unwrap_or(false);
+                let size = template_props::sizing(self, &table, &path)?;
+                let align_x = template_props::align_axis(self, &table, &path, "align_x")?;
+                let align_y = template_props::align_axis(self, &table, &path, "align_y")?;
+                let max_width = template_props::max_width(self, &table, &path)?;
+                let radius = template_props::radius(self, &table, &path)?;
                 let children = self.children(&table, &path, &sequence, 1)?;
                 ViewNode::Container {
                     padding,
@@ -454,11 +484,11 @@ impl Walker {
                     child: Box::new(children.into_iter().next().ok_or_else(|| {
                         Rejection::at(&path, "a container needs exactly one child, found 0")
                     })?),
-                    size: Default::default(),
-                    align_x: None,
-                    align_y: None,
-                    max_width: None,
-                    radius: Default::default(),
+                    size,
+                    align_x,
+                    align_y,
+                    max_width,
+                    radius,
                 }
             }
             ElementType::Scrollable => {
@@ -473,7 +503,7 @@ impl Walker {
                     child: Box::new(children.into_iter().next().ok_or_else(|| {
                         Rejection::at(&path, "a scrollable needs exactly one child, found 0")
                     })?),
-                    size: Default::default(),
+                    size: template_props::sizing(self, &table, &path)?,
                 }
             }
             ElementType::Spacer => ViewNode::Spacer {
@@ -492,7 +522,7 @@ impl Walker {
                     .token::<Weight, _>(&table, &path, "weight")?
                     .unwrap_or(Weight::Regular),
                 wrap: self.boolean(&table, &path, "wrap")?.unwrap_or(true),
-                sizing: Default::default(),
+                sizing: template_props::sizing(self, &table, &path)?,
             },
             ElementType::Icon => ViewNode::Icon {
                 name: self.required_token::<IconName, _>(&table, &path, "name")?,
@@ -562,7 +592,7 @@ impl Walker {
                         .token::<ButtonStyle, _>(&table, &path, "style")?
                         .unwrap_or(ButtonStyle::Secondary),
                     on_press: self.action(&table, &path, "on_press")?,
-                    size: Default::default(),
+                    size: template_props::sizing(self, &table, &path)?,
                 }
             }
             ElementType::Input => ViewNode::Input {
@@ -638,20 +668,38 @@ impl Walker {
     ) -> Result<Layout, Rejection> {
         let gap = self.token_opt::<Space, _>(table, path, "gap")?;
         let padding = self.token_opt::<Space, _>(table, path, "padding")?;
+        let align_present = !matches!(
+            table
+                .get("align")
+                .map_err(|error| Rejection::at(path, error.0))?
+                .shape(),
+            Shape::Nil
+        );
         let align = self
             .token::<Align, _>(table, path, "align")?
             .unwrap_or(Align::Start);
+        let size = template_props::sizing(self, table, path)?;
+        let align_x = template_props::align_axis(self, table, path, "align_x")?;
+        let align_y = template_props::align_axis(self, table, path, "align_y")?;
+        let max_width = template_props::max_width(self, table, path)?;
+        let overridden = match element_type {
+            ElementType::Column => align_x.is_some(),
+            ElementType::Row => align_y.is_some(),
+            _ => false,
+        };
+        if overridden && align_present {
+            self.warn(path, "align", WarningReason::Ignored, None);
+        }
         let children = self.children(table, path, sequence, usize::MAX)?;
-        let _ = element_type;
         Ok(Layout {
             gap,
             align,
             padding,
             children,
-            size: Default::default(),
-            align_x: None,
-            align_y: None,
-            max_width: None,
+            size,
+            align_x,
+            align_y,
+            max_width,
         })
     }
 

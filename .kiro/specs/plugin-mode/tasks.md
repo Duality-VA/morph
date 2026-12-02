@@ -443,7 +443,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Each rule, literal list, card field, summary item and `group_by` counts as one node, and each rule text, label and literal against the 4 KiB string limit. `print.rs` `canonical_json` prints each new field only when it differs from its default.
     - _Requirements: 22.2, 22.3, 24.1, 24.2, 24.3, 24.4, 25.1, 25.2, 27.2, 27.3_
 
-  - [ ] 3.10 [Backend] Convert the Layout_Props
+  - [x] 3.10 [Backend] Convert the Layout_Props
     - `template_props.rs`: `sizing`, `align_axis`, `max_width`, `radius`; `elements.rs` reads them on `column`, `row`, `container`, `scrollable`, `text` and `button`. `align_x` on a column or `align_y` on a row wins over `align` on that axis, and `align` warns with `Ignored`. Every value outside its token set warns with `InvalidToken` and is ignored; no new key takes a colour, pixel count or font.
     - _Requirements: 26.1, 26.2, 26.3, 26.4, 26.5_
 

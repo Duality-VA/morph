@@ -33,8 +33,8 @@ pub enum ViewNode {
         align_y: Option<Align>,
         /// The largest width.
         max_width: Option<MaxWidth>,
-        /// The corner radius.
-        radius: CornerRadius,
+        /// The corner radius, when one is set.
+        radius: Option<CornerRadius>,
     },
     /// A scrollable viewport.
     Scrollable {
