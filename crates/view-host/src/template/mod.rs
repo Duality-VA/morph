@@ -9,7 +9,7 @@ use view_model::node::ViewNode;
 use view_model::palette::Palette;
 use view_model::selection::Selection;
 use view_model::template::{
-    CardsSpec, ColumnSpec, FolderCell, GridSpec, Group, SortSpec, TileSize,
+    CardsSpec, ColumnSpec, FolderCell, GridSpec, Group, GroupBy, SortSpec, SummaryItem, TileSize,
 };
 use view_model::tokens::{Density, FontScale, row_height_px};
 
@@ -22,9 +22,11 @@ use crate::view_area::analysis::RenderNote;
 pub mod band;
 pub mod display;
 pub mod geometry;
+pub mod group_by;
 pub mod icons;
 pub mod kind;
 pub mod preview;
+pub mod rules;
 pub mod sort;
 pub mod state;
 pub mod store;
@@ -76,6 +78,10 @@ pub struct TemplateConfig<'a> {
     pub sort: Option<&'a SortSpec>,
     /// The optional groups.
     pub groups: Option<&'a [Group]>,
+    /// The host-built grouping.
+    pub group_by: Option<&'a GroupBy>,
+    /// The summary items.
+    pub summary: &'a [SummaryItem],
     /// Whether folders sort first.
     pub folders_first: bool,
     /// The render time in epoch milliseconds.
@@ -93,6 +99,8 @@ impl Default for TemplateConfig<'_> {
             cards: None,
             sort: None,
             groups: None,
+            group_by: None,
+            summary: &[],
             folders_first: false,
             now_ms: 0,
             scraping: false,
@@ -126,6 +134,10 @@ pub struct TemplateSpec {
     pub sort: Option<SortSpec>,
     /// The optional groups.
     pub groups: Option<Vec<Group>>,
+    /// The host-built grouping.
+    pub group_by: Option<GroupBy>,
+    /// The summary items.
+    pub summary: Vec<SummaryItem>,
     /// Whether folders sort first.
     pub folders_first: bool,
     /// The render time in epoch milliseconds.
@@ -144,6 +156,8 @@ impl TemplateSpec {
             cards: config.cards.cloned(),
             sort: config.sort.cloned(),
             groups: config.groups.map(|groups| groups.to_vec()),
+            group_by: config.group_by.cloned(),
+            summary: config.summary.to_vec(),
             folders_first: config.folders_first,
             now_ms: config.now_ms,
             scraping: config.scraping,
@@ -263,6 +277,8 @@ mod tests {
             sort: Some(&sort),
             groups: Some(&groups),
             folders_first: false,
+            group_by: None,
+            summary: &[],
             now_ms: 0,
             scraping: false,
         };
@@ -283,6 +299,8 @@ mod tests {
             cards: None,
             sort: None,
             groups: None,
+            group_by: None,
+            summary: Vec::new(),
             folders_first: true,
             now_ms: 0,
             scraping: false,
@@ -459,6 +477,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             cards: None,
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
+            group_by: spec.group_by.as_ref(),
+            summary: &spec.summary,
             folders_first: spec.folders_first,
             now_ms: 0,
             scraping: false,
@@ -470,6 +490,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             cards: None,
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
+            group_by: spec.group_by.as_ref(),
+            summary: &spec.summary,
             folders_first: spec.folders_first,
             now_ms: 0,
             scraping: false,
@@ -481,6 +503,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             cards: None,
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
+            group_by: spec.group_by.as_ref(),
+            summary: &spec.summary,
             folders_first: spec.folders_first,
             now_ms: 0,
             scraping: false,
@@ -492,6 +516,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             cards: Some(spec),
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
+            group_by: spec.group_by.as_ref(),
+            summary: &spec.summary,
             folders_first: spec.folders_first,
             now_ms: 0,
             scraping: false,

@@ -1,16 +1,18 @@
 //! The Display_Order: sort, group and tree expansion (`view.md` §6.1, §6.2–§6.4).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use view_model::action::SessionId;
 use view_model::field::FieldRef;
 use view_model::group;
 use view_model::template::{ColumnAlign, ColumnSpec, TableSpec};
 
-use crate::template::sort::{SortKey, sort};
+use crate::template::sort::{SortKey, sort, sort_computed};
 use crate::template::state::TemplateState;
 use crate::template::store::{EntryStore, StoreEntry};
+use crate::template::{TemplateSpec, group_by, rules};
 use crate::view_area::analysis::{RenderNote, RenderNoteKind};
+use view_model::format::{FixedOffset, FormatTime};
 
 /// The deepest tree level a row shows.
 pub const MAX_DEPTH: usize = 16;
@@ -56,6 +58,8 @@ pub struct DisplayOrder {
     pub entry_ids: Vec<SessionId>,
     /// The normalised columns, table/tree only.
     pub columns: Vec<ColumnSpec>,
+    /// Each entry's matched rule index for every computed column.
+    pub computed: HashMap<SessionId, Vec<usize>>,
     /// Notes about this build.
     pub notes: Vec<RenderNote>,
 }
@@ -68,10 +72,12 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
     } else {
         normalise_columns(&config.columns)
     };
+    let computed = computed_columns(store, config);
     let mut order = DisplayOrder {
         rows: Vec::new(),
         entry_ids: Vec::new(),
         columns,
+        computed,
         notes: Vec::new(),
     };
     let key = SortKey {
@@ -88,13 +94,33 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
         crate::template::TemplateKind::Table
         | crate::template::TemplateKind::Grid
         | crate::template::TemplateKind::Cards => {
-            let sorted = sort(store.entries(), key);
+            let sorted = sort_ids(store, store.entries(), config, key, &order.computed);
             let sorted = dedup_ids(sorted, &mut seen);
-            if let Some(groups) = config.groups.as_deref() {
+            let at = FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: config.now_ms,
+            };
+            let resolved = if let Some(groups) = config.groups.as_deref() {
                 let (resolved, duplicates) = group::resolve(&sorted, groups);
                 for duplicate in duplicates {
                     notes.push(duplicate_note(&duplicate));
                 }
+                resolved
+            } else if let Some(by) = &config.group_by {
+                let (resolved, group_notes) =
+                    group_by::groups(store, config, &sorted, by, &config.columns, at);
+                notes.extend(group_notes);
+                resolved
+            } else {
+                Vec::new()
+            };
+            if resolved.is_empty() && config.groups.is_none() && config.group_by.is_none() {
+                for id in sorted {
+                    if let Some(entry) = store.get(&id) {
+                        push_entry(&mut order, entry, 1, Chevron::None);
+                    }
+                }
+            } else {
                 for group in resolved {
                     order.rows.push(Row::Group {
                         title: group.title,
@@ -106,16 +132,10 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
                         }
                     }
                 }
-            } else {
-                for id in sorted {
-                    if let Some(entry) = store.get(&id) {
-                        push_entry(&mut order, entry, 1, Chevron::None);
-                    }
-                }
             }
         }
         crate::template::TemplateKind::Tree => {
-            let sorted = sort(store.entries(), key);
+            let sorted = sort_ids(store, store.entries(), config, key, &order.computed);
             let sorted = dedup_ids(sorted, &mut HashSet::new());
             if let Some(groups) = config.groups.as_deref() {
                 let (resolved, duplicates) = group::resolve(&sorted, groups);
@@ -140,6 +160,7 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
                         key,
                         &mut seen,
                         &state.expanded,
+                        config,
                     );
                 }
             } else {
@@ -155,6 +176,7 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
                     key,
                     &mut seen,
                     &state.expanded,
+                    config,
                 );
             }
         }
@@ -168,6 +190,51 @@ fn dedup_ids(ids: Vec<SessionId>, seen: &mut HashSet<SessionId>) -> Vec<SessionI
     ids.into_iter()
         .filter(|id| seen.insert(id.clone()))
         .collect()
+}
+
+fn computed_columns(store: &EntryStore, config: &TemplateSpec) -> HashMap<SessionId, Vec<usize>> {
+    let mut map = HashMap::new();
+    if !config
+        .columns
+        .iter()
+        .any(|column| column.computed.is_some())
+    {
+        return map;
+    }
+    for entry in store.entries() {
+        let mut row = vec![0; config.columns.len()];
+        for (index, column) in config.columns.iter().enumerate() {
+            if let Some(computed) = &column.computed {
+                let (rule, _) = rules::computed_key(computed, &column.rules, entry, config.now_ms);
+                row[index] = rule;
+            }
+        }
+        map.insert(entry.id.clone(), row);
+    }
+    map
+}
+
+fn sort_ids(
+    store: &EntryStore,
+    entries: &[StoreEntry],
+    config: &TemplateSpec,
+    key: SortKey<'_>,
+    computed: &HashMap<SessionId, Vec<usize>>,
+) -> Vec<SessionId> {
+    let _ = store;
+    if let FieldRef::Computed(key_name) = &key.spec.by
+        && let Some((index, column)) = config.columns.iter().enumerate().find(
+            |(_, column)| matches!(&column.field, FieldRef::Computed(other) if other == key_name),
+        )
+        && let Some(spec) = &column.computed
+    {
+        let indices: HashMap<SessionId, usize> = computed
+            .iter()
+            .filter_map(|(id, rules)| rules.get(index).map(|rule| (id.clone(), *rule)))
+            .collect();
+        return sort_computed(entries, key, &spec.from, &indices);
+    }
+    sort(entries, key)
 }
 
 fn push_entry(order: &mut DisplayOrder, entry: &StoreEntry, depth: u8, chevron: Chevron) {
@@ -187,12 +254,13 @@ fn walk(
     key: SortKey<'_>,
     seen: &mut HashSet<SessionId>,
     expanded: &BTreeSet<SessionId>,
+    config: &TemplateSpec,
 ) {
     if depth > MAX_DEPTH {
         return;
     }
 
-    for id in sort(&entries, key) {
+    for id in sort_ids(store, &entries, config, key, &order.computed) {
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -224,6 +292,7 @@ fn walk(
                 key,
                 seen,
                 expanded,
+                config,
             );
         }
     }
@@ -244,7 +313,11 @@ fn normalise_columns(columns: &[ColumnSpec]) -> (Vec<ColumnSpec>, Vec<RenderNote
         return (TableSpec::default_columns(), Vec::new());
     }
 
-    let mut result = columns.to_vec();
+    let mut result: Vec<ColumnSpec> = columns
+        .iter()
+        .filter(|column| column.visible)
+        .cloned()
+        .collect();
     let mut notes = Vec::new();
     let name_positions: Vec<usize> = result
         .iter()
@@ -290,6 +363,7 @@ mod tests {
     use crate::template::{TemplateKind, TemplateMetrics, TemplateSpec};
     use proptest::prelude::*;
     use std::collections::{HashMap, HashSet};
+    use view_model::field::FieldName;
     use view_model::template::Group;
     use view_model::tokens::Density;
 
@@ -305,6 +379,8 @@ mod tests {
             cards: None,
             sort: None,
             groups,
+            group_by: None,
+            summary: Vec::new(),
             folders_first: true,
             now_ms: 0,
             scraping: false,
@@ -458,5 +534,181 @@ mod tests {
                 assert!(matches!(order.rows.first(), Some(Row::Group { .. })));
             }
         }
+    }
+
+    #[test]
+    fn hidden_columns_leave_the_display_order() {
+        let mut hidden = ColumnSpec::of(
+            FieldRef::Modified,
+            std::num::NonZeroU16::new(1).expect("one"),
+            ColumnAlign::Start,
+        );
+        hidden.visible = false;
+        let store = FixtureStore::store(vec![
+            FixtureStore::file("a", "a"),
+            FixtureStore::file("b", "b"),
+        ]);
+        let state = state(
+            TemplateKind::Table,
+            vec![
+                ColumnSpec::of(
+                    FieldRef::Name,
+                    std::num::NonZeroU16::new(3).expect("three"),
+                    ColumnAlign::Start,
+                ),
+                hidden,
+            ],
+            None,
+        );
+        let order = build(&store, &state);
+        assert_eq!(order.columns.len(), 1);
+        assert_eq!(order.columns[0].field, FieldRef::Name);
+    }
+
+    #[test]
+    fn a_computed_column_sorts_by_rule_index_then_value() {
+        use view_model::rules::{CellRule, Condition, Num, RuleEffect, RuleTest};
+        use view_model::template::{ComputedSpec, SortDir, SortSpec};
+
+        let status = FieldName::new("status").expect("valid field");
+        let mut computed = ColumnSpec::of(
+            FieldRef::Computed(status.clone()),
+            std::num::NonZeroU16::new(1).expect("one"),
+            ColumnAlign::Start,
+        );
+        computed.computed = Some(ComputedSpec {
+            from: FieldRef::Size,
+            default: RuleEffect {
+                text: Some("big".to_owned()),
+                ..Default::default()
+            },
+        });
+        computed.rules = vec![CellRule {
+            test: RuleTest {
+                field: None,
+                condition: Condition::Lt(Num::new(10.0).expect("finite")),
+            },
+            effect: RuleEffect {
+                text: Some("small".to_owned()),
+                ..Default::default()
+            },
+        }];
+        let mut small = FixtureStore::file("b", "b");
+        small.size = Some(5);
+        let mut big = FixtureStore::file("a", "a");
+        big.size = Some(50);
+        let store = FixtureStore::store(vec![big, small]);
+        let columns = vec![
+            ColumnSpec::of(
+                FieldRef::Name,
+                std::num::NonZeroU16::new(3).expect("three"),
+                ColumnAlign::Start,
+            ),
+            computed,
+        ];
+        let config = crate::template::TemplateConfig {
+            kind: TemplateKind::Table,
+            columns: &columns,
+            grid: None,
+            cards: None,
+            sort: Some(&SortSpec {
+                by: FieldRef::Computed(status),
+                dir: SortDir::Asc,
+            }),
+            groups: None,
+            group_by: None,
+            summary: &[],
+            folders_first: true,
+            now_ms: 0,
+            scraping: false,
+        };
+        let (state, _) = TemplateState::create(
+            &config,
+            &store,
+            TemplateMetrics::new(Density::Comfortable, None),
+        );
+        let order = build(&store, &state);
+        assert_eq!(
+            order.entry_ids,
+            vec![SessionId::new("b"), SessionId::new("a")]
+        );
+        assert_eq!(order.computed[&SessionId::new("b")][1], 0);
+        assert_eq!(order.computed[&SessionId::new("a")][1], 1);
+    }
+
+    #[test]
+    fn a_group_by_builds_one_group_per_key() {
+        use view_model::template::GroupBy;
+
+        let mut pdf = FixtureStore::file("a", "a");
+        pdf.ext = "pdf".to_owned();
+        let mut txt = FixtureStore::file("b", "b");
+        txt.ext = "txt".to_owned();
+        let store = FixtureStore::store(vec![txt, pdf]);
+        let config = TemplateSpec {
+            kind: TemplateKind::Table,
+            columns: TableSpec::default_columns(),
+            grid: None,
+            cards: None,
+            sort: None,
+            groups: None,
+            group_by: Some(GroupBy {
+                field: FieldRef::Ext,
+                bucket: None,
+            }),
+            summary: Vec::new(),
+            folders_first: true,
+            now_ms: 0,
+            scraping: false,
+        };
+        let state =
+            TemplateState::for_test(config, TemplateMetrics::new(Density::Comfortable, None));
+        let order = build(&store, &state);
+        let groups: Vec<&Row> = order
+            .rows
+            .iter()
+            .filter(|row| matches!(row, Row::Group { .. }))
+            .collect();
+        assert_eq!(groups.len(), 2);
+        assert!(matches!(groups[0], Row::Group { title, count: 1 } if title == "pdf"));
+        assert!(matches!(groups[1], Row::Group { title, count: 1 } if title == "txt"));
+    }
+
+    #[test]
+    fn a_group_by_cut_files_one_note() {
+        use view_model::template::GroupBy;
+
+        let mut entries = Vec::new();
+        for index in 0..210 {
+            let mut file = FixtureStore::file(&format!("e{index}"), &format!("n{index}"));
+            file.ext = format!("x{index}");
+            entries.push(file);
+        }
+        let store = FixtureStore::store(entries);
+        let config = TemplateSpec {
+            kind: TemplateKind::Table,
+            columns: TableSpec::default_columns(),
+            grid: None,
+            cards: None,
+            sort: None,
+            groups: None,
+            group_by: Some(GroupBy {
+                field: FieldRef::Ext,
+                bucket: None,
+            }),
+            summary: Vec::new(),
+            folders_first: true,
+            now_ms: 0,
+            scraping: false,
+        };
+        let state =
+            TemplateState::for_test(config, TemplateMetrics::new(Density::Comfortable, None));
+        let order = build(&store, &state);
+        assert!(
+            order
+                .notes
+                .iter()
+                .any(|note| note.message.contains("more than 200 groups"))
+        );
     }
 }

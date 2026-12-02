@@ -54,6 +54,8 @@ fn table_config<'a>(columns: &'a [ColumnSpec], groups: Option<&'a [Group]>) -> T
         sort: None,
         groups,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     }
@@ -213,6 +215,8 @@ fn a_bool_grid_title_falls_back_to_the_display_name() {
         sort: None,
         groups: None,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     };
@@ -249,6 +253,8 @@ fn tree_and_grid_render_their_entries() {
         sort: None,
         groups: None,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     };
@@ -285,6 +291,8 @@ fn tree_and_grid_render_their_entries() {
         sort: None,
         groups: None,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     };
@@ -329,6 +337,8 @@ fn sort_mark_is_visible_for_the_sorted_column() {
         sort: Some(&sort),
         groups: None,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     };
@@ -492,6 +502,8 @@ fn a_tree_chevron_click_expands_the_folder() {
         sort: None,
         groups: None,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     };

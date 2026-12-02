@@ -1,6 +1,7 @@
 //! The entry comparator and sort for the templates (`view.md` §6.1, D11).
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use engine_core::dto::EntryKind;
 use view_model::action::SessionId;
@@ -30,6 +31,37 @@ pub fn sort(entries: &[StoreEntry], key: SortKey<'_>) -> Vec<SessionId> {
     entries.into_iter().map(|entry| entry.id.clone()).collect()
 }
 
+/// Sorts by a computed column: `(rule index, from value)` (Requirement 21.5).
+pub fn sort_computed(
+    entries: &[StoreEntry],
+    key: SortKey<'_>,
+    from: &FieldRef,
+    rule_indices: &HashMap<SessionId, usize>,
+) -> Vec<SessionId> {
+    let mut entries: Vec<&StoreEntry> = entries.iter().collect();
+    entries.sort_unstable_by(|left, right| {
+        let left_partition = partition_for(left, from, key.folders_first, false);
+        let right_partition = partition_for(right, from, key.folders_first, false);
+        if left_partition != right_partition {
+            return left_partition.cmp(&right_partition);
+        }
+        let left_index = rule_indices.get(&left.id).copied().unwrap_or(usize::MAX);
+        let right_index = rule_indices.get(&right.id).copied().unwrap_or(usize::MAX);
+        let order = left_index
+            .cmp(&right_index)
+            .then_with(|| value_cmp(left, right, from, false))
+            .then_with(|| natural::cmp(&left.name, &right.name))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+            .then_with(|| left.id.cmp(&right.id));
+        if key.spec.dir == SortDir::Asc {
+            order
+        } else {
+            order.reverse()
+        }
+    });
+    entries.into_iter().map(|entry| entry.id.clone()).collect()
+}
+
 /// The total order on two entries for one sort specification.
 pub fn compare(left: &StoreEntry, right: &StoreEntry, key: SortKey<'_>) -> Ordering {
     let left_partition = partition(left, key);
@@ -51,15 +83,24 @@ pub fn compare(left: &StoreEntry, right: &StoreEntry, key: SortKey<'_>) -> Order
 }
 
 fn partition(entry: &StoreEntry, key: SortKey<'_>) -> u8 {
-    if key.size_as_count && matches!(key.spec.by, FieldRef::Size) {
+    partition_for(entry, &key.spec.by, key.folders_first, key.size_as_count)
+}
+
+fn partition_for(
+    entry: &StoreEntry,
+    field: &FieldRef,
+    folders_first: bool,
+    size_as_count: bool,
+) -> u8 {
+    if size_as_count && matches!(field, FieldRef::Size) {
         return if entry.kind == EntryKind::Directory {
             0
         } else {
             1
         };
     }
-    let has_value = has_value(entry, &key.spec.by);
-    if key.folders_first {
+    let has_value = has_value(entry, field);
+    if folders_first {
         match (entry.kind == EntryKind::Directory, has_value) {
             (true, true) => 0,
             (true, false) => 1,

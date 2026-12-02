@@ -468,13 +468,13 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `crates/view-host/src/template/kind.rs`, against the test-only `cell_text` oracle.
     - **Validates: Requirements 20.2, 20.6, 27.2**
 
-  - [ ] 3.15 [Backend] Evaluate rules, computed columns and `group_by` in `display::build`
+  - [x] 3.15 [Backend] Evaluate rules, computed columns and `group_by` in `display::build`
     - New `crates/view-host/src/template/rules.rs`: `apply(rules, entry, own, now_ms) -> Option<&RuleEffect>` and `computed_key(spec, rules, entry, now_ms) -> (usize, Option<CellValue>)`.
     - New `template/group_by.rs`: `groups(store, sorted, by, columns, at) -> (Vec<ResolvedGroup>, Vec<RenderNote>)` with the key and title table of the design; a bucket that does not fit the type puts every entry in `Other` with one `Substitution` note.
     - `template/display.rs`: hidden columns leave `DisplayOrder::columns`; computed sort keys are computed once before sorting; `DisplayOrder` gains `computed: HashMap<SessionId, Vec<usize>>`; host groups feed `Row::Group`; a changed `group_by` or new store revision rebuilds without a listing or a `render`.
     - _Requirements: 21.3, 21.4, 21.5, 21.6, 22.2, 22.4, 22.5, 22.6_
 
-  - [ ] 3.16 [Backend] Write the property test for cell rules
+  - [x] 3.16 [Backend] Write the property test for cell rules
     - **Property 15: The first matching cell rule wins**
     - In `crates/view-model/src/rules.rs` for `first_match` against a reference that evaluates every rule and takes the minimum index, and in `crates/view-host/src/template/rules.rs` for computed cells and their `(rule index, from value)` sort.
     - **Validates: Requirements 21.3, 21.4, 21.5, 21.8**

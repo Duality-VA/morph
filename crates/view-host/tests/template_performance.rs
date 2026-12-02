@@ -59,6 +59,8 @@ fn display_order_10000_under_budget() {
         sort: None,
         groups: None,
         folders_first: true,
+        group_by: None,
+        summary: &[],
         now_ms: 0,
         scraping: false,
     };
@@ -122,6 +124,8 @@ fn scroll_frame_10000_under_budget() {
             sort: Some(&sort),
             groups: None,
             folders_first: true,
+            group_by: None,
+            summary: &[],
             now_ms: 0,
             scraping: false,
         };

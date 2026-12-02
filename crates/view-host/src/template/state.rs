@@ -784,6 +784,8 @@ mod tests {
             sort,
             groups,
             folders_first: true,
+            group_by: None,
+            summary: &[],
             now_ms: 0,
             scraping: false,
         }
@@ -798,6 +800,8 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: true,
+            group_by: None,
+            summary: &[],
             now_ms: 0,
             scraping: false,
         }
@@ -1155,6 +1159,8 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: true,
+            group_by: None,
+            summary: &[],
             now_ms: 0,
             scraping: false,
         }
