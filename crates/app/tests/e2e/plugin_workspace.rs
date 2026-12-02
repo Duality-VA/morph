@@ -16,7 +16,9 @@ use ai_host::{
 use morph::message::Msg;
 use view_host::FrameMessage;
 use view_host::frame::assistant::{PanelMessage, PanelScreen, ProjectMessage};
-use view_model::assistant::{ApprovalDecision, Capability, Mode, Provider, TimelineItem};
+use view_model::assistant::{
+    ApprovalDecision, Capability, Mode, Provider, StepOutcome, TimelineItem,
+};
 use view_model::project::ProjectStatus;
 
 use crate::support::driver::HeadlessDriver;
@@ -578,6 +580,263 @@ fn plugin_project_add_column_count_save() {
     assert!(
         driver.vfs_calls_on_driving_thread().is_empty(),
         "the update thread made engine calls"
+    );
+}
+
+const BILLS_SCRAPER: &str = r#"
+local LABELS = {
+    vendor = { "vendor", "supplier", "from" },
+    amount = { "amount due", "total due", "total", "amount" },
+    due = { "due date", "payment due", "due" },
+}
+
+local function value_after(sheet, labels)
+    for _, row in ipairs(sheet.rows) do
+        for c = 1, sheet.columns - 1 do
+            local cell = row[c]
+            if type(cell) == "string" then
+                local text = string.lower(cell)
+                for _, label in ipairs(labels) do
+                    if string.find(text, label, 1, true) == 1 and row[c + 1] ~= nil then
+                        return row[c + 1]
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function number_of(value)
+    if type(value) == "number" then return value end
+    if type(value) == "string" then return tonumber((string.gsub(value, ",", ""))) end
+    return nil
+end
+
+return {
+    views = {
+        {
+            id = "bills",
+            title = "Bills",
+            icon = "table",
+            matches = function(ctx) return 50 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.table {
+                    columns = {
+                        { label = "Vendor", field = "fields.vendor" },
+                        { label = "Amount", field = "fields.amount", format = "money" },
+                        { label = "Due", field = "fields.due", format = "date" },
+                    },
+                }
+            end,
+            scrape = {
+                version = 1,
+                fields = { vendor = "text", amount = "number", due = "time" },
+                wants = function(entry) return entry.kind == "file" end,
+                run = function(entry)
+                    local result = doc.read(entry.id, { sheets = { 1 }, max_rows = 60 })
+                    if result == nil or result.kind ~= "spreadsheet" or result.tables[1] == nil then
+                        return nil
+                    end
+                    local sheet = result.tables[1]
+                    local due = value_after(sheet, LABELS.due)
+                    return {
+                        vendor = value_after(sheet, LABELS.vendor),
+                        amount = number_of(value_after(sheet, LABELS.amount)),
+                        due = type(due) == "string" and doc.parse_date(due) or nil,
+                    }
+                end,
+            },
+        },
+    },
+}
+"#;
+
+fn step_outputs(driver: &HeadlessDriver) -> Vec<String> {
+    driver
+        .state()
+        .frame
+        .assistant
+        .chat
+        .conversation
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::StepSummary(summary) => Some(&summary.steps),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|step| match &step.outcome {
+            StepOutcome::Succeeded { output } => Some(output.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn peek_file_and_the_bills_scraper_read_spreadsheets() {
+    let mut driver = HeadlessDriver::temp_dir().expect("a driver");
+    let root = driver.data_root();
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tests/fixtures/demo");
+    for name in ["bill-01-northwind.xlsx", "bill-06-bluepeak.xlsx"] {
+        std::fs::copy(demo.join("bills").join(name), root.join(name)).expect("a bill");
+    }
+    std::fs::copy(
+        demo.join("office").join("random.xyz"),
+        root.join("random.xyz"),
+    )
+    .expect("the unknown file");
+
+    let create = FakeScriptItem::ToolCall {
+        tool: "create_plugin".to_owned(),
+        arguments: r#"{"id":"bills-view","name":"Bills","starter":"table"}"#.to_owned(),
+        label: Some("Creating the plugin".to_owned()),
+        capability: Capability::EditDraft,
+    };
+    let write = FakeScriptItem::ToolCall {
+        tool: "write_plugin_file".to_owned(),
+        arguments: serde_json::json!({
+            "path": "init.lua",
+            "content": BILLS_SCRAPER,
+        })
+        .to_string(),
+        label: Some("Writing the bills scraper".to_owned()),
+        capability: Capability::EditDraft,
+    };
+    let peek_bill = FakeScriptItem::ToolCall {
+        tool: "peek_file".to_owned(),
+        arguments: r#"{"path":"bill-01-northwind.xlsx"}"#.to_owned(),
+        label: Some("Reading the bill".to_owned()),
+        capability: Capability::ReadContents,
+    };
+    let peek_unknown = FakeScriptItem::ToolCall {
+        tool: "peek_file".to_owned(),
+        arguments: r#"{"path":"random.xyz"}"#.to_owned(),
+        label: Some("Reading the unknown file".to_owned()),
+        capability: Capability::ReadContents,
+    };
+    let scraper = FakeScriptItem::ToolCall {
+        tool: "test_scraper".to_owned(),
+        arguments: r#"{"paths":["bill-01-northwind.xlsx","bill-06-bluepeak.xlsx"]}"#.to_owned(),
+        label: Some("Testing the scraper".to_owned()),
+        capability: Capability::ReadContents,
+    };
+    let provider = per_turn(vec![
+        vec![
+            create,
+            FakeScriptItem::Text("Created.".to_owned()),
+            FakeScriptItem::Finish,
+        ],
+        vec![
+            write,
+            FakeScriptItem::Text("Written.".to_owned()),
+            FakeScriptItem::Finish,
+        ],
+        vec![
+            peek_bill,
+            peek_unknown,
+            scraper,
+            FakeScriptItem::Text("Read.".to_owned()),
+            FakeScriptItem::Finish,
+        ],
+    ]);
+
+    driver.use_assistant_provider(provider);
+    driver.use_memory_key_store();
+    driver.boot();
+    let folder = engine_core::VfsPath::new(
+        engine_core::ProviderId::new(morph::engine::PROVIDER_ID),
+        driver.data_root(),
+    )
+    .expect("an absolute folder");
+    open_path(&mut driver, &folder);
+    send(&mut driver, PanelMessage::Toggle);
+    send(&mut driver, PanelMessage::Connect);
+    send(
+        &mut driver,
+        PanelMessage::SetupChooseProvider(Provider::OpenAi),
+    );
+    send(
+        &mut driver,
+        PanelMessage::SetupSecretInput("sk-bills-secret".to_owned()),
+    );
+    send(&mut driver, PanelMessage::SetupTestRequested);
+    driver.wait_until(|state| {
+        state.frame.assistant.screen == PanelScreen::Chat
+            && state.frame.assistant.chat.active.is_some()
+    });
+    // The panel's stored context is refreshed after the navigation, so the
+    // Turn's scope is the opened folder rather than the Home root.
+    open_path(&mut driver, &folder);
+    send(&mut driver, PanelMessage::ModeChanged(Mode::Plugin));
+
+    project(&mut driver, ProjectMessage::StarterPrompt(0));
+    assert!(
+        driver.wait_until_within(WAIT, |state| state
+            .frame
+            .assistant
+            .project
+            .as_ref()
+            .is_some_and(|header| header.id == "bills-view")),
+        "the project never opened"
+    );
+    driver
+        .wait_until(|state| !state.frame.assistant.chat.running && state.assistant.turn.is_none());
+    ask(&mut driver, "Write the scraper.");
+    assert!(
+        driver.wait_until_within(WAIT, |state| state
+            .frame
+            .assistant
+            .chat
+            .conversation
+            .timeline
+            .iter()
+            .any(|item| matches!(item, TimelineItem::StepSummary(summary) if summary.steps.iter().any(|step| step.tool == "write_plugin_file" && !matches!(step.outcome, StepOutcome::Running))))),
+        "the write never finished"
+    );
+    driver
+        .wait_until(|state| !state.frame.assistant.chat.running && state.assistant.turn.is_none());
+
+    ask(&mut driver, "Peek a bill and test the scraper.");
+    assert!(
+        driver.wait_until_within(WAIT, |state| state
+            .frame
+            .assistant
+            .chat
+            .conversation
+            .timeline
+            .iter()
+            .any(|item| matches!(item, TimelineItem::StepSummary(summary) if summary.steps.iter().any(|step| step.tool == "test_scraper" && !matches!(step.outcome, StepOutcome::Running))))),
+        "the scraper report never finished"
+    );
+    driver
+        .wait_until(|state| !state.frame.assistant.chat.running && state.assistant.turn.is_none());
+
+    let outputs = step_outputs(&driver);
+    let peek = outputs
+        .iter()
+        .find(|output| output.contains("kind: spreadsheet"))
+        .expect("the bill preview");
+    assert!(peek.contains("Northwind Paper Co."), "{peek}");
+    assert!(peek.contains("1250.50"), "{peek}");
+    let unknown = outputs
+        .iter()
+        .find(|output| output.contains("kind: unknown"))
+        .expect("the unknown preview");
+    assert!(unknown.contains("ext = xyz"), "{unknown}");
+    let scrape = outputs
+        .iter()
+        .find(|output| output.contains("wants="))
+        .expect("the scraper report");
+    assert!(scrape.contains("Northwind Paper Co."), "{scrape}");
+    assert!(scrape.contains("1250.5"), "{scrape}");
+    assert!(scrape.contains("due="), "{scrape}");
+    assert!(
+        !scrape.contains("returned no fields"),
+        "the scraper read nothing: {scrape}"
     );
 }
 

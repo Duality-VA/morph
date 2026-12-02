@@ -543,6 +543,7 @@ calls `Vfs` for a user file itself.
 | Provider stream, agent loop, chat and tool-log writes | Tokio |
 | OS keychain (`keyring`) | `spawn_blocking` |
 | `prepare_plugin` and plugin discovery | `spawn_blocking` |
+| Readers (`doc.read`, `peek_file`) | two `morph-reader-<n>` threads, 16 MiB stacks, queue 16; `peek_file` waits on a Tokio oneshot |
 | `Vfs` calls and queued operations | Shell Commands on the Async_Runtime |
 
 A tool call cannot run on the thread that drives the Update_Function. The

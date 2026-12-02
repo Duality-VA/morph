@@ -308,6 +308,8 @@ pub enum Command {
         scope: VfsPath,
         /// The source plugin directory for `open_plugin` and `fork_plugin`.
         source_dir: Option<PathBuf>,
+        /// The Reader pool, for `peek_file`.
+        reader: Option<plugin_host::ReaderPool>,
         /// The reply the Turn waits on.
         reply: tokio::sync::oneshot::Sender<ai_host::ProjectOutcome>,
     },
@@ -1261,13 +1263,19 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             session,
             scope,
             source_dir,
+            reader,
             reply,
         } => {
             let vfs = Arc::clone(&ctx.vfs);
             let sink = sink.clone();
             ctx.handle.spawn(async move {
-                let outcome = crate::assistant::project::tools::run_io(
-                    &vfs, &session, &scope, source_dir, &call,
+                let outcome = crate::assistant::project::tools::run_io_with_reader(
+                    &vfs,
+                    &session,
+                    &scope,
+                    source_dir,
+                    reader.as_ref(),
+                    &call,
                 )
                 .await;
                 let _ = sink.send(Msg::Reply(Reply::AssistantProjectIoDone {

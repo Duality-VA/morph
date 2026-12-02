@@ -209,6 +209,7 @@ pub(crate) struct Shared {
     pub(crate) updatable: Mutex<std::collections::BTreeSet<crate::view::ViewAddress>>,
     pub(crate) fs: Option<FsAccess>,
     pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
+    pub(crate) reader_pool: crate::reader::ReaderPool,
     /// The current View_Instance id, or 0 (design S9).
     pub(crate) live_instance: AtomicU64,
     pub(crate) shutting_down: AtomicBool,
@@ -372,6 +373,7 @@ pub struct Runtime {
     /// The outstanding `Reload` Sequence_Number per plugin.
     pub(crate) reloads: BTreeMap<PluginId, Seq>,
     pub(crate) location: crate::location::LocationState,
+    pub(crate) reader_pool: crate::reader::ReaderPool,
 }
 
 impl Runtime {
@@ -413,7 +415,10 @@ impl Runtime {
             diagnostics.record_runtime(diagnostic);
         }
 
+        let reader_pool = crate::reader::ReaderPool::start()
+            .unwrap_or_else(|_| crate::reader::ReaderPool::disabled());
         let shared = Arc::new(Shared {
+            reader_pool: reader_pool.clone(),
             status: Mutex::new(statuses),
             status_changed: Condvar::new(),
             generations: Mutex::new(BTreeMap::new()),
@@ -496,6 +501,7 @@ impl Runtime {
             scrape_cache: crate::scrape::cache::ScrapeCache::new(),
             reloads: BTreeMap::new(),
             location: crate::location::LocationState::default(),
+            reader_pool,
         };
 
         let ids: Vec<PluginId> = runtime.workers.keys().cloned().collect();
@@ -1389,6 +1395,11 @@ impl Runtime {
         Ok(())
     }
 
+    /// A cloneable handle to the Reader threads `peek_file` uses.
+    pub fn reader_pool(&self) -> crate::reader::ReaderPool {
+        self.reader_pool.clone()
+    }
+
     /// Shuts every worker down, waiting at most `deadline` for them to join.
     ///
     /// Workers that are still running when `deadline` passes are detached: their
@@ -1399,6 +1410,7 @@ impl Runtime {
     pub fn shutdown_with_deadline(mut self, deadline: Duration) -> ShutdownReport {
         self.shared.shutting_down.store(true, Ordering::SeqCst);
         self.request_shutdown();
+        self.reader_pool.shutdown(Instant::now() + deadline);
 
         let started = Instant::now();
         let mut joins = Vec::new();
@@ -1497,6 +1509,7 @@ impl Runtime {
     fn shutdown_inner(&mut self) -> ShutdownReport {
         self.shared.shutting_down.store(true, Ordering::SeqCst);
         self.request_shutdown();
+        self.reader_pool.shutdown(Instant::now());
 
         let mut joins = Vec::new();
         for (id, worker) in &mut self.workers {

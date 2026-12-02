@@ -3,19 +3,22 @@
 //! Why this file exists: filesystem access is the widest hole a plugin can reach through, so every check before the Vfs call belongs in one place.
 
 use std::future::Future;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
-use engine_core::{EngineError, ListOptions, ReadOptions};
-use mlua::{Lua, MultiValue, Table, Value, Variadic};
+use engine_core::{ListOptions, ReadOptions};
+use mlua::{Lua, MultiValue, Value, Variadic};
 
+use crate::api_args::{
+    argument_error, display_id, engine_code, error_result, ids, integer_option, one, string_arg,
+    string_option, table_arg, timeout,
+};
 use crate::bridge::entry_table;
 use crate::budget::Phase;
-use crate::diagnostics::{Diagnostic, Severity};
 use crate::projection::project;
 use crate::runtime::FsAccess;
 use crate::sandbox::SandboxContext;
-use crate::session::{IdTable, SessionId};
+use crate::session::SessionId;
 
 /// `fs.list` hides the engine's cursor behind these tokens (B-19).
 const DEFAULT_LIMIT: i64 = crate::limits::FS_LIST_DEFAULT_LIMIT;
@@ -367,109 +370,7 @@ fn phase_allows(context: &SandboxContext) -> bool {
     matches!(context.phase.get(), Some(Phase::Update | Phase::ScrapeRun))
 }
 
-fn display_id(args: &[Value]) -> String {
-    match args.first() {
-        Some(Value::String(text)) => text
-            .to_str()
-            .map(|text| text.to_string())
-            .unwrap_or_else(|_| "?".to_owned()),
-        Some(Value::Integer(value)) => value.to_string(),
-        _ => "?".to_owned(),
-    }
-}
-
-fn ids(context: &SandboxContext) -> MutexGuard<'_, IdTable> {
-    context.ids.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn string_arg(args: &[Value], index: usize, function: &str) -> mlua::Result<String> {
-    match args.get(index) {
-        Some(Value::String(text)) => text
-            .to_str()
-            .map(|text| text.to_string())
-            .map_err(|_| argument_error(format!("{function}: argument 1 must be a UTF-8 string"))),
-        _ => Err(argument_error(format!(
-            "{function}: argument 1 must be a string"
-        ))),
-    }
-}
-
-fn table_arg(args: &[Value], index: usize, function: &str) -> mlua::Result<Option<Table>> {
-    match args.get(index) {
-        None | Some(Value::Nil) => Ok(None),
-        Some(Value::Table(table)) => Ok(Some(table.clone())),
-        _ => Err(argument_error(format!(
-            "{function}: argument 2 must be a table"
-        ))),
-    }
-}
-
-fn integer_option(options: &Option<Table>, key: &str, function: &str) -> mlua::Result<Option<i64>> {
-    let Some(options) = options else {
-        return Ok(None);
-    };
-    match options.raw_get::<Value>(key) {
-        Ok(Value::Nil) => Ok(None),
-        Ok(Value::Integer(value)) => Ok(Some(value)),
-        Ok(other) => Err(argument_error(format!(
-            "{function}: option `{key}` must be an integer, got {}",
-            other.type_name()
-        ))),
-        Err(error) => Err(argument_error(format!(
-            "{function}: cannot read option `{key}`: {error}"
-        ))),
-    }
-}
-
-fn string_option(
-    options: &Option<Table>,
-    key: &str,
-    function: &str,
-) -> mlua::Result<Option<String>> {
-    let Some(options) = options else {
-        return Ok(None);
-    };
-    match options.raw_get::<Value>(key) {
-        Ok(Value::Nil) => Ok(None),
-        Ok(Value::String(value)) => {
-            value
-                .to_str()
-                .map(|value| Some(value.to_string()))
-                .map_err(|_| {
-                    argument_error(format!("{function}: option `{key}` must be a UTF-8 string"))
-                })
-        }
-        Ok(other) => Err(argument_error(format!(
-            "{function}: option `{key}` must be a string, got {}",
-            other.type_name()
-        ))),
-        Err(error) => Err(argument_error(format!(
-            "{function}: cannot read option `{key}`: {error}"
-        ))),
-    }
-}
-
-fn argument_error(message: String) -> mlua::Error {
-    mlua::Error::RuntimeError(message)
-}
-
-fn one(value: Value) -> MultiValue {
-    let mut values = MultiValue::new();
-    values.push_back(value);
-    values
-}
-
-fn error_result(lua: &Lua, code: &str, message: String) -> mlua::Result<MultiValue> {
-    let table = lua.create_table()?;
-    table.raw_set("code", code)?;
-    table.raw_set("message", message)?;
-    let mut values = MultiValue::new();
-    values.push_back(Value::Nil);
-    values.push_back(Value::Table(table));
-    Ok(values)
-}
-
-fn wait<T: Send + 'static>(
+pub(crate) fn wait<T: Send + 'static>(
     access: &FsAccess,
     context: &SandboxContext,
     future: impl Future<Output = T> + Send + 'static,
@@ -495,37 +396,4 @@ fn wait<T: Send + 'static>(
     };
     meter.add_fs(started.elapsed().min(timeout));
     result
-}
-
-fn timeout(context: &SandboxContext, function: &str, id: &str) {
-    record(
-        context,
-        Severity::Warning,
-        format!("{function}({id}): Timeout"),
-    );
-}
-
-fn record(context: &SandboxContext, severity: Severity, message: String) {
-    let diagnostic =
-        Diagnostic::for_plugin(&context.plugin, context.phase.get(), severity, message);
-    context
-        .diagnostics
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .record(&context.plugin, diagnostic);
-}
-
-fn engine_code(error: &EngineError) -> &'static str {
-    match error {
-        EngineError::NotFound { .. } => "NotFound",
-        EngineError::PermissionDenied { .. } => "PermissionDenied",
-        EngineError::InvalidPath { .. } => "InvalidPath",
-        EngineError::NotDirectory { .. } => "NotDirectory",
-        EngineError::IsDirectory { .. } => "IsDirectory",
-        EngineError::Unsupported { .. } => "Unsupported",
-        EngineError::Io { .. } => "Io",
-        EngineError::Cancelled => "Cancelled",
-        EngineError::Internal { .. } => "Internal",
-        _ => "Internal",
-    }
 }

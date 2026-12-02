@@ -79,3 +79,67 @@ return {
     },
 }
 ```
+
+## A scraped spreadsheet column
+
+`example: scraped-spreadsheet`
+
+```lua
+return {
+    views = {
+        {
+            id = "bills",
+            title = "Bills",
+            icon = "table",
+            matches = function(ctx) return 50 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.table {
+                    columns = {
+                        { label = "Vendor", field = "fields.vendor" },
+                        { label = "Amount", field = "fields.amount", format = "money" },
+                        { label = "Due", field = "fields.due", format = "date" },
+                    },
+                    summary = {
+                        { label = "Total", aggregate = "sum", field = "fields.amount",
+                          format = "money" },
+                    },
+                }
+            end,
+            scrape = {
+                version = 1,
+                fields = { vendor = "text", amount = "number", due = "time" },
+                wants = function(entry)
+                    local ext = string.lower(entry.ext or "")
+                    return ext == "xlsx" or ext == "xls" or ext == "ods"
+                end,
+                run = function(entry)
+                    local result = doc.read(entry.id, { sheets = { 1 }, max_rows = 60 })
+                    if result == nil or result.kind ~= "spreadsheet" then
+                        return nil
+                    end
+                    local sheet = result.tables[1]
+                    if sheet == nil then return nil end
+                    local values = {}
+                    for _, row in ipairs(sheet.rows) do
+                        for c = 1, sheet.columns - 1 do
+                            local cell = row[c]
+                            if type(cell) == "string" then
+                                local label = string.lower(cell)
+                                if label == "vendor" or label == "supplier" then
+                                    values.vendor = row[c + 1]
+                                elseif label == "amount due" or label == "total due" then
+                                    values.amount = tonumber(row[c + 1]) or values.amount
+                                elseif label == "due date" then
+                                    values.due = doc.parse_date(row[c + 1])
+                                end
+                            end
+                        end
+                    end
+                    return values
+                end,
+            },
+        },
+    },
+}
+```

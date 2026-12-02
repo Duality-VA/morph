@@ -1445,6 +1445,7 @@ fn project_call(
                 session: state.assistant.project.session.clone(),
                 scope,
                 source_dir,
+                reader: state.plugin.as_ref().map(|runtime| runtime.reader_pool()),
                 reply,
             }]
         }
@@ -1519,6 +1520,7 @@ pub fn panel_request(
             session: state.assistant.project.session.clone(),
             scope,
             source_dir,
+            reader: state.plugin.as_ref().map(|runtime| runtime.reader_pool()),
             reply,
         },
     ])

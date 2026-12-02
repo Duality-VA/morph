@@ -28,6 +28,7 @@ pub(crate) struct SandboxContext {
     pub(crate) diagnostics: Arc<Mutex<DiagnosticStore>>,
     pub(crate) ids: Arc<Mutex<crate::session::IdTable>>,
     pub(crate) fs: Option<crate::runtime::FsAccess>,
+    pub(crate) reader: crate::reader::ReaderPool,
     pub(crate) tripped: Rc<Cell<Option<BudgetKind>>>,
     pub(crate) call_meter: Rc<CallMeter>,
     pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
@@ -64,6 +65,9 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
     crate::ui_api::install(&lua, context)?;
     crate::fmt_api::install(&lua, context)?;
     crate::fs_api::install(&lua, context)?;
+    crate::doc_api::install(&lua, context)?;
+    crate::hash_api::install(&lua, context)?;
+    crate::zlib_api::install(&lua, context)?;
     install_require(&lua, context)?;
     install_error_handlers(&lua, context)?;
 

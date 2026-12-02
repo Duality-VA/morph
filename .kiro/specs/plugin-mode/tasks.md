@@ -564,47 +564,47 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
 
   F4 has no UI part: Readers, `doc.*`, `hash.*`, `zlib.*` and `peek_file` have no widget, screen or message. Every task in this group is `[Backend]`; the group needs no UI agent.
 
-  - [ ] 4.1 [Backend] Add the Reader types, bounds and dependencies
+  - [x] 4.1 [Backend] Add the Reader types, bounds and dependencies
     - Re-check each version on crates.io and RustSec/OSV on the day, then add to `crates/plugin-host/Cargo.toml` with the features of the design's dependency table: `calamine` 0.39.0 (no features), `csv` 1.4.0, `imagesize` 0.15.0 (six formats), `kamadak-exif` 0.6.2, `zip` 9.9.0 (`deflate` only), `quick-xml` 0.42.0, `lopdf` 0.47.0 (`default-features = false`), `tar` 0.4.46 (`default-features = false`), `flate2` 1.1.11. Confirm that the chosen `calamine` is free of RUSTSEC-2026-0317 and RUSTSEC-2026-0436.
     - New `crates/plugin-host/src/reader/mod.rs`: `ReaderResult { kind, meta, text, tables, truncated }`, `ReaderKind` (8 kinds), `ReaderTable { name, columns, rows, header, records }`, cell enum `{ Text, Integer, Number, Bool, Empty }`, `ReadOpts { sheets, max_rows, max_text, pages }`, `ReaderError { TooLarge, Timeout, Unsupported { what }, Corrupt { what }, Internal { kind } }` (`thiserror`), `pub fn read_bytes(bytes: &[u8], ext: &str, opts: &ReadOpts, bounds: &mut Bounds) -> Result<ReaderResult, ReaderError>` dispatching by kind.
     - New `reader/bounds.rs`: `Deadline`, `OutputBudget` (256 KiB), `InflateBudget` (64 MiB), the nesting pre-scans; limits in `limits.rs`.
     - _Requirements: 30.1, 30.2, 30.3, 30.4, 30.8, 44.1, 44.8_
 
-  - [ ] 4.2 [Backend] Detect the kind by content signature first
+  - [x] 4.2 [Backend] Detect the kind by content signature first
     - New `reader/sniff.rs` with the 7-step order of the design's "Kind detection" table: ZIP members (xlsx, xlsb, docx, ods, plain zip), CFB (xls or `unknown`, `EncryptedPackage` as `Unsupported`), `%PDF-` within 1,024 bytes, the image signatures with the BMP DIB check, gzip / 7z / tar, then UTF-8 JSON / csv-tsv / text, else `unknown`.
     - The ZIP central directory check before any member opens: at most 10,000 members, declared total ≤ 64 MiB, ratio ≤ 100 : 1 for members above 1 MiB.
     - _Requirements: 28.6, 30.4_
 
-  - [ ] 4.3 [Backend] Write the property test for zip limits
+  - [x] 4.3 [Backend] Write the property test for zip limits
     - **Property 22: Zip limits hold whatever the archive declares**
     - In `crates/plugin-host/src/reader/bounds.rs`, with containers built in memory by `zip`'s writer; the lying-size cases use stored members with a rewritten central directory.
     - **Validates: Requirements 30.4**
 
-  - [ ] 4.4 [Backend] Run Readers on the dedicated reader pool
+  - [x] 4.4 [Backend] Run Readers on the dedicated reader pool
     - New `reader/pool.rs`: `ReaderPool::start()` with `READER_THREADS = 2` named `morph-reader-<n>` and `READER_STACK_BYTES = 16 MiB`, `submit(job, reply)` with `READER_QUEUE = 16` and `MAX_ABANDONED = 4` (a full queue or no threads answers `Timeout`), `shutdown(deadline)`. Each job runs in `catch_unwind`, a panic becomes `Internal { kind }`, the thread survives. An abandoned job's thread is replaced.
     - `runtime.rs`: `Runtime::start` owns the pool, `pub fn reader_pool(&self) -> ReaderPool` returns a cloneable handle, `shutdown_with_deadline` stops it. Unit test asserting `cfg!(panic = "unwind")`.
     - _Requirements: 30.2, 30.5, 30.6, 44.9_
 
-  - [ ] 4.5 [Backend] Implement the text, JSON and delimited Readers
+  - [x] 4.5 [Backend] Implement the text, JSON and delimited Readers
     - New `reader/text.rs`: UTF-8 (BOM skipped), `text` up to `max_text` on a character boundary, `meta.lines`, `meta.title` from the first ATX heading, YAML front matter `title`, or the first non-empty line.
     - New `reader/json.rs`: pretty-printed `text`, `meta.top_keys` (≤ 32), `meta.title` from `title` or `name`, `meta.fields` for an object root (DD-15); a parse failure reads as `text` with `meta.parse_error`.
     - New `reader/delimited.rs`: delimiter among `,`, `;`, tab, `|` chosen from the first 8 KiB and 20 lines, `flexible(true)`, plain decimals as numbers, one table named after the stem, `meta.delimiter`, the `header` rule; an unreadable csv is `text`.
     - _Requirements: 29.3, 29.4, 29.5_
 
-  - [ ] 4.6 [Backend] Implement the date conversions
+  - [x] 4.6 [Backend] Implement the date conversions
     - New `reader/date.rs`: `parse_date(text) -> Option<i64>` for `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]` with optional `Z`, `DD.MM.YYYY` and `MM/DD/YYYY` as UTC, rejecting impossible dates and other zones; the Excel serial conversion for the 1900 system (from 1899-12-30, the leap-year shift for serials 1–59) and the 1904 system (+1,462 days); PDF date strings. Unit tests for known serials including 60.
     - _Requirements: 28.5, 29.2_
 
-  - [ ] 4.7 [Backend] Write the property test for `parse_date`
+  - [x] 4.7 [Backend] Write the property test for `parse_date`
     - **Property 23: `parse_date` reads exactly the four forms**
     - In `crates/plugin-host/src/reader/date.rs`, for years 1 to 9999.
     - **Validates: Requirements 28.5**
 
-  - [ ] 4.8 [Backend] Implement the spreadsheet Reader
+  - [x] 4.8 [Backend] Implement the spreadsheet Reader
     - New `reader/spreadsheet.rs`: xlsx, xlsb, xls and ods through `calamine::open_workbook_from_rs` over a `Cursor`; for zip formats, first inflate every member calamine will open through the `InflateBudget`; `meta.sheets` (≤ 64, name, rows, columns, name only past the deadline with `truncated`); `tables` for the requested sheets (≤ 8, default the first; unknown names skipped) cut at `max_rows`, 256 cells per row and 1,024 bytes per text cell; the cell mapping of the design (dates through `date.rs` as `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`, errors as empty and counted in `meta.cell_errors`, formula cells as cached values); `header` when the first row is all non-empty text.
     - _Requirements: 29.1, 29.2, 30.3, 30.4_
 
-  - [ ] 4.9 [Backend] Implement the image, docx, PDF and archive Readers
+  - [x] 4.9 [Backend] Implement the image, docx, PDF and archive Readers
     - New `reader/image.rs`: `meta.width`, `height`, `format` through `imagesize`; EXIF `taken`, `camera`, `orientation` through `kamadak-exif`, no pixel decoding.
     - New `reader/docx.rs`: `word/document.xml` paragraphs up to `max_text` and `docProps/core.xml` title, author, created, modified, with `quick-xml` (nesting ≤ 256) and the `InflateBudget`.
     - New `reader/pdf.rs`: `lopdf` with the 64-level object pre-scan; `meta.pages`, `title`, `author`, `created`; text of the first `pages` pages up to `max_text` where extractable; an unboundable stream filter is `Unsupported`.
@@ -612,85 +612,85 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Unknown files return kind `unknown` with `meta.size` and `meta.ext`. No Reader names a domain word.
     - _Requirements: 29.6, 29.7, 29.8, 29.9, 29.10, 30.9_
 
-  - [ ] 4.10 [Backend] Print the bounded Reader text form
+  - [x] 4.10 [Backend] Print the bounded Reader text form
     - New `reader/print.rs`: `pub fn text_form(result: &Result<ReaderResult, ReaderError>) -> String` with the kind, the meta values, the first 5 rows of each table with the header, the first 1 KiB of text, `truncated: yes|no`, and plain error lines such as `error: Corrupt (the spreadsheet does not parse)`; at most 4 KiB.
     - _Requirements: 29.11, 31.1_
 
-  - [ ] 4.11 [Backend] Add the `doc` Lua namespace
+  - [x] 4.11 [Backend] Add the `doc` Lua namespace
     - New `crates/plugin-host/src/api_args.rs` with the argument helpers moved from `fs_api.rs`. New `crates/plugin-host/src/doc_api.rs`: `doc.read(id, opts)` in `update` and `scrape.run` only (`NotAvailable` elsewhere); issued ids only, links `OutOfScope`, folders and the Location `IsDirectory`; option ranges as Lua argument errors; `Vfs::stat` then a read of at most 20 MiB + 1 bytes; one deadline of `min(2 s, fs remaining)` with the Lua deadline paused and the time charged through `CallMeter::add_fs`; the result's Lua-visible bytes charged to the 4 MiB scrape budget; `CallMeter::doc_reads` allows 2 per `scrape.run` entry and answers `TooLarge` for the third; a result after the session ended is `OutOfScope`; `records` built when `header` is set; `Internal` records one diagnostic without the panic message.
     - `doc.parse_date(text)` in every phase that allows `fmt`. Error code `Corrupt` added to the code list. `sandbox.rs` installs `doc`; `lib.rs` lists the namespace.
     - _Requirements: 28.1, 28.2, 28.3, 28.4, 28.5, 28.7, 28.8, 30.6_
 
-  - [ ] 4.12 [Backend] Write the property test for Reader totality
+  - [x] 4.12 [Backend] Write the property test for Reader totality
     - **Property 21: Readers are total, bounded and deterministic**
     - New `crates/plugin-host/tests/reader_props.rs`, 256 cases: random bytes up to 1 MiB, valid signatures followed by random bytes, truncated and bit-flipped fixture files, every recognised extension plus random ones; no panic, within the deadline plus 100 ms, output under 256 KiB, `text` and rows within the options, `text_form` ≤ 4 KiB, stable kind detection.
     - `.config/nextest.toml`: the `readers` test group (`binary(reader_props) or binary(readers)`, `max-threads = 2`); `docs/references/testing.md` explains it.
     - **Validates: Requirements 28.6, 29.11, 30.3, 30.7**
 
-  - [ ] 4.13 [Backend] Generate the bills and office Fixture_Folders
+  - [x] 4.13 [Backend] Generate the bills and office Fixture_Folders
     - New example `crates/app/examples/demo_fixtures.rs` (`cargo run -p morph --example demo_fixtures`), deterministic with fixed seeds and timestamps; `rust_xlsxwriter` 0.105.0, `lopdf`, `zip` and `image` as `[dev-dependencies]` of `morph`, each re-checked on crates.io.
     - `tests/fixtures/demo/bills/`: 8 xlsx bills of invented data (vendor, invoice number, amount, currency, issue date, due date, paid flag), at least 2 unpaid and due before 2026-12-04, at least 2 with a different layout. `tests/fixtures/demo/office/`: a 3-page PDF with title and author, a docx with core properties, two JPEGs with EXIF (one rotated), a `;` csv, a `.xyz` of random bytes, a `.zip` with two text files.
     - Commit the generated files; `tests/fixtures/demo/README.md` says all data is invented. `mixed/` and `notes/` stay unchanged.
     - _Requirements: 38.1, 38.3, 38.4, 38.5, 38.6_
 
-  - [ ] 4.14 [Backend] Write the Reader fixture and `doc.read` contract tests
+  - [x] 4.14 [Backend] Write the Reader fixture and `doc.read` contract tests
     - New `crates/plugin-host/tests/readers.rs`: one test per Reader_Kind against `bills/` and `office/`, entries sorted by name before every assertion; an xlsx renamed `.xls` and JSON in a `.txt` read by content; a zip bomb, a zip with 10,001 members, a lying declared size, a 70-level nested PDF and a 20 MiB + 1 file each return their code.
     - New `crates/plugin-host/tests/doc_api.rs`: phases, ids, folder refusal, option ranges, the third-call `TooLarge`, the session-ended `OutOfScope`, a test-hook panic that returns `Internal` with one diagnostic and a working next call, and a 300 ms Reader inside a `scrape.run` that still meets the 20 ms Lua budget.
     - _Requirements: 28.1, 28.2, 28.3, 28.4, 28.6, 28.7, 28.8, 29.1, 29.2, 29.3, 29.4, 29.5, 29.6, 29.7, 29.8, 29.9, 29.10, 30.1, 30.2, 30.4, 30.6, 43.4_
 
-  - [ ] 4.15 [Backend] Switch `peek_file` to the Readers and test the bills scraper
+  - [x] 4.15 [Backend] Switch `peek_file` to the Readers and test the bills scraper
     - `crates/app/src/assistant/project/tools.rs`: `PeekFile` runs stat, read and `read_bytes` through `Runtime::reader_pool()` with default options and the Scope rules, waits on a `tokio::sync::oneshot`, and returns `text_form` cut to 4 KiB.
     - E2E in `crates/app/tests/e2e/`: the Fake_Model calls `peek_file` on a bill and `test_scraper` on `bills/` with the bills scraper of the design, and the report shows vendor, amount and due date; a `.xyz` file reports `kind: unknown`.
     - _Requirements: 7.1, 7.4, 31.1, 31.3_
 
-  - [ ] 4.16 [Backend] Add the `doc` topic and the spreadsheet example to the API_Reference
+  - [x] 4.16 [Backend] Add the `doc` topic and the spreadsheet example to the API_Reference
     - `crates/ai-host/instructions/reference/doc.md`: `doc.read` options, result shape (`truncated`, `columns`, `records`, JSON `meta.fields`), error codes including `Corrupt`, and `doc.parse_date`, with limit markers for 20 MiB, 2 calls per entry, `max_rows`, `max_text` and `pages`; `examples` gains the scraped spreadsheet column (the bills scraper) tagged for the example test; `plugin-workflow.md` gains the 31.1 and 31.2 wording for `doc.read`; `plugin-summary.md` lists `doc.*` within 8 KiB. The sync tests of task 1.44 now cover `doc`.
     - _Requirements: 8.4, 8.5, 8.6, 8.7, 31.1, 31.2_
 
-  - [ ] 4.17 [Backend] Write the CP4 documentation
+  - [x] 4.17 [Backend] Write the CP4 documentation
     - `docs/specs/plugin.md` §11 (the `doc` namespace, result shape, `Corrupt`) and §14 (`doc.read` budgets), §19 (Properties 21–23), with the checked crate versions and the advisory check date.
     - `docs/specs/integration.md` §15: the reader pool threads. `.kiro/steering/plugin-boundary.md`: `doc` and its phases. `README.md`: the file types the Readers understand at CP4 and the bills folder.
     - _Requirements: 30.8, 41.3, 42.2, 42.4, 42.5_
 
-  - [ ] 4.18 [Backend] Add the hash dependencies and the pure digest function
+  - [x] 4.18 [Backend] Add the hash dependencies and the pure digest function
     - Re-check each version on crates.io and RustSec on the day (44.8, DD-24), then add to `crates/plugin-host/Cargo.toml` only: `sha1` 0.11.0, `sha2` 0.11.3 and `md-5` 0.11.0. Requiring `sha2` 0.11.3 moves `Cargo.lock` off the yanked 0.11.2 for `rig-core` and `secret-service` too; confirm with `cargo tree -i sha2` that 0.11.3 is the only 0.11 copy and record it in the commit. `sha1` 0.11.0 sits beside the 0.10.7 that `tungstenite` locks; that second copy is expected.
     - `flate2` is not added again: task 4.1 already added 1.1.11, the version `png` and `usvg` lock. Confirm with `cargo tree -i flate2` that one copy with the default `rust_backend` (`miniz_oxide`) is in the tree.
     - Dev-dependencies of `plugin-host` only, as the independent oracles of DD-40, each re-checked on crates.io: `sha1_smol` 1.0.1, `hmac-sha256` 1.1.15, `md5` 0.8.1 and `zopfli` 0.8.4.
     - New `crates/plugin-host/src/hash_api.rs`: `HashAlgorithm { Sha1, Sha256, Md5 }` and `pub fn digest_hex(algorithm, bytes: &[u8]) -> String` (lowercase hex, 40, 64 or 32 characters). `limits.rs`: `HASH_MAX_INPUT` (4 MiB) and `HASH_CALL_TOTAL` (16 MiB) (PD-24). Unit tests with the FIPS 180-4 and RFC 1321 vectors: `""`, `"abc"`, the 448-bit and 896-bit messages and one million `a`.
     - _Requirements: 45.1, 45.7, 44.8_
 
-  - [ ] 4.19 [Backend] Write the property test for hash digests
+  - [x] 4.19 [Backend] Write the property test for hash digests
     - **Property 32: Hash digests match the standards, deterministically and within bounds**
     - In `crates/plugin-host/src/hash_api.rs`: `digest_hex` against `sha1_smol`, `hmac-sha256` and `md5` on inputs up to 4 MiB, with lengths skewed toward 0, 55, 56, 63, 64, 65 and the 4 MiB bound; the same input always gives the same output. The bound half (inputs over 4 MiB, and sequences of calls against the 16 MiB per-call total that resets per phase call) needs the Lua binding, so task 4.22 adds it to `crates/plugin-host/tests/byte_blocks.rs` under the same Property 32 tag.
     - **Validates: Requirements 45.1, 45.3, 45.4, 45.7**
 
-  - [ ] 4.20 [Backend] Implement the bounded inflate function
+  - [x] 4.20 [Backend] Implement the bounded inflate function
     - New `crates/plugin-host/src/zlib_api.rs`: `InflateFormat { Zlib, Raw }`, `InflateOpts { max_out, max_ratio }`, `Inflated { bytes, consumed }`, `InflateError { TooLarge { limit: InflateLimit }, Corrupt { detail } }` (`thiserror`), `InflateLimit { Input, Output, Ratio }`, and `pub fn inflate(format, input, opts) -> Result<Inflated, InflateError>`, which never panics.
     - The loop of the design: `flate2::Decompress::new(format == Zlib)`, `decompress_vec` with `FlushDecompress::None` into a buffer that grows by at most 64 KiB per step and never past `max_out + 1`; the five ordered outcomes (StreamEnd, `DecompressError` as `Corrupt`, no progress with all input consumed as `Corrupt`, `total_out > max_out` as `TooLarge { Output }`, the ratio check after `ZLIB_RATIO_GRACE` as `TooLarge { Ratio }`); input over `ZLIB_MAX_INPUT` is `TooLarge { Input }` before any work.
     - `limits.rs`: `ZLIB_MAX_INPUT` and `ZLIB_MAX_OUT` (16 MiB), `ZLIB_DEFAULT_OUT` (1 MiB), `ZLIB_MAX_RATIO` (1,032), `ZLIB_DEFAULT_RATIO` (200), `ZLIB_RATIO_GRACE` (64 KiB) (PD-25).
     - Unit tests: a bad zlib header, a flipped Adler-32 byte and a truncated stream return `Corrupt`; 16 MiB + 1 input returns `TooLarge`. If `miniz_oxide` does not reject the flipped Adler-32, compute the checksum over the output in `zlib_api.rs` and compare it with the trailer, as the design says.
     - _Requirements: 46.1, 46.2, 46.4, 46.5, 46.6_
 
-  - [ ] 4.21 [Backend] Write the property tests for inflate
+  - [x] 4.21 [Backend] Write the property tests for inflate
     - **Property 33: Inflate is total and respects its caps**
     - **Property 34: Inflate round-trips an independent encoder**
     - Both in `crates/plugin-host/src/zlib_api.rs`, each its own `proptest` with its own tag comment. Property 33: random bytes, valid zlib and raw streams, truncated and byte-flipped streams up to 1 MiB, long runs of one byte so the ratio and output caps are reached, options at their bounds. Property 34: `zopfli` (one iteration) as the encoder for inputs up to 64 KiB and hand-built stored-block streams above, followed by random trailing bytes; `max_out ≥ #d`, `max_ratio = 1032`; the result is `d` with `consumed = #stream`.
     - **Validates: Requirements 46.1, 46.2, 46.3, 46.4, 46.5, 46.6, 46.8, 46.9**
 
-  - [ ] 4.22 [Backend] Add the `hash` and `zlib` Lua namespaces
+  - [x] 4.22 [Backend] Add the `hash` and `zlib` Lua namespaces
     - `hash_api.rs` and `zlib_api.rs` gain their Lua bindings: `hash.sha1`, `hash.sha256`, `hash.md5` return the hex text or `nil, { code = "TooLarge", message = "hash.sha1: TooLarge (<n> bytes; limit 4194304)" }`; `zlib.inflate` and `zlib.inflate_raw` return `out, used` or `nil, { code, message }` with `TooLarge` or `Corrupt`. Messages never contain input bytes. A non-string `bytes`, an `opts` that is not a table or `nil`, `max_out` outside 1 to 16 MiB, `max_ratio` outside 1 to 1,032, and unknown option keys (DD-26) raise Lua argument errors.
     - Phases: `matches`, `init`, `render`, `update`, `scrape.wants` and `scrape.run`; during Load each call returns `nil, { code = "NotAvailable" }`, as `fmt` does. The work runs on the Plugin_Worker's own thread with the Lua deadline running (DD-25). `budget.rs`: `CallMeter::hashed_bytes`, reset when a phase call starts; the call that would pass 16 MiB returns `TooLarge` and hashes nothing. `zlib` output becomes a Lua string through `lua.create_string`, so it counts against the 64 MiB Lua memory limit.
     - `sandbox.rs` installs both tables; `lib.rs` lists the namespaces.
     - New `crates/plugin-host/tests/byte_blocks.rs`: the bound half of Property 32 (tag comment as in task 4.19: random input lengths around 4 MiB and random call sequences against the 16 MiB total); 4 MiB + 1 returns `TooLarge`; a fifth 4 MiB call in one `scrape.run` returns `TooLarge` and the total resets for the next entry; Load returns `NotAvailable`; `render` and `matches` allow the calls; a non-string argument raises; a `scrape.run` that hashes past 20 ms of wall time breaks its budget.
     - _Requirements: 45.2, 45.3, 45.4, 45.5, 45.6, 46.3, 46.6, 46.7_
 
-  - [ ] 4.23 [Backend] Add the `hash` and `zlib` topics to the API_Reference and measure hashing time
+  - [x] 4.23 [Backend] Add the `hash` and `zlib` topics to the API_Reference and measure hashing time
     - `crates/ai-host/instructions/reference/hash.md` and `zlib.md` (PD-10): non-git uses first (duplicate files by content, checking a `SHA256SUMS` or `.md5` file, change detection; gzip members, zlib streams inside binary formats, compressed PNG text chunks), then the git uses: the blob id `hash.sha1("blob " .. #content .. "\0" .. content)` and loose objects as zlib streams, which make ahead and behind counts possible (46.10, 48.9). Limit markers for 4 MiB, 16 MiB, `max_out`, `max_ratio` and the 64 KiB grace, so the sync test of Requirement 8.6 covers them. `plugin-summary.md` lists `hash.*` and `zlib.*` within 8 KiB.
     - Extend the sync test of task 1.44 (`crates/app/tests/e2e/api_reference_sync.rs`) to enumerate the `hash` and `zlib` tables.
     - Measure the time of one 4 MiB `hash.sha1` and `hash.sha256` call on the Linux machine and on the Windows_Machine (`node tests/windows/windows-test.mjs run -- …`), and state the measured figures in the `budgets` topic. Report the observed numbers; do not estimate them.
     - _Requirements: 8.1, 8.4, 8.6, 45.5, 45.8, 46.10_
 
-  - [ ] 4.24 [Backend] Test the `hash` and `zlib` blocks through the Plugin_Host
+  - [x] 4.24 [Backend] Test the `hash` and `zlib` blocks through the Plugin_Host
     - `crates/plugin-host/tests/byte_blocks.rs`: a test plugin whose `scrape.run` computes a git blob id with `hash.sha1` and reads a zlib stream followed by trailing bytes with `zlib.inflate`, using `used` to find the rest; the results equal values computed in Rust with the oracle crates of task 4.18.
     - Confirm that no source file of `hash_api.rs` or `zlib_api.rs` names a format that uses it (no `git`, `png`, `gzip` identifiers), in the domain-word check style of task 7.7.
     - _Requirements: 45.1, 46.2, 30.9_

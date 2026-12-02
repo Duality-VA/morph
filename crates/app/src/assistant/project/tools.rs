@@ -135,12 +135,25 @@ pub enum PreviewKind {
     },
 }
 
-/// Runs one project Tool's IO.
+/// Runs one project Tool's IO without a Reader pool, for callers that need
+/// none of the Reader-backed tools.
 pub async fn run_io(
     vfs: &Arc<dyn Vfs>,
     session: &ProjectSession,
     scope: &VfsPath,
     source_dir: Option<PathBuf>,
+    call: &ProjectCall,
+) -> IoOutcome {
+    run_io_with_reader(vfs, session, scope, source_dir, None, call).await
+}
+
+/// Runs one project Tool's IO with the Shell's Reader pool.
+pub async fn run_io_with_reader(
+    vfs: &Arc<dyn Vfs>,
+    session: &ProjectSession,
+    scope: &VfsPath,
+    source_dir: Option<PathBuf>,
+    reader: Option<&plugin_host::ReaderPool>,
     call: &ProjectCall,
 ) -> IoOutcome {
     let result = match &call.request {
@@ -260,7 +273,7 @@ pub async fn run_io(
         ProjectRequest::SampleData(_) => {
             return IoOutcome::Failed("sample_data is answered in the window".to_owned());
         }
-        ProjectRequest::PeekFile(args) => peek_file(vfs, scope, &args.path).await,
+        ProjectRequest::PeekFile(args) => peek_file(vfs, scope, reader, &args.path).await,
         ProjectRequest::PeekFolder(args) => peek_folder(vfs, scope, &args.path).await,
         ProjectRequest::SaveSummary => save_summary(vfs, session).await,
         ProjectRequest::DeleteSummary(args) => delete_summary(session, args),
@@ -802,27 +815,74 @@ async fn scrape(
     })
 }
 
-async fn peek_file(vfs: &Arc<dyn Vfs>, scope: &VfsPath, path: &str) -> Result<IoOutcome, String> {
+async fn peek_file(
+    vfs: &Arc<dyn Vfs>,
+    scope: &VfsPath,
+    reader: Option<&plugin_host::ReaderPool>,
+    path: &str,
+) -> Result<IoOutcome, String> {
     let resolved =
         ai_host::tools::read::resolve(scope, Some(path)).map_err(|error| error.to_string())?;
-    let read = vfs
-        .read(
-            &resolved,
-            ReadOptions {
-                offset: 0,
-                max_bytes: 2 * 1024,
-            },
-        )
+    let stat = vfs
+        .stat(&resolved)
         .await
         .map_err(|error| error.to_string())?;
-    let text = match String::from_utf8(read.bytes.clone()) {
-        Ok(text) if !text.contains('\0') => format!("kind: text\n{text}"),
-        _ => format!("kind: unknown\nsize: {} B", read.bytes.len()),
+    let text = if stat
+        .size
+        .is_some_and(|size| size > plugin_host::limits::READER_INPUT_BYTES)
+    {
+        plugin_host::text_form(&Err(plugin_host::ReaderError::TooLarge { limit: "input" }))
+    } else {
+        let read = vfs
+            .read(
+                &resolved,
+                ReadOptions {
+                    offset: 0,
+                    max_bytes: plugin_host::limits::READER_INPUT_BYTES + 1,
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if read.bytes.len() as u64 > plugin_host::limits::READER_INPUT_BYTES {
+            plugin_host::text_form(&Err(plugin_host::ReaderError::TooLarge { limit: "input" }))
+        } else {
+            let name = resolved.display_name().unwrap_or_default();
+            let ext = ai_host::tools::read::extension_of(&name).unwrap_or_default();
+            let opts = plugin_host::ReadOpts {
+                name: Some(name),
+                ..plugin_host::ReadOpts::default()
+            };
+            match reader {
+                None => plugin_host::text_form(&Err(plugin_host::ReaderError::Unsupported {
+                    what: "the reader pool is not available",
+                })),
+                Some(pool) => {
+                    let deadline = std::time::Instant::now()
+                        + std::time::Duration::from_millis(plugin_host::limits::FS_CALL_TIMEOUT_MS);
+                    let (sender, receiver) = tokio::sync::oneshot::channel();
+                    pool.submit(
+                        plugin_host::ReadJob::new(read.bytes, ext, opts, deadline),
+                        Box::new(move |result| {
+                            let _ = sender.send(result);
+                        }),
+                    );
+                    let wait = deadline.saturating_duration_since(std::time::Instant::now());
+                    match tokio::time::timeout(wait, receiver).await {
+                        Ok(Ok(result)) => plugin_host::text_form(&result),
+                        _ => {
+                            pool.abandon();
+                            plugin_host::text_form(&Err(plugin_host::ReaderError::Timeout))
+                        }
+                    }
+                }
+            }
+        }
     };
+    let is_error = text.starts_with("error:");
     Ok(IoOutcome::Text {
         content_bytes: text.len() as u64,
         content: text,
-        is_error: false,
+        is_error,
         path: Some(path.to_owned()),
     })
 }

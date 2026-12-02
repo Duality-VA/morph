@@ -129,7 +129,11 @@ pub fn decode(
             message: format!("Unknown tool {tool}"),
         });
     };
-    if capability == Capability::EditDraft || capability == Capability::WritePlugin {
+    let project_scoped = matches!(tool, "preview_render" | "sample_data" | "test_scraper");
+    if capability == Capability::EditDraft
+        || capability == Capability::WritePlugin
+        || project_scoped
+    {
         return decode_project(id, tool, arguments, scope, project, capability);
     }
     match tool {

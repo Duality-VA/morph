@@ -12,6 +12,13 @@ Every phase is bounded; a breach is a diagnostic, never a crash.
 | Action payload | 4 KiB |
 | Scraped entries per location | 5,000 |
 | Visible entries in `data` | 100,000 |
+| `doc.read` | 20 MiB input, 256 KiB output, 2 calls per entry, 64 MiB inflated |
+| `hash.*` | 4 MiB per call, 16 MiB per phase call |
+| `zlib.*` | `max_out` 1 to 16 MiB, `max_ratio` 1 to 1,032 |
+
+A measured 4 MiB `hash.sha1` call takes about 1.6 ms and `hash.sha256` about
+1.8 ms on the Linux release build (2026-12-02). The Windows figure is recorded
+with the same example.
 
 <!-- limit: memory.bytes -->67108864
 <!-- limit: definition.max_nodes -->5000

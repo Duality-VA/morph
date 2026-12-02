@@ -42,6 +42,19 @@ fn expected_limits() -> BTreeMap<&'static str, u64> {
         ("view.card_fields", limits::VIEW_CARD_FIELDS as u64),
         ("view.summary_items", limits::VIEW_SUMMARY_ITEMS as u64),
         ("view.groups_max", limits::VIEW_GROUPS_MAX as u64),
+        ("doc.max_bytes", limits::READER_INPUT_BYTES),
+        ("doc.calls_per_entry", limits::DOC_READS_PER_ENTRY as u64),
+        ("doc.max_rows", limits::READER_MAX_ROWS as u64),
+        ("doc.max_text", limits::READER_MAX_TEXT_BYTES as u64),
+        ("doc.max_pages", limits::READER_MAX_PAGES as u64),
+        ("hash.max_input", limits::HASH_MAX_INPUT),
+        ("hash.call_total", limits::HASH_CALL_TOTAL),
+        ("zlib.max_input", limits::ZLIB_MAX_INPUT),
+        ("zlib.default_out", limits::ZLIB_DEFAULT_OUT),
+        ("zlib.max_out", limits::ZLIB_MAX_OUT),
+        ("zlib.default_ratio", limits::ZLIB_DEFAULT_RATIO),
+        ("zlib.max_ratio", limits::ZLIB_MAX_RATIO),
+        ("zlib.ratio_grace", limits::ZLIB_RATIO_GRACE),
     ])
 }
 
@@ -74,7 +87,10 @@ fn every_tagged_example_loads() {
     let examples = tagged_examples(section);
     for (name, _) in &examples {
         assert!(
-            matches!(*name, "folder-item-count" | "computed-status-cards"),
+            matches!(
+                *name,
+                "folder-item-count" | "computed-status-cards" | "scraped-spreadsheet"
+            ),
             "unexpected example {name}"
         );
     }
@@ -89,6 +105,12 @@ fn every_tagged_example_loads() {
             .iter()
             .any(|(name, _)| *name == "computed-status-cards"),
         "the computed-status and cards example is missing"
+    );
+    assert!(
+        examples
+            .iter()
+            .any(|(name, _)| *name == "scraped-spreadsheet"),
+        "the scraped spreadsheet example is missing"
     );
 
     for (name, code) in examples {

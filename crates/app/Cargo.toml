@@ -50,8 +50,12 @@ engine-platform-linux.workspace = true
 engine-platform-windows.workspace = true
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+lopdf = "0.47.0"
 proptest.workspace = true
+rust_xlsxwriter = "0.105.0"
 tempfile.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 async-trait.workspace = true
 # The Performance_Check's headless renderer (design N25); test-only.
 iced_test.workspace = true

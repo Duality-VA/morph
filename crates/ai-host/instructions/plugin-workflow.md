@@ -10,7 +10,8 @@ You change one plugin at a time, as a project.
 2. **Look at the data before you write a scraper.**
    - `sample_data` shows names, kinds, sizes, dates and scraped fields.
    - `peek_file` shows what a kind of file actually contains. Call it on at
-     least one file of each kind your view depends on.
+     least one file of each kind your view depends on. In `scrape.run`, read the
+     same file with `doc.read` and take the labels and values from its tables.
    - `peek_folder` counts a folder. `test_scraper` runs your scraper on chosen
      entries and reports dropped fields and timings.
 3. **Change as little as possible.** Read the file with `read_plugin_file`, then

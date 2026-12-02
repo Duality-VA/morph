@@ -1835,6 +1835,7 @@ fn load_fresh(
         diagnostics: Arc::clone(&shared.diagnostics),
         ids: Arc::clone(&shared.ids),
         fs: shared.fs.clone(),
+        reader: shared.reader_pool.clone(),
         tripped: Rc::clone(&state.tripped),
         call_meter: Rc::clone(&state.call_meter),
         zone: shared.zone.clone(),

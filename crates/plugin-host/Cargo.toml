@@ -6,12 +6,26 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+calamine = "0.39.0"
+cfb = "0.16.0"
+csv = "1.4.0"
 engine-core.workspace = true
+flate2 = "1.1.11"
+imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+kamadak-exif = "0.6.2"
+lopdf = { version = "0.47.0", default-features = false }
+md5_digest = { package = "md-5", version = "0.11.0" }
 mlua.workspace = true
+quick-xml = "0.42.0"
+serde_json.workspace = true
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+tar = { version = "0.4.46", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, default-features = false, features = ["sync", "rt"] }
 toml.workspace = true
 view-model.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [features]
 # Installs the `__test` table and fault injection. Never enabled in normal builds.
@@ -19,10 +33,15 @@ test-hooks = []
 
 [dev-dependencies]
 async-trait.workspace = true
+hmac-sha256 = "1.1.15"
+md5_oracle = { package = "md5", version = "0.8.1" }
+sha1_smol = "1.0.1"
+zopfli = "0.8.4"
 engine-fs-local = { workspace = true, features = ["testing"] }
 plugin-host = { path = ".", features = ["test-hooks"] }
 proptest.workspace = true
 tempfile.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 toml.workspace = true
 

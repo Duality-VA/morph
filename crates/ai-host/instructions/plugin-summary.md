@@ -17,6 +17,12 @@
 - `ui.column/row/container/scrollable/spacer/divider/text/icon/badge/progress/button/input/toggle/select/table/tree/grid/cards` — `render` only; build one node.
 - `action.open(kind, id)` and `action.select(ids)` — `render` only; run from a user press.
 - `fmt.size(bytes)`, `fmt.date(ms)`, `fmt.relative(ms, now)`, `fmt.count(n, noun)`, `fmt.number(value, decimals)`, `fmt.money(value, currency)`, `fmt.percent(value)` — `render`, `matches` or `init`.
+- `doc.read(entry_id, { sheets, max_rows, max_text, pages })` — `update` or
+  `scrape.run`; a table with `kind`, `meta`, `text`, `tables` and `truncated`;
+  at most 2 per entry.
+- `doc.parse_date(text)` — any phase after Load; epoch milliseconds or nil.
+- `hash.sha1(bytes)`, `hash.sha256(bytes)`, `hash.md5(bytes)` — lowercase hex; 4 MiB per call, 16 MiB per phase call.
+- `zlib.inflate(bytes, { max_out, max_ratio })` and `zlib.inflate_raw(...)` — the decompressed bytes and the input bytes used.
 - `log.info(value)`, `log.warn(value)`, `log.error(value)` — any phase.
 - `host.api_version`, `host.platform` — values, not calls.
 

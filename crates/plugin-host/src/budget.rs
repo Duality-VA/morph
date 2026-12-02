@@ -158,6 +158,8 @@ pub(crate) struct CallMeter {
     pub(crate) fs_spent: Cell<Duration>,
     pub(crate) read_bytes: Cell<u64>,
     pub(crate) read_exceeded: Cell<bool>,
+    pub(crate) doc_reads: Cell<u32>,
+    pub(crate) hashed_bytes: Cell<u64>,
 }
 
 impl CallMeter {
@@ -172,6 +174,8 @@ impl CallMeter {
         self.fs_spent.set(Duration::ZERO);
         self.read_bytes.set(0);
         self.read_exceeded.set(false);
+        self.doc_reads.set(0);
+        self.hashed_bytes.set(0);
     }
 
     /// Adds time blocked in `fs.*` to both the pause and the phase total.
@@ -198,6 +202,26 @@ impl CallMeter {
     /// Records bytes returned by a successful `fs.read`.
     pub(crate) fn add_read(&self, bytes: u64) {
         self.read_bytes.set(self.read_bytes.get() + bytes);
+    }
+
+    /// Counts one `doc.read` call for the per-entry limit.
+    pub(crate) fn count_doc_read(&self) {
+        self.doc_reads.set(self.doc_reads.get() + 1);
+    }
+
+    /// The `doc.read` calls made in this entry.
+    pub(crate) fn doc_reads(&self) -> u32 {
+        self.doc_reads.get()
+    }
+
+    /// Whether a hash of `bytes` would cross the 16 MiB total.
+    pub(crate) fn hash_would_exceed(&self, bytes: u64) -> bool {
+        self.hashed_bytes.get().saturating_add(bytes) > crate::limits::HASH_CALL_TOTAL
+    }
+
+    /// Records bytes hashed in this call.
+    pub(crate) fn add_hashed(&self, bytes: u64) {
+        self.hashed_bytes.set(self.hashed_bytes.get() + bytes);
     }
 }
 

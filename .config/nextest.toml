@@ -17,6 +17,15 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 [test-groups.recycle-bin]
 max-threads = 1
 
+# The reader property tests and fixture tests each parse many files and hold
+# the reader pool's threads; two at a time keeps the machine responsive.
+[test-groups.readers]
+max-threads = 2
+
 [[profile.default.overrides]]
 filter = 'binary(recycle_bin)'
 test-group = 'recycle-bin'
+
+[[profile.default.overrides]]
+filter = 'binary(reader_props) or binary(readers)'
+test-group = 'readers'

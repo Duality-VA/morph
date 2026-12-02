@@ -214,8 +214,13 @@ computed columns, `group_by`, the Summary_Strip, `ui.cards`, layout props and
 folder item counts — is covered by converter, data-layer and headless rendering
 tests: rule tones and badges, cards, the Summary_Strip and the layout props are
 drawn in the test Simulator. Item counts refresh when a folder's own modified
-time changes. No window Acceptance_Run has been recorded for this
-change, so a capability is marked working only where a test or a run observed it.
+time changes. The CP4 Readers read xlsx, xlsb, xls, ods, csv and tsv, JSON,
+UTF-8 text, PDF, docx, image headers with EXIF, and zip, tar, gzip and 7z
+indexes, through `doc.read` and `peek_file`, with the bounded reader pool; the
+bills and office fixtures under `tests/fixtures/demo/` exercise every kind. The
+`hash` and `zlib` namespaces round-trip against independent encoders. No window
+Acceptance_Run has been recorded for this change, so a capability is marked
+working only where a test or a run observed it.
 
 | Capability | Status |
 |---|---|

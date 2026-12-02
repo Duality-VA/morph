@@ -67,6 +67,8 @@ return { views = { cards } }
 - `ctx` for `matches` and `init`: `location`, `sample` (up to 200 entries, without fields), `platform` (§7.2).
 - `data` for `render` and `update`: `entries`, `children`, `selection`, `location`, `loading`, `scrape`, `now` (§7.3). Hidden entries and the name filter are already applied. `data` is read-only by contract (pending B-14): a change a plugin makes may be overwritten by the next update.
 - `fs.list(dir_id, opts)`, `fs.stat(id)`, `fs.read(id, opts)` and `fs.count(dir_id, opts)` are read-only and id-scoped. An id the host did not issue returns `OutOfScope`.
+- `doc.read(id, opts)` is allowed in `update` and `scrape.run` only, at most twice per entry, and reads at most 20 MiB. It returns generic structure; the plugin names the fields. A folder id gives `IsDirectory`; an unknown id or a link gives `OutOfScope`.
+- `doc.parse_date`, `hash.*` and `zlib.*` are pure functions. `hash` reads at most 4 MiB per call and 16 MiB per phase call; `zlib` output is capped by `max_out` and `max_ratio`.
 
 ## Rendering (§10.1, D3, D10)
 

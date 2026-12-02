@@ -18,8 +18,10 @@
 #![deny(missing_docs)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod api_args;
 mod bounded_read;
 mod bridge;
+mod doc_api;
 #[cfg(feature = "test-hooks")]
 pub use bounded_read::test_hooks as bounded_read_hooks;
 pub mod budget;
@@ -32,6 +34,7 @@ pub mod discovery;
 pub mod error;
 mod fmt_api;
 mod fs_api;
+mod hash_api;
 mod instance;
 pub mod limits;
 pub mod location;
@@ -40,6 +43,7 @@ mod model;
 pub mod preview;
 mod projection;
 pub mod protocol;
+pub mod reader;
 pub mod runtime;
 mod sandbox;
 mod schedule;
@@ -48,6 +52,7 @@ pub mod session;
 mod ui_api;
 pub mod view;
 mod worker;
+mod zlib_api;
 
 #[cfg(feature = "test-hooks")]
 pub mod print;
@@ -59,6 +64,7 @@ pub use delivery::{ActionOutcome, Delivery, DropReason};
 pub use diagnostics::{Diagnostic, Severity};
 pub use discovery::{DiscoveredPlugin, Discovery, PreparedPlugin, discover, prepare_plugin};
 pub use error::RuntimeError;
+pub use hash_api::{HashAlgorithm, digest_hex};
 pub use instance::ViewInstanceId;
 pub use location::{LocationEntries, LocationEvent};
 pub use manifest::{
@@ -72,6 +78,11 @@ pub use projection::{TestEntryRecord, test_project};
 pub use protocol::{
     InitRequest, MatchesRequest, RenderRequest, Reply, Request, Response, ScoreReport, ScrapeBatch,
     Seq, SkipReason, StateChange, UpdateRequest,
+};
+pub use reader::{
+    Bounds, Cell, Deadline, InflateBudget, MetaValue, OutputBudget, ReadJob, ReadOpts, ReaderError,
+    ReaderKind, ReaderPool, ReaderResult, ReaderTable, SheetSel, detect_kind, read_bytes,
+    text_form,
 };
 pub use runtime::{
     FsAccess, JoinOutcome, JoinRecord, LoadStatus, PluginInfo, PluginSource, Responses, Runtime,
@@ -90,6 +101,7 @@ pub use view_model::action::{Action, ActionKey, ActionValue};
 pub use view_model::node::ViewNode;
 #[cfg(feature = "test-hooks")]
 pub use worker::{TestConversion, TestValue};
+pub use zlib_api::{InflateError, InflateFormat, InflateLimit, InflateOpts, Inflated, inflate};
 
 /// Every name the sandbox registers for a plugin.
 ///
@@ -129,6 +141,13 @@ pub const HOST_API_NAMES: &[&str] = &[
     "fmt.number",
     "fmt.money",
     "fmt.percent",
+    "doc.read",
+    "doc.parse_date",
+    "hash.sha1",
+    "hash.sha256",
+    "hash.md5",
+    "zlib.inflate",
+    "zlib.inflate_raw",
     "log.info",
     "log.warn",
     "log.error",

@@ -151,6 +151,11 @@ time, across processes, which is what the mutex could no longer do. A new suite
 that changes a machine-wide setting gets a group of its own — not a `Mutex`, and not
 a `--test-threads` flag, which does not exist in nextest's vocabulary.
 
+The Reader suites (`plugin-host/tests/reader_props.rs` and `readers.rs`) have a
+group with `max-threads = 2` for a different reason: each parses many files and
+holds the reader pool's threads, so running every case at once makes the rest of
+the machine wait. It is a load limit, not a correctness one.
+
 ## Environment-gated suites
 
 These are `#[ignore]`d or gated by a variable, so the default run does not touch

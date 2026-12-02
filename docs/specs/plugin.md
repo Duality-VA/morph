@@ -440,13 +440,18 @@ host, so the frame stays truthful even when the view is selective.
 | `ui` | Templates `table`, `tree`, `grid`, `cards`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
 | `action` | `open(id)`, `select(ids)` | Build reserved host actions |
 | `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)`, `number(value, decimals)`, `money(value, currency)`, `percent(value)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike |
+| `doc` | `read(id, { sheets, max_rows, max_text, pages })`, `parse_date(text)` | `read` returns `{ kind, meta, text, tables, truncated }` in `update` and `scrape.run`, at most 2 calls per entry; a folder gives `IsDirectory`. `parse_date` returns epoch milliseconds or nil |
+| `hash` | `sha1`, `sha256`, `md5` | Lowercase hex of a Lua string; 4 MiB per call, 16 MiB per phase call |
+| `zlib` | `inflate(bytes, { max_out, max_ratio })`, `inflate_raw(...)` | The decompressed bytes and the input bytes used, under the output and ratio caps |
 | `log` | `info`, `warn`, `error` | To the plugin's diagnostic buffer. `print` is redirected here |
 | `host` | `api_version`, `platform` | Read-only facts |
 
 Fallible calls return `nil, err` with `err = { code = "...", message = "..." }`.
 Codes are the `EngineError` variant names (`NotFound`, `PermissionDenied`, …)
-plus `OutOfScope` (an id the host did not issue), `TooLarge`, `Timeout`, and
-`NotAvailable` (a function called in a phase that does not allow it). Calling
+plus `OutOfScope` (an id the host did not issue), `TooLarge`, `Timeout`,
+`Corrupt` (a recognised file that does not parse), `Unsupported` (an encrypted
+document or a stream filter that cannot be bounded), and `NotAvailable` (a
+function called in a phase that does not allow it). Calling
 a function that does not exist raises a catchable Lua error naming it. So
 does a call with arguments of the wrong type: those are programming errors,
 not runtime conditions a plugin can handle. Error messages never contain
@@ -457,6 +462,8 @@ native paths (D6).
 | | `matches` | `init` | `render` | `update` | `scrape.wants` | `scrape.run` |
 |---|---|---|---|---|---|---|
 | `fs.*` | — | — | — | ✓ | — | ✓ |
+| `doc.read` | — | — | — | ✓ | — | ✓ |
+| `doc.parse_date`, `hash.*`, `zlib.*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `ui.*`, `action.*` | — | — | ✓ | — | — | — |
 | `fmt.*`, `log.*`, `host.*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
@@ -542,6 +549,12 @@ clicked file into its state. It blocks only the plugin's own thread.
 | `scrape.run` per entry | 20 ms wall clock, 4 MiB read in total | That entry gets no fields |
 | `fs.read` per call | 1 MiB | `TooLarge` |
 | `fs.*` call duration | 2 s | `Timeout` |
+| `doc.read` input | 20 MiB per call | `TooLarge` before parsing |
+| `doc.read` output | 256 KiB per call | Cut, `truncated = true` |
+| `doc.read` calls | 2 per `scrape.run` entry | `TooLarge` |
+| Reader output | 64 MiB inflated per call | `TooLarge` |
+| `hash.*` | 4 MiB per call, 16 MiB per phase call | `TooLarge` |
+| `zlib.*` | `max_out` 1 to 16 MiB, `max_ratio` 1 to 1,032 | `TooLarge` |
 | Lua memory per plugin | 64 MiB (`Lua::set_memory_limit`) | Current call fails; diagnostic |
 | View definition | 5,000 nodes, depth 32, 4 KiB per text | Definition rejected |
 | Action payload | 4 KiB | Action dropped |
@@ -703,6 +716,18 @@ CP3 adds these properties:
 - **Property 20 (converter totality).** Arbitrary new-property values never
   panic the converter; malformed ones warn and drop, and the shipped goldens
   convert unchanged.
+
+CP4 adds these properties:
+
+- **Property 21 (Reader totality).** For any bytes and any extension,
+  `read_bytes` returns a result or a typed error without panicking, within the
+  deadline plus 100 ms, with output under 256 KiB, text and rows within their
+  options, a `text_form` under 4 KiB and stable kind detection.
+- **Property 22 (zip limits).** Whatever a zip central directory declares, at
+  most 10,000 members, a declared total under 64 MiB and a ratio of at most
+  100 : 1 for members above 1 MiB pass, and everything else is `TooLarge`.
+- **Property 23 (`parse_date`).** For years 1 to 9999 the four documented forms
+  read as UTC and impossible dates return nil.
 
 ## 23. Related documents
 
