@@ -170,6 +170,7 @@ fn entry(path: engine_core::VfsPath, name: &str) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

@@ -185,6 +185,20 @@ fn panel_element<'a>(
             children.push(context_picker(state, assets, palette));
         }
         children.push(composer(state, assets, palette));
+    } else if state.assistant.screen == PanelScreen::PluginLanding {
+        // No composer on the plugin hub: the Mode switch sits at the bottom centre.
+        children.push(
+            container(mode_switch(state, palette))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding(Padding {
+                    top: space(SpaceToken::Xs),
+                    right: space(SpaceToken::Md),
+                    bottom: space(SpaceToken::Md),
+                    left: space(SpaceToken::Md),
+                })
+                .into(),
+        );
     }
 
     let content = container(
@@ -341,7 +355,7 @@ fn screen_content<'a>(
         ),
         PanelScreen::Chat => (chat_screen(state, assets, palette), false),
         PanelScreen::Project => (project_screen(state, assets, palette), false),
-        PanelScreen::PluginLanding => (landing::landing_screen(state, assets, palette), true),
+        PanelScreen::PluginLanding => (landing::landing_screen(state, assets, palette), false),
         PanelScreen::History => (screens::history_screen(state, assets, palette), true),
         PanelScreen::Settings => (screens::settings_screen(state, assets, palette), true),
     };
@@ -1022,8 +1036,8 @@ fn empty_conversation<'a>(
             "Questions about this folder or the current selection. Nothing changes without your approval.",
         ),
         Mode::Plugin => (
-            "Describe a view",
-            "The assistant edits a draft plugin and asks before saving it.",
+            "Build or change a view",
+            "Describe how a folder should look. The assistant builds it as a plugin and asks before saving.",
         ),
     };
     container(
@@ -1051,7 +1065,11 @@ fn empty_conversation<'a>(
 }
 
 /// The assistant's sparkle on an accent-washed rounded square.
-fn hero_icon<'a>(assets: &'a Assets, palette: Palette, size: f32) -> Element<'a, FrameMessage> {
+pub(crate) fn hero_icon<'a>(
+    assets: &'a Assets,
+    palette: Palette,
+    size: f32,
+) -> Element<'a, FrameMessage> {
     container(icon_element(
         assets,
         IconName::Assistant,
@@ -1287,8 +1305,8 @@ fn timeline_item<'a>(
         TimelineItem::Approval(card) => cards::timeline_card(state, assets, palette, card),
         TimelineItem::Success(card) => success_card(state, assets, palette, card),
         TimelineItem::Error(card) => error_card(state, assets, palette, card),
-        TimelineItem::Warning(text_value) => container(
-            row![
+        TimelineItem::Warning(text_value) => {
+            let mut line = row![
                 icon_element(
                     assets,
                     IconName::Warning,
@@ -1301,12 +1319,27 @@ fn timeline_item<'a>(
                     .width(Length::Fill),
             ]
             .spacing(space(SpaceToken::Sm))
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
-        .style(kit::wash_style(palette, ColorToken::Warning))
-        .into(),
+            .align_y(Alignment::Center);
+            // The newest notice of a stopped Turn offers to carry on.
+            let newest = index + 1 == chat.conversation.timeline.len();
+            if text_value == view_model::assistant::TOOL_CALL_LIMIT_NOTICE
+                && newest
+                && !chat.running
+            {
+                line = line.push(kit::text_button(
+                    state,
+                    palette,
+                    "Continue",
+                    Some(PanelMessage::ContinuePressed),
+                    Kind::Primary,
+                ));
+            }
+            container(line)
+                .width(Length::Fill)
+                .padding(Padding::from([6.0, space(SpaceToken::Sm)]))
+                .style(kit::wash_style(palette, ColorToken::Warning))
+                .into()
+        }
         TimelineItem::Project(event) => {
             project::event_row(state, assets, palette, index, event, chat)
         }
@@ -2005,7 +2038,7 @@ fn composer<'a>(
     let line = px(state, TextSize::Md) * 1.4;
     let editor = text_editor(state.assistant.composer_editor.content())
         .id(iced::widget::Id::new(COMPOSER_ID))
-        .placeholder("Ask the assistant")
+        .placeholder(super::hints::placeholder(state))
         .on_action(|action| {
             FrameMessage::Assistant(PanelMessage::ComposerAction(ComposerAction(action)))
         })

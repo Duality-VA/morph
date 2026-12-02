@@ -447,7 +447,8 @@ resolves any held id, including the children of an expanded folder, and each
 occurrence in the Display_Order, so a faulty store cannot duplicate a row.
 
 **Field references.** Strings naming what to show: `name`, `size`, `modified`,
-`created`, `kind`, `ext`, `child_count`, `fields.<name>` for a scraped field, or
+`created`, `accessed`, `mode`, `owner`, `group`, `attributes`, `kind`, `ext`,
+`child_count`, `fields.<name>` for a scraped field, or
 `computed.<key>` for a computed column of the same template. `<name>` matches
 `[a-z][a-z0-9_]*` and is at most 64 bytes. Values are
 formatted by type: sizes like `fmt.size`, times like `fmt.date`, lists as tags,

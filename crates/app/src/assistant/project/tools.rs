@@ -203,12 +203,14 @@ pub async fn run_io_with_reader(
             })
         }
         ProjectRequest::Open(args) => {
-            let Some(source) = source_dir.as_deref() else {
-                return IoOutcome::Failed(format!("{} is not available", args.id));
-            };
             let prepared = if draft_exists(vfs, session, args.id.as_str()).await {
+                // A Draft that was never saved is not installed, so it has no
+                // source directory; its own files are enough to reopen it.
                 prepare_draft(vfs, session, args.id.as_str()).await
             } else {
+                let Some(source) = source_dir.as_deref() else {
+                    return IoOutcome::Failed(format!("{} is not available", args.id));
+                };
                 copy_into_draft(
                     vfs,
                     session,

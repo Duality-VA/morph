@@ -46,6 +46,7 @@ fn entry(name: &str, size: u64, modified: i64) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

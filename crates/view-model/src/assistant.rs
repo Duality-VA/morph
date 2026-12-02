@@ -678,3 +678,7 @@ pub enum Inline {
     /// Source text the subset does not interpret.
     Literal(String),
 }
+
+/// The Warning the transcript shows when a Turn used up its tool calls. The
+/// panel offers a `Continue` button next to exactly this text.
+pub const TOOL_CALL_LIMIT_NOTICE: &str = "This turn reached its tool-call limit.";

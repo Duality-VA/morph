@@ -1948,7 +1948,12 @@ fn load_fresh(
             };
             state.plugin_table = Some(key);
             state.views = validated.slots;
-            if is_current(shared, plugin, state.slot, generation) {
+            // The same reason as in `set_status`: a Preview_Worker must not
+            // replace the views, scrapers and update hooks the plugin's real
+            // worker registered.
+            if state.slot != crate::protocol::Slot::Preview
+                && is_current(shared, plugin, state.slot, generation)
+            {
                 let mut infos = validated.infos;
                 for info in &mut infos {
                     info.draft = state.slot == crate::protocol::Slot::Draft;
@@ -2068,6 +2073,13 @@ fn set_status(
     generation: u64,
     status: LoadStatus,
 ) {
+    // A Preview_Worker loads a copy of the plugin for one job. Its status is
+    // not the plugin's: writing it would flip the draft's status to `Loading`
+    // for the length of the job, and a view activated in that moment would
+    // find no loaded plugin and be dropped.
+    if slot == crate::protocol::Slot::Preview {
+        return;
+    }
     if !is_current(shared, plugin, slot, generation) {
         return;
     }
@@ -2114,6 +2126,11 @@ struct ExitGuard {
 
 impl Drop for ExitGuard {
     fn drop(&mut self) {
+        // A Preview_Worker ends after every job. Its exit says nothing about
+        // the plugin, which a Saved or Draft worker carries.
+        if self.slot == crate::protocol::Slot::Preview {
+            return;
+        }
         if !is_current(&self.shared, &self.plugin, self.slot, self.generation) {
             return;
         }

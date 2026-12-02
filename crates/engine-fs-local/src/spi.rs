@@ -167,6 +167,9 @@ pub struct PlatformMeta {
     pub hidden: bool,
     /// The target read from a symlink, never followed.
     pub link_target: Option<PathBuf>,
+    /// Permission bits, owner, group and the Windows attributes, for the parts
+    /// the platform has. See [`engine_core::EntryDetails`].
+    pub details: engine_core::EntryDetails,
     /// The final component as stored on disk, when the platform can read it
     /// without following the entry.
     ///

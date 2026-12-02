@@ -112,6 +112,7 @@ fn hidden_entry(harness: &Harness) -> Entry {
         readonly: false,
         hidden: true,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

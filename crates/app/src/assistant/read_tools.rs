@@ -1950,6 +1950,7 @@ mod tests {
                     readonly: false,
                     hidden: false,
                     symlink_target: None,
+                    details: Default::default(),
                 })
                 .collect();
             let mut sorted = entries.clone();

@@ -4,24 +4,44 @@
 
 | Field | Value |
 |---|---|
-| `ctx.folder` | The current folder's path. |
-| `ctx.name` | The folder's display name. |
-| `ctx.count` | The number of visible entries. |
-| `ctx.sample` | Up to 100 entries from the folder. |
-| `ctx.now` | The render time in epoch milliseconds. |
+| `ctx.location` | `{ id, name, display_path }` of the open folder. |
+| `ctx.sample` | Up to 200 entry tables from the folder, without scraped fields. |
+| `ctx.platform` | `"linux"` or `"windows"`. |
 
-`render(state, data)` receives `data`:
+There is no `ctx.folder`, `ctx.count` or `ctx.now`. Count with `#ctx.sample`
+(a sample, not the whole folder) or use `fs.count`.
+
+`render(state, data)` and `update` receive `data`:
 
 | Field | Value |
 |---|---|
-| `data.entries` | The visible entries, at most 100,000. |
-| `data.fields` | `fields[id]` holds the scraped fields of that entry. |
-| `data.groups` | Host-built groups, when the template has `group_by`. |
-| `data.sort` | The active sort, `{ by = "...", desc = bool }`. |
-| `data.now` | The render time in epoch milliseconds. |
+| `data.entries` | The visible entries in listing order, at most 100,000. Each entry's `fields` table holds its scraped values. |
+| `data.children` | `{ [folder_id] = entries }` for folders expanded in a tree. |
+| `data.selection` | Selected ids as a set: `{ [id] = true }`. |
+| `data.location` | The same table as `ctx.location`. |
+| `data.loading` | `true` while more pages are still arriving. |
+| `data.now` | The render time in epoch milliseconds, fixed for one render. |
 
-An entry has `id`, `name`, `path`, `kind` (`file`, `dir` or `link`), `ext`,
-`size`, `modified`, `created`, `read_only`, `hidden` and `is_link`.
+There is no `data.fields`, `data.groups` or `data.sort`: grouping and sorting
+are template properties (`group_by`, `sort`), done by the host. `data` is
+read-only.
 
-Use `entry.id` with `fs.*` and with `action.open` / `action.select`; use
-`entry.path` only for display.
+An entry has `id`, `name`, `kind` (`file`, `dir`, `link` or `other`), `ext`,
+`size` (files only), `hidden`, `readonly`, `link_target` and `fields`. It also
+has these, each a number or text or `nil`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `modified`, `created`, `accessed` | integer or nil | Epoch milliseconds. `created` is nil where the filesystem keeps no birth time |
+| `mode` | string or nil | Permission bits as `ls -l` prints them, `"rwxr-xr-x"`. nil on Windows |
+| `mode_octal` | string or nil | The same bits as `"0755"`. nil on Windows |
+| `owner`, `group` | string or nil | Names. nil on Windows |
+| `system`, `archive` | boolean or nil | Windows attributes. nil on Linux |
+
+This is the complete list. There is no `path`, `is_link`, `read_only`, MIME
+type or file count here. For anything else, do not probe entries or try other
+names: say that Morph does not expose it and offer the nearest field. A
+folder's item count is `child_count`, available as a table column or through
+`fs.count`.
+
+Use `entry.id` with `fs.*` and with `action.open` / `action.select`.

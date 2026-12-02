@@ -164,6 +164,7 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
     let settings = settings.sanitised();
     state.frame.settings = settings.display();
     crate::assistant::settings::restore(state, settings.assistant.clone());
+    let mut commands = crate::assistant::settings::refresh_catalogs(state);
     state.settings = settings.clone();
     state.settings_stored = settings.clone();
     state.filters.show_hidden = settings.show_hidden;
@@ -183,9 +184,10 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
     if state.location.is_none() {
         // The first Location opens with these Filters, and `open_location`
         // pushes them to the host.
-        return Vec::new();
+        return commands;
     }
-    crate::update::folder::rebuild_filters(state)
+    commands.extend(crate::update::folder::rebuild_filters(state));
+    commands
 }
 
 /// After a `reduce` call: a display-settings change is stored once, and a

@@ -42,6 +42,7 @@ fn entry(name: &str, kind: EntryKind) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 
@@ -281,6 +282,7 @@ fn make_entry(pool: usize, name: &str, hidden: bool) -> Entry {
         readonly: false,
         hidden,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

@@ -233,6 +233,19 @@ impl Node {
             readonly: self.readonly,
             hidden: self.hidden,
             link_target,
+            // Plausible Unix details, so contract tests and plugins that run
+            // over the fake see every part the Linux provider fills.
+            details: engine_core::EntryDetails {
+                mode: Some(match kind {
+                    EntryKind::Directory => 0o755,
+                    _ if self.readonly => 0o444,
+                    _ => 0o644,
+                }),
+                owner: Some("fake".to_owned()),
+                group: Some("fake".to_owned()),
+                system: None,
+                archive: None,
+            },
             // The fake's names are case-sensitive, so the stored spelling is
             // whatever the node is keyed by. Only a link needs the claim; the
             // engine canonicalises files and directories instead.

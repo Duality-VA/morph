@@ -268,6 +268,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         }
     }
 
@@ -373,6 +374,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         };
         let game_id = ids.entry_id(&game, 1);
         let poster_id = ids.entry_id(&entry("poster", "poster.png", "game"), 2);
@@ -455,6 +457,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         };
         let game_id = ids.entry_id(&game, 1);
         let child = ids.entry_id(&entry("child", "poster.png", "game"), 2);

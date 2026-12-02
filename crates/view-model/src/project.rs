@@ -153,6 +153,8 @@ pub struct PluginRow {
     pub id: String,
     /// The display name.
     pub name: String,
+    /// The manifest `description`, when the plugin declares one.
+    pub description: Option<String>,
     /// Where it comes from.
     pub origin: PluginOrigin,
     /// How its load went.
@@ -161,6 +163,8 @@ pub struct PluginRow {
     pub view_titles: Vec<String>,
     /// Whether a Draft exists for it.
     pub has_draft: bool,
+    /// Whether its Draft has never been saved, so the row warns about it.
+    pub unsaved: bool,
     /// The Permissions it declares, and whether each is granted.
     pub permissions: Vec<PermissionRow>,
 }

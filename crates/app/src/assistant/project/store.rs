@@ -20,6 +20,9 @@ pub struct ProjectRecord {
     pub version: u32,
     /// The plugin id.
     pub plugin: String,
+    /// The manifest display name, kept so a closed Draft can still be listed.
+    #[serde(default)]
+    pub name: String,
     /// `generated` or `yours`.
     pub origin: String,
     /// The plugin it was forked from, when it was.
@@ -132,6 +135,32 @@ impl ProjectStore {
             .map_err(|error| format!("could not write {name}: {error}"))
     }
 
+    /// Deletes one record, for a Draft that was discarded.
+    pub async fn remove(&self, vfs: &Arc<dyn Vfs>, plugin: &str) -> Result<(), String> {
+        let file = self
+            .root
+            .join(format!("{plugin}.json"))
+            .map_err(|error| error.to_string())?;
+        let mut handle = vfs
+            .start(engine_core::OperationRequest {
+                kind: engine_core::OperationKind::DeletePermanently,
+                sources: vec![file],
+                destination: None,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(event) = handle.next().await {
+            match event {
+                engine_core::OperationEvent::ItemFailed { error, .. } => {
+                    return Err(error.to_string());
+                }
+                engine_core::OperationEvent::Finished(_) => break,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     async fn ensure_root(&self, vfs: &Arc<dyn Vfs>) -> Result<(), String> {
         match vfs.stat(&self.root).await {
             Ok(_) => return Ok(()),
@@ -205,6 +234,7 @@ mod tests {
         ProjectRecord {
             version: STORE_VERSION,
             plugin: "demo".to_owned(),
+            name: "Demo".to_owned(),
             origin: "generated".to_owned(),
             forked_from: None,
             conversation: "c-01".to_owned(),
@@ -243,6 +273,7 @@ mod tests {
             let record = ProjectRecord {
                 version: STORE_VERSION,
                 plugin,
+                name: "Demo".to_owned(),
                 origin,
                 forked_from: forked,
                 conversation,

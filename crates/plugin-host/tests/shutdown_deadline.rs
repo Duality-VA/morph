@@ -103,6 +103,7 @@ fn page() -> DirectoryPage {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         }],
         next_cursor: None,
     }

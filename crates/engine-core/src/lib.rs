@@ -29,8 +29,8 @@ pub mod path;
 pub mod vfs;
 
 pub use dto::{
-    ChangeEvent, DirectoryPage, DiskSpace, Entry, EntryId, EntryKind, FileReadResult, ListOptions,
-    ProviderId, ReadOptions, Root, RootId, RootKind, Timestamp, WatchOptions,
+    ChangeEvent, DirectoryPage, DiskSpace, Entry, EntryDetails, EntryId, EntryKind, FileReadResult,
+    ListOptions, ProviderId, ReadOptions, Root, RootId, RootKind, Timestamp, WatchOptions,
 };
 pub use error::{EngineError, IoKind, NameRule, Result};
 pub use operation::{

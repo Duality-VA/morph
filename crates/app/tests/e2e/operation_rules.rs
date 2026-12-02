@@ -545,6 +545,7 @@ fn a_stale_generation_reply_is_dropped() {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     };
     driver.send(Msg::Reply(morph::message::Reply::Created {
         generation: stale,
@@ -611,6 +612,7 @@ fn a_stale_create_reply_still_closes_the_dialog() {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     };
     let commands = operations::created(
         driver.state_mut(),

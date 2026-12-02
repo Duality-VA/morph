@@ -126,10 +126,32 @@ fn store_entry(
         size: entry.size,
         modified: entry.modified_at.map(engine_core::Timestamp::as_millis),
         created: entry.created_at.map(engine_core::Timestamp::as_millis),
+        accessed: entry.accessed_at.map(engine_core::Timestamp::as_millis),
+        mode: entry.details.mode_symbolic(),
+        owner: entry.details.owner.clone(),
+        group: entry.details.group.clone(),
+        attributes: attributes_text(entry),
         fields: entry_fields,
         child_count: counts.get(id, entry.modified_at.map(engine_core::Timestamp::as_millis)),
         file_names: resolved,
     }
+}
+
+/// The Windows attributes as `RHSA` with `-` for each one that is off, or
+/// `None` on a platform that has no system or archive attribute.
+fn attributes_text(entry: &Entry) -> Option<String> {
+    let (system, archive) = (entry.details.system?, entry.details.archive?);
+    let letter = |on: bool, character: char| if on { character } else { '-' };
+    Some(
+        [
+            letter(entry.readonly, 'R'),
+            letter(entry.hidden, 'H'),
+            letter(system, 'S'),
+            letter(archive, 'A'),
+        ]
+        .into_iter()
+        .collect(),
+    )
 }
 
 /// The lowercased last extension of `name`, or an empty string.
@@ -163,6 +185,7 @@ mod tests {
             readonly: false,
             hidden,
             symlink_target: None,
+            details: Default::default(),
         };
         (HostId::new(format!("id-{index}")), entry)
     }

@@ -7,6 +7,7 @@
 //! The architecture is `docs/specs/view.md` and `.kiro/specs/ai-panel/design.md`.
 
 pub(crate) mod cards;
+pub(crate) mod hints;
 pub(crate) mod kit;
 pub(crate) mod landing;
 pub mod markdown;

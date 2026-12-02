@@ -95,9 +95,16 @@ impl ScrapeBatch {
             size: Some(1),
             modified: None,
             created: None,
+            accessed: None,
             hidden: false,
             readonly: false,
             link_target: None,
+            mode: None,
+            mode_octal: None,
+            owner: None,
+            group: None,
+            system: None,
+            archive: None,
         };
         Self {
             instance,

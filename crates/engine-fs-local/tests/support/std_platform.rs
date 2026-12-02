@@ -92,6 +92,7 @@ fn meta_from(path: &Path, md: &fs::Metadata) -> PlatformMeta {
         link_target,
         // A `std`-only double cannot read a link's stored name; it makes no
         // claim, exactly as a real platform may.
+        details: Default::default(),
         on_disk_name: None,
     }
 }

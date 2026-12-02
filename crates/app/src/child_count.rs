@@ -51,6 +51,11 @@ impl ChildCounts {
         }
     }
 
+    /// Whether the active template reads `child_count`, as last set.
+    pub const fn is_wanted(&self) -> bool {
+        self.wanted
+    }
+
     /// Sets the hidden rule the folder listings use.
     pub fn set_vfs_hidden(&mut self, include_hidden: bool) {
         self.include_hidden = include_hidden;
@@ -180,6 +185,7 @@ mod tests {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             },
         )
     }

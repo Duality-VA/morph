@@ -46,6 +46,37 @@ pub struct ProjectContext {
     pub files: Vec<(String, u64)>,
     /// The newest Structured_Diagnostics, at most five.
     pub diagnostics: Vec<DiagnosticDto>,
+    /// The views the plugin installs.
+    pub views: Vec<ProjectView>,
+    /// The view the user is looking at, whichever plugin it belongs to.
+    pub active_view: Option<ActiveView>,
+}
+
+/// One view of the open project's plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectView {
+    /// The view id inside the plugin, for example `details`.
+    pub id: String,
+    /// The title the view switcher shows.
+    pub title: String,
+    /// The draft file that holds the view, when it follows the `views/<id>.lua`
+    /// layout the Starters use.
+    pub file: Option<String>,
+    /// Whether this view is the one on screen.
+    pub active: bool,
+}
+
+/// The view on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveView {
+    /// The view's address, `<plugin>.<view>`.
+    pub address: String,
+    /// The title the view switcher shows.
+    pub title: String,
+    /// The display name of the plugin that owns it.
+    pub plugin_name: String,
+    /// Whether the plugin is the open project's plugin.
+    pub in_project: bool,
 }
 
 /// The project a Turn may edit. The Shell builds it; `ai-host` never creates

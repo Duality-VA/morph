@@ -24,8 +24,9 @@ ui.table {
 
 ## Columns
 
-- `field` is `name`, `size`, `modified`, `created`, `kind`, `ext`, `child_count`,
-  `fields.<name>` or `computed.<key>`.
+- `field` is `name`, `size`, `modified`, `created`, `accessed`, `kind`, `ext`,
+  `child_count`, `mode` (permissions such as `rwxr-xr-x`), `owner`, `group`,
+  `attributes` (Windows, `RHSA`), `fields.<name>` or `computed.<key>`.
 - `format` is `text`, `size`, `count`, `date`, `relative`, `number` with
   `decimals` 0 to 6, `money` with an optional three-letter `currency`, or
   `percent`. Without it, the field's default format is used.

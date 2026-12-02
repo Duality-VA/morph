@@ -1,6 +1,6 @@
 //! The per-Turn resource budget.
 //!
-//! A Turn may dispatch at most 32 tool calls, use at most 200,000 tokens and
+//! A Turn may dispatch at most 150 tool calls, use at most 200,000 tokens and
 //! send at most 512 KiB of file content. Tokens are the largest prompt any one
 //! model call sent plus every output token: a tool loop re-sends the whole
 //! conversation on each call, so summing the prompts would count the same text
@@ -10,7 +10,7 @@
 //! counters.
 
 /// The most tool calls one Turn may dispatch.
-pub const MAX_TOOL_CALLS: u16 = 32;
+pub const MAX_TOOL_CALLS: u16 = 150;
 /// The most tokens one Turn may use.
 pub const MAX_TOKENS: u64 = 200_000;
 /// The most file-content bytes one Turn may send.
@@ -31,7 +31,7 @@ impl BudgetLimit {
     /// A short sentence the transcript can show.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::ToolCalls => "This turn reached its tool-call limit.",
+            Self::ToolCalls => view_model::assistant::TOOL_CALL_LIMIT_NOTICE,
             Self::Tokens => "This turn reached its token limit.",
             Self::ContentBytes => "This turn reached its content limit.",
         }

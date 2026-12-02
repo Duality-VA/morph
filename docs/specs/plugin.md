@@ -236,9 +236,13 @@ Projected from the engine's `Entry` (`engine.md` §4.3). Plain values only, no u
 | `kind` | string | `"file"`, `"dir"`, `"link"`, `"other"` |
 | `ext` | string | Files and links only: lowercase last extension without the dot; `""` when none. `.bashrc` has none; a folder named `v1.2` has none |
 | `size` | integer or nil | Files only |
-| `modified`, `created` | integer or nil | Unix epoch milliseconds |
+| `modified`, `created`, `accessed` | integer or nil | Unix epoch milliseconds |
 | `hidden`, `readonly` | boolean | |
 | `link_target` | string or nil | Display hint only |
+| `mode` | string or nil | Permission bits as `ls -l` prints them, for example `"rwxr-xr-x"`; `s`, `S`, `t` and `T` mark setuid, setgid and sticky. `nil` on Windows |
+| `mode_octal` | string or nil | The same bits in octal, for example `"0755"`. `nil` on Windows |
+| `owner`, `group` | string or nil | The name, or the number as text when no name resolves. `nil` on Windows, which has no group and whose owner Morph does not read |
+| `system`, `archive` | boolean or nil | The Windows `SYSTEM` and `ARCHIVE` attributes. `nil` on Linux |
 | `fields` | table | Scraped values (§9); empty until scraped |
 
 Native paths and `VfsPath`s never cross into Lua. The host keeps a per-session

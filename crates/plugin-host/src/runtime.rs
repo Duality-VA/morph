@@ -374,6 +374,8 @@ pub struct Runtime {
     drafts: BTreeMap<PluginId, DraftSlot>,
     /// The outstanding draft `Load` Sequence_Number of each plugin.
     draft_additions: BTreeMap<PluginId, Seq>,
+    /// Plugins whose views are not offered because a saved copy replaces them.
+    pub(crate) shadowed: std::collections::BTreeSet<PluginId>,
     /// The Preview_Workers running or queued.
     pub(crate) previews: BTreeMap<crate::preview::PreviewTicket, crate::preview::PreviewRun>,
     /// Preview jobs waiting for the one running worker.
@@ -516,6 +518,7 @@ impl Runtime {
             additions: BTreeMap::new(),
             drafts: BTreeMap::new(),
             draft_additions: BTreeMap::new(),
+            shadowed: std::collections::BTreeSet::new(),
             previews: BTreeMap::new(),
             preview_queue: VecDeque::new(),
             next_preview: 0,
@@ -853,6 +856,28 @@ impl Runtime {
         Ok(self.rescore_plugin(plugin))
     }
 
+    /// Ends the draft of `plugin` after its Saved_Plugin has loaded.
+    ///
+    /// Unlike [`Runtime::unload_draft`] it restores nothing: the saved plugin's
+    /// own views and status are already registered, and restoring the snapshot
+    /// taken when the draft started would replace them with older ones, or with
+    /// none for a plugin that was never saved before. Without a loaded saved
+    /// plugin it falls back to `unload_draft`.
+    pub fn finish_draft(&mut self, plugin: &PluginId) -> Result<Vec<LocationEvent>, RuntimeError> {
+        let saved_is_loaded =
+            self.workers.contains_key(plugin) && matches!(self.status(plugin), LoadStatus::Loaded);
+        if !saved_is_loaded {
+            return self.unload_draft(plugin);
+        }
+        let Some(slot) = self.drafts.remove(plugin) else {
+            return Ok(Vec::new());
+        };
+        self.retire_draft(plugin, slot.worker);
+        // A draft worker that is still finishing must not write views again.
+        self.bump_generation(plugin, crate::protocol::Slot::Draft);
+        Ok(self.rescore_plugin(plugin))
+    }
+
     /// Stops a draft worker and bumps its generation.
     fn retire_draft(&mut self, plugin: &PluginId, mut worker: Worker) {
         let counter = self
@@ -1045,6 +1070,10 @@ impl Runtime {
             .get(plugin)
             .map(|views| views.to_vec())
             .unwrap_or_default();
+        let draft = self.drafts.contains_key(plugin);
+        for info in &mut all {
+            info.draft = draft;
+        }
         all.sort_by(|left, right| left.address.cmp(&right.address));
         all
     }
@@ -1171,6 +1200,28 @@ impl Runtime {
         }
     }
 
+    /// Sets the plugins whose views the switcher does not offer.
+    ///
+    /// A user who saves a copy of a built-in plugin wants the copy in its
+    /// place, not beside it. The shadowed plugin stays loaded and keeps its
+    /// files; only its views leave the offered list. Returns the events of
+    /// choosing again when the set changed and a Location is open.
+    pub fn set_shadowed(
+        &mut self,
+        plugins: std::collections::BTreeSet<PluginId>,
+    ) -> Vec<LocationEvent> {
+        if self.shadowed == plugins {
+            return Vec::new();
+        }
+        self.shadowed = plugins;
+        self.decide()
+    }
+
+    /// Whether `plugin` is hidden by a saved copy.
+    pub fn is_shadowed(&self, plugin: &PluginId) -> bool {
+        self.shadowed.contains(plugin)
+    }
+
     /// Every registered view, sorted by address.
     pub fn views(&self) -> Vec<crate::view::ViewInfo> {
         let views = self
@@ -1179,6 +1230,12 @@ impl Runtime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut all: Vec<_> = views.values().flatten().cloned().collect();
+        // A view is a draft view while its plugin has a loaded draft slot. The
+        // flag is derived here, not stored, so a reload that races another
+        // cannot leave the switcher showing draft views as ordinary ones.
+        for info in &mut all {
+            info.draft = self.drafts.contains_key(info.address.plugin());
+        }
         all.sort_by(|left, right| left.address.cmp(&right.address));
         all
     }
@@ -1248,7 +1305,15 @@ impl Runtime {
         plugin: &PluginId,
         message: Message,
     ) -> Result<(), RuntimeError> {
-        let Some(worker) = self.workers.get(plugin) else {
+        // The slot that draws the plugin: its draft while one is loaded, so a
+        // plugin that exists only as a draft (a fork before its first Save)
+        // gets its data, and a draft of a saved plugin does not send it to the
+        // saved worker instead.
+        let worker = match self.drafts.get(plugin) {
+            Some(slot) => Some(&slot.worker),
+            None => self.workers.get(plugin),
+        };
+        let Some(worker) = worker else {
             return Err(protocol(plugin, "unknown plugin"));
         };
         if worker.join.as_ref().is_some_and(JoinHandle::is_finished) {

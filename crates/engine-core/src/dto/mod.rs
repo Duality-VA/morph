@@ -186,6 +186,79 @@ pub struct Entry {
     pub hidden: bool,
     /// Display hint for a symlink target; never a navigation handle.
     pub symlink_target: Option<String>,
+    /// Platform metadata beyond the common fields: permission bits, owner,
+    /// group and the Windows system and archive attributes.
+    pub details: EntryDetails,
+}
+
+/// Metadata an entry may carry beyond the fields every platform has.
+///
+/// Every part is optional. A part is `None` when the platform does not have the
+/// concept (Windows has no permission bits, Linux has no archive attribute) or
+/// when the engine could not read it. `None` never means "false" or "nobody":
+/// consumers show nothing for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryDetails {
+    /// Unix permission bits: the low twelve bits of `st_mode`. Bits 0o777 are
+    /// read, write and execute for the owner, the group and everyone else;
+    /// 0o4000 is set-user-id, 0o2000 set-group-id and 0o1000 the sticky bit.
+    /// `None` on Windows.
+    pub mode: Option<u32>,
+    /// The owner's name, or the numeric id as text when no name resolves.
+    /// `None` where the engine does not read the owner (Windows).
+    pub owner: Option<String>,
+    /// The owning group's name, or the numeric id as text when no name
+    /// resolves. `None` where the platform has no group (Windows).
+    pub group: Option<String>,
+    /// Whether the entry has the Windows `SYSTEM` attribute. `None` elsewhere.
+    pub system: Option<bool>,
+    /// Whether the entry has the Windows `ARCHIVE` attribute. `None` elsewhere.
+    pub archive: Option<bool>,
+}
+
+impl EntryDetails {
+    /// The permission bits as `ls -l` prints them, for example `rwxr-xr-x`.
+    ///
+    /// A set-user-id or set-group-id bit replaces the owner or group execute
+    /// letter with `s` (`S` when execute is off), and the sticky bit replaces
+    /// the last letter with `t` (`T` when execute is off). `None` when the
+    /// platform has no permission bits.
+    #[must_use]
+    pub fn mode_symbolic(&self) -> Option<String> {
+        let mode = self.mode?;
+        let letter = |bit: u32, character: char| if mode & bit != 0 { character } else { '-' };
+        let execute = |bit: u32, special: u32, on: char, off: char| match (
+            mode & bit != 0,
+            mode & special != 0,
+        ) {
+            (true, true) => on,
+            (false, true) => off,
+            (true, false) => 'x',
+            (false, false) => '-',
+        };
+        Some(
+            [
+                letter(0o400, 'r'),
+                letter(0o200, 'w'),
+                execute(0o100, 0o4000, 's', 'S'),
+                letter(0o040, 'r'),
+                letter(0o020, 'w'),
+                execute(0o010, 0o2000, 's', 'S'),
+                letter(0o004, 'r'),
+                letter(0o002, 'w'),
+                execute(0o001, 0o1000, 't', 'T'),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+
+    /// The permission bits in octal with a leading zero, for example `0755`,
+    /// or `None` when the platform has no permission bits.
+    #[must_use]
+    pub fn mode_octal(&self) -> Option<String> {
+        self.mode.map(|mode| format!("{:04o}", mode & 0o7777))
+    }
 }
 
 /// The kind of thing an entry is.

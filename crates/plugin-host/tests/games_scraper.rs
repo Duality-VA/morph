@@ -67,6 +67,7 @@ fn folder(name: &str, harness: &Harness) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

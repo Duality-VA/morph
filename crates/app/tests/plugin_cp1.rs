@@ -187,6 +187,7 @@ fn open_demo_location(runtime: &mut Runtime, base: &std::path::Path) {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         }],
         next_cursor: None,
     };

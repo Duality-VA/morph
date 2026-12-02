@@ -1027,6 +1027,9 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                 commands.extend(panel(state, PanelMessage::EffortsLoaded(efforts)));
                 commands.extend(panel(state, PanelMessage::InputsLoaded(inputs)));
             }
+            // The fetched catalog becomes the one a fresh window shows; a
+            // refresh that changed nothing writes nothing.
+            commands.extend(crate::assistant::settings::persist(state));
             commands
         }
         Reply::AssistantConnectionSaved {
@@ -1132,7 +1135,8 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                     .records
                     .insert(record.plugin.clone(), record);
             }
-            Vec::new()
+            // A copy saved in an earlier session still replaces its source.
+            crate::assistant::project::refresh_shadows(state)
         }
         Reply::AssistantReverted { result } => {
             match result {
@@ -1597,6 +1601,7 @@ fn project_context(state: &AppState) -> Option<ai_host::ProjectContext> {
     } else {
         Vec::new()
     };
+    let (views, active_view) = project_views(state, open.plugin.as_str());
     Some(ai_host::ProjectContext {
         plugin: open.plugin.clone(),
         origin: open.origin,
@@ -1607,7 +1612,69 @@ fn project_context(state: &AppState) -> Option<ai_host::ProjectContext> {
             .unwrap_or(view_model::project::ProjectStatus::Draft),
         files: state.assistant.project.files.clone(),
         diagnostics,
+        views,
+        active_view,
     })
+}
+
+/// The views the open project's plugin installs, and the view on screen.
+///
+/// The model needs both: which view the user means by "this table", and which
+/// file of the draft defines it.
+fn project_views(
+    state: &AppState,
+    plugin: &str,
+) -> (Vec<ai_host::ProjectView>, Option<ai_host::ActiveView>) {
+    let Some(runtime) = state.plugin.as_ref() else {
+        return (Vec::new(), None);
+    };
+    let active = state.active_view.as_ref();
+    let views = runtime
+        .views()
+        .into_iter()
+        .filter(|view| view.address.plugin().as_str() == plugin)
+        .map(|view| {
+            let id = view
+                .address
+                .as_str()
+                .split_once('.')
+                .map_or_else(String::new, |(_, id)| id.to_owned());
+            let file = format!("views/{id}.lua");
+            ai_host::ProjectView {
+                file: state
+                    .assistant
+                    .project
+                    .files
+                    .iter()
+                    .any(|(path, _)| path == &file)
+                    .then_some(file),
+                active: active == Some(&view.address),
+                title: view.title,
+                id,
+            }
+        })
+        .collect();
+    let active_view = active.and_then(|address| {
+        let info = runtime
+            .views()
+            .into_iter()
+            .find(|view| &view.address == address)?;
+        let plugin_name = runtime
+            .plugins()
+            .into_iter()
+            .find(|plugin| plugin.id == *address.plugin())
+            .map_or_else(
+                || address.plugin().as_str().to_owned(),
+                |plugin| plugin.manifest.name().to_owned(),
+            );
+        Some(ai_host::ActiveView {
+            address: address.as_str().to_owned(),
+            title: info.title,
+            plugin_name,
+            in_project: address.plugin().as_str() == plugin,
+        })
+    });
+    (views, active_view)
 }
 
 fn source_dir_for(state: &AppState, request: &ProjectRequest) -> Option<std::path::PathBuf> {
@@ -1819,9 +1886,37 @@ fn project_io_done(
             )
         }
         IoOutcome::Closed { message } => {
+            let discarded = state
+                .assistant
+                .project
+                .session
+                .open
+                .as_ref()
+                .map(|open| open.plugin.as_str().to_owned());
             state.assistant.project.session.open = None;
             state.assistant.project.name = None;
             state.assistant.project.status = None;
+            let mut commands = discarded
+                .as_deref()
+                .map(|plugin| crate::assistant::project::end_draft(state, plugin))
+                .unwrap_or_default();
+            if let Some(plugin) = discarded.as_deref() {
+                let never_saved = state
+                    .assistant
+                    .project
+                    .records
+                    .get(plugin)
+                    .is_some_and(|record| record.saved_hash.is_none());
+                if never_saved {
+                    state.assistant.project.records.remove(plugin);
+                    if let Some(root) = vfs_path(&state.config_dir.plugin_projects()) {
+                        commands.push(Command::AssistantRemoveProjectRecord {
+                            root,
+                            plugin: plugin.to_owned(),
+                        });
+                    }
+                }
+            }
             push_event(
                 state,
                 crate::assistant::project::events::discarded(
@@ -1837,7 +1932,7 @@ fn project_io_done(
                     path: None,
                 },
             });
-            Vec::new()
+            commands
         }
         IoOutcome::Edited {
             change,
@@ -1924,6 +2019,7 @@ fn apply_opened(
     let record = crate::assistant::project::ProjectRecord {
         version: crate::assistant::project::store::STORE_VERSION,
         plugin: id.clone(),
+        name: prepared.manifest.name().to_owned(),
         origin: match origin {
             view_model::project::PluginOrigin::Generated => "generated",
             _ => "yours",
@@ -2209,14 +2305,28 @@ fn apply_saved(
     hash: Option<String>,
 ) -> Vec<Command> {
     let id = prepared.manifest.id().clone();
+    let view = state
+        .active_view
+        .clone()
+        .filter(|address| address.plugin() == &id);
     if let Some(runtime) = state.plugin.as_mut() {
         let known = runtime.plugins().into_iter().any(|info| info.id == id);
-        if known {
-            let _ = runtime.replace_plugin(prepared);
+        let started = if known {
+            runtime.replace_plugin(prepared)
         } else {
-            let _ = runtime.add_plugin(prepared);
+            runtime.add_plugin(prepared)
+        };
+        if started.is_ok() {
+            // The draft stays on screen until the saved plugin has loaded
+            // (`PluginAdded`), so the view never disappears in between.
+            state.assistant.project.finishing_save =
+                Some(crate::assistant::project::FinishingSave {
+                    plugin: id.as_str().to_owned(),
+                    view,
+                });
+        } else {
+            let _ = runtime.unload_draft(&id);
         }
-        let _ = runtime.unload_draft(&id);
     }
     // The Saved_Plugin loaded, so the Draft it was written from is the saved
     // version now (Requirement 10.5).
@@ -2916,6 +3026,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         }
     }
 

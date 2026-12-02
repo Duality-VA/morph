@@ -37,6 +37,10 @@ use crate::path::{is_volume_root, to_verbatim};
 const ATTRIBUTE_READONLY: u32 = 0x0000_0001;
 /// `FILE_ATTRIBUTE_HIDDEN`
 const ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+/// `FILE_ATTRIBUTE_SYSTEM`
+const ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+/// `FILE_ATTRIBUTE_ARCHIVE`
+const ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
 
 /// Whether these attributes make an entry hidden by Explorer's rule.
 ///
@@ -95,6 +99,16 @@ pub(crate) fn to_platform_meta(
         } else {
             None
         },
+        // Windows has no permission bits. The owner is a security identifier
+        // that needs the account-lookup API to turn into a name, which this
+        // crate does not call, so it is left unread rather than shown as a SID.
+        details: engine_core::EntryDetails {
+            mode: None,
+            owner: None,
+            group: None,
+            system: Some(attributes & ATTRIBUTE_SYSTEM != 0),
+            archive: Some(attributes & ATTRIBUTE_ARCHIVE != 0),
+        },
         on_disk_name: if kind == EntryKind::Symlink {
             on_disk_name
         } else {
@@ -108,10 +122,6 @@ mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
-
-    /// `FILE_ATTRIBUTE_SYSTEM`. Not used by the code any more — that is the
-    /// point of `system_alone_is_visible` — so it exists only for the test.
-    const ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
 
     /// Creates a file with the given attribute bits at creation time.
     fn file_with_attributes(dir: &Path, name: &str, attributes: u32) -> std::path::PathBuf {

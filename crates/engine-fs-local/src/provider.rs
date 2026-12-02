@@ -1316,6 +1316,7 @@ mod tests {
                 readonly: false,
                 hidden: false,
                 link_target: None,
+                details: Default::default(),
                 on_disk_name: None,
             })
         }
@@ -1525,6 +1526,7 @@ mod tests {
             readonly: false,
             hidden: false,
             link_target: None,
+            details: Default::default(),
             on_disk_name: None,
         }
     }
@@ -1627,6 +1629,7 @@ mod tests {
             link.clone(),
             PlatformMeta {
                 link_target: Some(PathBuf::from("target.txt")),
+                details: Default::default(),
                 ..meta(EntryKind::Symlink)
             },
         );
@@ -1673,6 +1676,7 @@ mod tests {
             typed.clone(),
             PlatformMeta {
                 link_target: Some(PathBuf::from("target.txt")),
+                details: Default::default(),
                 on_disk_name: Some(std::ffi::OsString::from("MyLink")),
                 ..meta(EntryKind::Symlink)
             },
@@ -1714,6 +1718,7 @@ mod tests {
             typed.clone(),
             PlatformMeta {
                 link_target: Some(PathBuf::from("target.txt")),
+                details: Default::default(),
                 // A platform must report a name, never a path. If it does not,
                 // the engine falls back to the spelling it was given.
                 on_disk_name: Some(std::ffi::OsString::from("other/MyLink")),
@@ -2243,6 +2248,7 @@ mod list_tests {
             readonly: false,
             hidden,
             link_target: None,
+            details: Default::default(),
             on_disk_name: None,
         }
     }

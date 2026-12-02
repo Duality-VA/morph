@@ -241,6 +241,7 @@ mod tests {
                     provider: provider.id().to_owned(),
                     base_url,
                     model_id,
+                    ..ConnectionSetting::default()
                 },
             )
     }

@@ -98,6 +98,7 @@ impl PlatformFs for ParkingPlatform {
             readonly: false,
             hidden: false,
             link_target: None,
+            details: Default::default(),
             on_disk_name: None,
         })
     }

@@ -317,9 +317,9 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 
 ### Requirement 13: [F2] Plugin landing screen
 
-**User Story:** As a judge opening Plugin mode, I want to see the plugins and how to start, so that I know what the mode does without reading docs.
-
-#### Acceptance Criteria
+> **Amended 2026-12-02 after the first run with real prompts.** The Plugin_Landing is a project hub, like the start screen of a code editor. Criteria 1 and 2 now read as the Amendment below; criteria 3 to 8 stay, with `Fork to edit` renamed `Make my copy`. The list is grouped into `Your plugins` (Yours and Generated) and `Installed` (Bundled), each a bordered group with a count, so a row carries no origin badge or id: only the name, a one-line description (the view titles when there is none) and a `Draft` or `Failed` mark. The header and `New plugin` stay in place and the list scrolls.
+>
+> **Amendment.** WHEN the Mode switch is set to `Plugin` and no Plugin_Project is open, THE Panel SHALL show the Plugin_Landing: a centred column with an icon, the title `Build a view for any folder`, one sentence on what Plugin mode does, a `New plugin` button, and the plugin list of criterion 3. THE Plugin_Landing SHALL have no composer. THE Mode switch SHALL sit at the bottom centre of the Panel. A chat starts once a plugin is open or created, and the Project_Screen has the composer.
 
 1. WHEN the Mode switch is set to `Plugin` and no Plugin_Project is open, THE Panel SHALL show the Plugin_Landing.
 2. THE Plugin_Landing SHALL show, from top to bottom: a `New plugin` button, the Starter_Prompts, and the list of plugins.
@@ -331,6 +331,8 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 8. THE Plugin_Landing SHALL be fully usable without an Active_Connection, except that sending a Message shows the Empty_State of ai-panel Requirement 6.
 
 ### Requirement 14: [F2] Starter prompts
+
+> **Amended 2026-12-02.** Starter_Prompts are no longer a list of buttons. The empty composer shows one of the Starter_Prompts (a Plugin-mode chat with no project open), or one of a set of edit examples (project open), or one of a set of Assist examples (Assist mode), as grey placeholder text. One example is chosen per conversation. Every example SHALL be a task the mode supports. Criteria 2 to 4 still apply to a prompt the user sends.
 
 **User Story:** As a judge with my own folder, I want suggested requests, so that I can try the assistant in one click.
 
@@ -926,3 +928,12 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 | PD-29 | `action.open_with` confirmation: once per plugin and Role per session, mirroring PD-22 | 49.5 | Consistency with the existing `open_uri` confirmation rule |
 | PD-30 | The Projects_Example reports `?` for a `.git/index` version other than 2 or 3 rather than attempting to parse version 4 | 48.6 | Version 4's prefix-compressed path encoding is materially more complex; `?` is honest and keeps the example a worked example, not a full git implementation |
 | PD-31 | `projects/` fixture: at least 4 repositories (clean, dirty, detached HEAD, packed-refs) | 38.7 | Minimum needed to exercise each branch of the Projects_Example scraper and its tests |
+
+## Amendments from the first run with real prompts (2026-12-02)
+
+- **A saved fork replaces its source.** While a plugin forked from a Bundled plugin is saved and loaded, the switcher offers its views and not the Bundled plugin's. The Bundled plugin stays installed and listed, and its views return when the copy is removed. Before the first Save both sets show, and the draft's views carry the `Draft` mark.
+- **Save keeps the view.** The draft stays on screen until the Saved_Plugin has loaded, then the host ends the draft and shows the view the user was on. The user never has to switch views to see a saved change.
+- **A draft updates live.** Every Edit_Tool reload shows in the view area, including for a plugin that exists only as a draft. A Preview_Worker never changes a plugin's status, views or exit state.
+- **A view that reads `child_count` starts the counting.** Choosing a view, reloading a draft and saving each re-check whether the active template needs folder counts.
+- **The model knows what is on screen.** The open project section of the Turn context lists the views the plugin installs with the file that holds each, and names the view on screen, even when it belongs to another plugin.
+- **The tool-call limit is 150 and a stopped Turn offers `Continue`.**

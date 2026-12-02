@@ -50,6 +50,7 @@ fn a_bad_version_is_skipped_and_its_draft_stays() {
     let good = ProjectRecord {
         version: STORE_VERSION,
         plugin: "good".to_owned(),
+        name: "Good".to_owned(),
         origin: "generated".to_owned(),
         forked_from: None,
         conversation: "00".repeat(16),

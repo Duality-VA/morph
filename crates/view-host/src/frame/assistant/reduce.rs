@@ -706,6 +706,14 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             };
             Vec::new()
         }
+        PanelMessage::ContinuePressed => {
+            if state.assistant.chat.running {
+                return Vec::new();
+            }
+            state.assistant.composer = "Continue".to_owned();
+            state.assistant.composer_editor.set_text("Continue");
+            send(state)
+        }
         PanelMessage::ContextItemRemoved(key) => {
             // Optimistic: the Shell confirms by sending the new selection.
             state.assistant.context_items.retain(|item| item.key != key);
@@ -749,18 +757,37 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             vec![PanelEffect::LoadModels(id)]
         }
         PanelMessage::ModelsLoaded { connection, result } => {
-            if state
+            if !state
                 .assistant
                 .chat
                 .connections
                 .iter()
                 .any(|row| row.id == connection)
             {
-                let catalog = match result {
-                    Ok(models) => Catalog::Loaded(models),
-                    Err(message) => Catalog::Failed(message),
-                };
-                state.assistant.chat.catalogs.insert(connection, catalog);
+                return Vec::new();
+            }
+            let current = state.assistant.chat.catalogs.get(&connection);
+            match result {
+                Ok(models) => {
+                    // A refresh that lists the same models changes nothing.
+                    if matches!(current, Some(Catalog::Loaded(existing)) if existing == &models) {
+                        return Vec::new();
+                    }
+                    state
+                        .assistant
+                        .chat
+                        .catalogs
+                        .insert(connection, Catalog::Loaded(models));
+                }
+                // A failed background refresh keeps the cached rows usable.
+                Err(_) if matches!(current, Some(Catalog::Loaded(_))) => {}
+                Err(message) => {
+                    state
+                        .assistant
+                        .chat
+                        .catalogs
+                        .insert(connection, Catalog::Failed(message));
+                }
             }
             Vec::new()
         }
@@ -989,6 +1016,31 @@ fn open(state: &mut FrameState) -> Vec<PanelEffect> {
         effects.push(PanelEffect::Widget(Effect::FocusField(
             FieldSlot::PanelComposer,
         )));
+    }
+    // The model and effort pickers read the same catalog, so start listing as
+    // soon as the panel is on screen instead of waiting for a picker to open.
+    // A catalog already on screen stays until the reply differs, and one in
+    // flight is not asked for twice.
+    if state.assistant.screen.is_chat() {
+        let ids: Vec<_> = state
+            .assistant
+            .chat
+            .connections
+            .iter()
+            .map(|connection| connection.id)
+            .collect();
+        for id in ids {
+            if matches!(
+                state.assistant.chat.catalogs.get(&id),
+                Some(Catalog::Loading)
+            ) {
+                continue;
+            }
+            if !state.assistant.chat.catalogs.contains_key(&id) {
+                state.assistant.chat.catalogs.insert(id, Catalog::Loading);
+            }
+            effects.push(PanelEffect::LoadModels(id));
+        }
     }
     effects
 }
@@ -1280,6 +1332,8 @@ fn mode_changed(state: &mut FrameState, mode: view_model::assistant::Mode) -> Ve
     if chat.running || chat.mode() == mode {
         return Vec::new();
     }
+    state.assistant.popover = None;
+    let chat = &mut state.assistant.chat;
     let mut effects = Vec::new();
     let blank = chat.conversation.messages.is_empty()
         && chat.conversation.timeline.is_empty()

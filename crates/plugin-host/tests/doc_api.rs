@@ -55,6 +55,7 @@ fn entry(path: VfsPath, name: &str, kind: EntryKind, size: u64) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

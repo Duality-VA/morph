@@ -64,6 +64,7 @@ fn page() -> DirectoryPage {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         }],
         next_cursor: None,
     }
@@ -119,6 +120,7 @@ fn preview_render_cuts_at_five_thousand_entries() {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             })
             .collect();
         let _ = runtime.add_page(DirectoryPage {
@@ -213,6 +215,7 @@ return {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             }],
             next_cursor: None,
         };

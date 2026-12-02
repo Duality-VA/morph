@@ -409,6 +409,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         };
         let first = ids.entry_id(&entry, 1);
         let mut fields = ScrapedFields::new();
@@ -457,6 +458,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         };
         let id = ids.entry_id(&entry, 1);
         let mut fields = ScrapedFields::new();

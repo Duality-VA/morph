@@ -372,6 +372,13 @@ pub enum Command {
         /// The record.
         record: crate::assistant::project::ProjectRecord,
     },
+    /// Delete the record of a discarded Draft.
+    AssistantRemoveProjectRecord {
+        /// `<Data_Directory>/plugin-projects`.
+        root: VfsPath,
+        /// The plugin id whose record goes.
+        plugin: String,
+    },
     /// Revert the open Draft to its Saved_Plugin.
     AssistantRevert {
         /// The project policy snapshot.
@@ -1345,6 +1352,18 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     ))));
                 } else {
                     let _ = sink.send(Msg::Reply(Reply::AssistantProjectRecordSaved));
+                }
+            });
+        }
+        Command::AssistantRemoveProjectRecord { root, plugin } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let store = crate::assistant::project::store::ProjectStore::new(root);
+                if let Err(error) = store.remove(&vfs, &plugin).await {
+                    let _ = sink.send(Msg::Reply(Reply::AssistantWarning(format!(
+                        "could not remove the project record: {error}"
+                    ))));
                 }
             });
         }

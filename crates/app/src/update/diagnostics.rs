@@ -119,7 +119,26 @@ fn diagnostic_set(state: &AppState) -> Vec<Diagnostic> {
             set.append(&mut diagnostics);
         }
     }
+    let user_root = state.config_dir.user_plugins.display().to_string();
+    // A development build deliberately names the folder next to the
+    // executable, and a user plugin that repeats a built-in id is ignored by
+    // discovery. Neither is actionable, so neither belongs in the drawer.
+    set.retain(|diagnostic| !expected_startup_noise(diagnostic, &user_root));
     set
+}
+
+fn expected_startup_noise(diagnostic: &Diagnostic, user_root: &str) -> bool {
+    match diagnostic.severity {
+        Severity::Info => {
+            diagnostic.message.starts_with("plugin root ")
+                && diagnostic.message.ends_with(" does not exist; skipping it")
+        }
+        Severity::Warning => {
+            diagnostic.message.starts_with("duplicate plugin id ")
+                && diagnostic.message.contains(user_root)
+        }
+        Severity::Error => false,
+    }
 }
 
 /// One row per diagnostic, newest first, in the order the panel keeps

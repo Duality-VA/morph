@@ -7,6 +7,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use engine_core::EntryKind;
@@ -51,6 +52,15 @@ pub(crate) fn meta_from(md: &Metadata, name: Option<&OsStr>, link_path: &Path) -
             fs::read_link(link_path).ok()
         } else {
             None
+        },
+        details: engine_core::EntryDetails {
+            // The low twelve bits: rwx for three classes, plus setuid, setgid
+            // and the sticky bit. The file-type bits above them are dropped.
+            mode: Some(md.mode() & 0o7777),
+            owner: Some(crate::ids::user_name(md.uid())),
+            group: Some(crate::ids::group_name(md.gid())),
+            system: None,
+            archive: None,
         },
         // Linux cannot read a link's own stored name without following it, and
         // the typed name is the stored name only on a case-sensitive

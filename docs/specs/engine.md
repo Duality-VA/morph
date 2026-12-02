@@ -203,6 +203,17 @@ pub struct Entry {
     pub readonly: bool,
     pub hidden: bool,
     pub symlink_target: Option<String>,
+    pub details: EntryDetails,
+}
+
+/// Metadata beyond the common fields. Every part is optional: `None` means the
+/// platform has no such concept or the engine did not read it, never "false".
+pub struct EntryDetails {
+    pub mode: Option<u32>,   // low 12 bits of st_mode; None on Windows
+    pub owner: Option<String>, // name, or the number as text; None on Windows
+    pub group: Option<String>, // name, or the number as text; None on Windows
+    pub system: Option<bool>,  // FILE_ATTRIBUTE_SYSTEM; None on Linux
+    pub archive: Option<bool>, // FILE_ATTRIBUTE_ARCHIVE; None on Linux
 }
 
 pub enum EntryKind {

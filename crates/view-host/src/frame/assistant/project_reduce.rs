@@ -76,6 +76,7 @@ fn valid_id(id: &str) -> bool {
 fn show_project(state: &mut FrameState, header: ProjectHeader) {
     let panel = &mut state.assistant;
     panel.project = Some(header);
+    panel.popover = None;
     panel.landing.dialog = None;
     panel.landing.error = None;
     panel.project_confirm = None;

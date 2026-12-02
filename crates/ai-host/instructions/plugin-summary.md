@@ -5,7 +5,8 @@
 `ui.cards`.
 
 `data.entries` have `id`, `name`, `path`, `kind`, `ext`, `size`,
-`modified`, `created`, `read_only`, `hidden`, `is_link`. `kind` is `file`,
+`modified`, `created`, `accessed`, `readonly`, `hidden`, `link_target`, `mode`,
+`mode_octal`, `owner`, `group`, `system`, `archive`. `kind` is `file`,
 `dir` or `link`.
 
 ## Functions

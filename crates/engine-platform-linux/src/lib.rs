@@ -102,6 +102,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod cursor;
+mod ids;
 mod meta;
 mod names;
 mod ops;

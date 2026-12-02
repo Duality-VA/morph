@@ -51,10 +51,12 @@ fn row(id: &str, name: &str, origin: PluginOrigin) -> PluginRow {
     PluginRow {
         id: id.to_owned(),
         name: name.to_owned(),
+        description: None,
         origin,
         load: PluginLoad::Loaded,
         view_titles: vec![format!("{name} view")],
         has_draft: false,
+        unsaved: false,
         permissions: Vec::new(),
     }
 }
@@ -568,6 +570,25 @@ fn the_landing_lists_the_actions_the_prompts_and_each_plugin() {
     }
     // A Failed plugin keeps `Open` so it can be repaired (Requirement 13.7).
     assert!(ui.find("Open").is_ok());
+}
+
+#[test]
+fn a_landing_row_shows_the_manifest_description_when_there_is_one() {
+    let assets = Assets::load().expect("assets");
+    let mut state = landing();
+    project(
+        &mut state,
+        ProjectMessage::PluginRowsChanged(vec![
+            PluginRow {
+                description: Some("Browse any folder in three layouts.".to_owned()),
+                ..row("explorer", "Explorer", PluginOrigin::Bundled)
+            },
+            row("plain", "Plain", PluginOrigin::Yours),
+        ]),
+    );
+    let mut ui = simulator(&state, &assets);
+
+    assert!(ui.find("Browse any folder in three layouts.").is_ok());
 }
 
 #[test]

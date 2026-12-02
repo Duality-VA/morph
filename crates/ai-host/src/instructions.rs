@@ -144,6 +144,34 @@ pub fn context_section(context: &crate::agent::TurnContext, now_ms: i64) -> Stri
             project.origin.label(),
             project.status.label()
         ));
+        if !project.views.is_empty() {
+            text.push_str("- Views this plugin installs:\n");
+            for view in &project.views {
+                text.push_str(&format!("  - `{}` \"{}\"", view.id, one_line(&view.title)));
+                if let Some(file) = &view.file {
+                    text.push_str(&format!(", in {file}"));
+                }
+                if view.active {
+                    text.push_str(", on screen now");
+                }
+                text.push('\n');
+            }
+        }
+        match &project.active_view {
+            Some(active) if active.in_project => text.push_str(&format!(
+                "- The user is looking at: {} › {} (`{}`). \"This view\", \"the table\" and \"it\" mean this view.\n",
+                one_line(&active.plugin_name),
+                one_line(&active.title),
+                active.address
+            )),
+            Some(active) => text.push_str(&format!(
+                "- The user is looking at {} › {} (`{}`), which belongs to a different plugin than the one you are editing. If the request is about what is on screen, ask whether they mean this plugin or the open project.\n",
+                one_line(&active.plugin_name),
+                one_line(&active.title),
+                active.address
+            )),
+            None => {}
+        }
         if project.files.is_empty() {
             text.push_str("- Draft files: none listed yet\n");
         } else {
@@ -491,6 +519,8 @@ mod tests {
                 phase: "render".to_owned(),
                 message: "boom".to_owned(),
             }],
+            views: Vec::new(),
+            active_view: None,
         });
         let text = context_section(&context, 0);
         assert!(text.contains("## Open plugin project"));

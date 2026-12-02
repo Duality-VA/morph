@@ -502,6 +502,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         }
     }
 

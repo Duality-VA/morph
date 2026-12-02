@@ -395,9 +395,16 @@ fn set_scalars(table: &Table, record: &EntryRecord) -> mlua::Result<()> {
     table.raw_set("size", record.size)?;
     table.raw_set("modified", record.modified)?;
     table.raw_set("created", record.created)?;
+    table.raw_set("accessed", record.accessed)?;
     table.raw_set("hidden", record.hidden)?;
     table.raw_set("readonly", record.readonly)?;
     table.raw_set("link_target", record.link_target.as_deref())?;
+    table.raw_set("mode", record.mode.as_deref())?;
+    table.raw_set("mode_octal", record.mode_octal.as_deref())?;
+    table.raw_set("owner", record.owner.as_deref())?;
+    table.raw_set("group", record.group.as_deref())?;
+    table.raw_set("system", record.system)?;
+    table.raw_set("archive", record.archive)?;
     Ok(())
 }
 
@@ -425,6 +432,7 @@ mod tests {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         };
         project(&SessionId::new(id), &entry)
     }

@@ -23,6 +23,16 @@ pub struct StoreEntry {
     pub modified: Option<i64>,
     /// The created time in Unix epoch milliseconds.
     pub created: Option<i64>,
+    /// The last-access time in Unix epoch milliseconds.
+    pub accessed: Option<i64>,
+    /// The permission bits as `rwxr-xr-x`, where the platform has them.
+    pub mode: Option<String>,
+    /// The owner's name, where the platform reports one.
+    pub owner: Option<String>,
+    /// The owning group's name, where the platform reports one.
+    pub group: Option<String>,
+    /// The Windows attributes as `RHSA` with `-` for each one that is off.
+    pub attributes: Option<String>,
     /// The entry's scraped field values.
     pub fields: FieldSet,
     /// The folder's item count, when the Shell knows it.
@@ -174,6 +184,11 @@ impl FixtureStore {
             size: None,
             modified: None,
             created: None,
+            accessed: None,
+            mode: None,
+            owner: None,
+            group: None,
+            attributes: None,
             fields: FieldSet::new(),
             child_count: None,
             file_names: HashMap::new(),

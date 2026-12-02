@@ -50,6 +50,7 @@ impl PageDescription {
                     readonly: false,
                     hidden: false,
                     symlink_target: None,
+                    details: Default::default(),
                 })
                 .collect(),
             next_cursor: None,

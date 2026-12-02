@@ -42,6 +42,8 @@ pub struct ProjectState {
     pub files: Vec<(String, u64)>,
     /// The view the Location showed before the project opened.
     pub previous_view: Option<plugin_host::ViewAddress>,
+    /// A Save whose plugin is still loading: the draft stays until it has.
+    pub finishing_save: Option<FinishingSave>,
     /// Preview jobs the Shell started and the replies they answer.
     pub previews: BTreeMap<plugin_host::preview::PreviewTicket, PendingPreview>,
     /// When the last Draft_Reload started.
@@ -65,6 +67,16 @@ pub struct ProjectState {
     /// The open draft Permission cards, by card id.
     pub permission_cards:
         BTreeMap<view_model::assistant::DecisionId, (String, plugin_host::Permission)>,
+}
+
+/// A Save in progress: the saved plugin is loading and the draft is still the
+/// one on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishingSave {
+    /// The plugin that was saved.
+    pub plugin: String,
+    /// The view to show again once the draft is gone.
+    pub view: Option<plugin_host::ViewAddress>,
 }
 
 /// The project data the Panel last received.
@@ -128,6 +140,7 @@ impl ProjectState {
             revision: 0,
             waiting: Vec::new(),
             previous_view: None,
+            finishing_save: None,
             files: Vec::new(),
             previews: BTreeMap::new(),
             reload_started: None,
@@ -157,6 +170,7 @@ impl Default for ProjectState {
             revision: 0,
             waiting: Vec::new(),
             previous_view: None,
+            finishing_save: None,
             files: Vec::new(),
             previews: BTreeMap::new(),
             reload_started: None,
@@ -453,40 +467,59 @@ pub fn deny_draft_permission(
     Vec::new()
 }
 
+/// Ends the draft worker of a project that was discarded or closed.
+///
+/// The draft plugin's views leave the switcher, and when the user was looking
+/// at one of them the view they had before the project comes back. A view from
+/// another plugin is left alone. The switcher is always sent again, because a
+/// closed draft's rows would otherwise stay offered.
+pub fn end_draft(state: &mut crate::state::AppState, plugin: &str) -> Vec<crate::command::Command> {
+    let mut commands = Vec::new();
+    let unloaded = plugin_host::manifest::PluginId::parse(plugin)
+        .and_then(|id| state.plugin.as_mut()?.unload_draft(&id).ok())
+        .unwrap_or_default();
+    commands.extend(crate::update::views::handle_location_events(
+        state, unloaded,
+    ));
+    let was_draft_view = state
+        .active_view
+        .as_ref()
+        .is_some_and(|address| address.plugin().as_str() == plugin);
+    if was_draft_view {
+        state.active_view = None;
+        state.active_instance = None;
+    }
+    let chosen = state
+        .assistant
+        .project
+        .previous_view
+        .take()
+        .filter(|_| was_draft_view)
+        .and_then(|previous| {
+            state
+                .plugin
+                .as_mut()
+                .and_then(|runtime| runtime.choose_view(&previous).ok())
+        })
+        .unwrap_or_default();
+    commands.extend(crate::update::views::handle_location_events(state, chosen));
+    commands.extend(crate::update::views::send_views(state));
+    commands
+}
+
 /// Closes the open project, keeping its Draft on disk.
 pub fn close_project(state: &mut crate::state::AppState) -> Vec<crate::command::Command> {
     let Some(open) = state.assistant.project.session.open.take() else {
         return Vec::new();
     };
     state.assistant.project.name = None;
+    state.assistant.project.status = None;
     state.assistant.project.diagnostics.clear();
     state.assistant.project.errors = 0;
     state.assistant.project.declared_permissions.clear();
     state.assistant.project.denied_permissions.clear();
     state.assistant.project.permission_cards.clear();
-    if let Some(plugin) = plugin_id_of(state, open.plugin.as_str())
-        && let Some(runtime) = state.plugin.as_mut()
-    {
-        let _ = runtime.unload_draft(&plugin);
-    }
-    if let Some(previous) = state.assistant.project.previous_view.take()
-        && let Some(runtime) = state.plugin.as_mut()
-        && let Ok(events) = runtime.choose_view(&previous)
-    {
-        return crate::update::views::handle_location_events(state, events);
-    }
-    state.assistant.project.status = None;
-    Vec::new()
-}
-
-fn plugin_id_of(state: &crate::state::AppState, id: &str) -> Option<plugin_host::PluginId> {
-    state.plugin.as_ref().and_then(|runtime| {
-        runtime
-            .plugins()
-            .into_iter()
-            .find(|info| info.id.as_str() == id)
-            .map(|info| info.id)
-    })
+    end_draft(state, open.plugin.as_str())
 }
 
 fn taken_ids(state: &crate::state::AppState) -> std::collections::BTreeSet<String> {
@@ -597,12 +630,68 @@ pub fn sync_panel(state: &mut crate::state::AppState) {
     }
 }
 
+/// The built-in plugins that a saved copy replaces.
+///
+/// A person who forks a built-in plugin, changes it and saves it wants the
+/// copy in the built-in plugin's place: the switcher should offer the copy's
+/// views, not both sets. A built-in plugin is shadowed while a plugin that was
+/// forked from it is saved and installed. The built-in plugin keeps its files
+/// and its place on the Landing, and returns when the copy is removed.
+pub fn shadowed_plugins(
+    state: &crate::state::AppState,
+) -> std::collections::BTreeSet<plugin_host::manifest::PluginId> {
+    let Some(runtime) = state.plugin.as_ref() else {
+        return std::collections::BTreeSet::new();
+    };
+    let plugins = runtime.plugins();
+    let mut shadowed = std::collections::BTreeSet::new();
+    for (copy, record) in &state.assistant.project.records {
+        let Some(source) = record.forked_from.as_deref() else {
+            continue;
+        };
+        if record.saved_hash.is_none() {
+            continue;
+        }
+        let installed = plugins.iter().any(|info| {
+            info.id.as_str() == copy
+                && info.source != plugin_host::PluginSource::Bundled
+                && !matches!(info.status, plugin_host::LoadStatus::Failed { .. })
+        });
+        let built_in = plugins.iter().find(|info| {
+            info.id.as_str() == source && info.source == plugin_host::PluginSource::Bundled
+        });
+        if let (true, Some(built_in)) = (installed, built_in) {
+            shadowed.insert(built_in.id.clone());
+        }
+    }
+    shadowed
+}
+
+/// Applies [`shadowed_plugins`] to the runtime and handles the events of
+/// choosing a view again.
+pub fn refresh_shadows(state: &mut crate::state::AppState) -> Vec<crate::command::Command> {
+    let shadowed = shadowed_plugins(state);
+    let events = state
+        .plugin
+        .as_mut()
+        .map(|runtime| runtime.set_shadowed(shadowed))
+        .unwrap_or_default();
+    crate::update::views::handle_location_events(state, events)
+}
+
 /// The Plugin_Landing rows, sorted by id (Requirement 13.3).
 pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::PluginRow> {
     let Some(runtime) = state.plugin.as_ref() else {
         return Vec::new();
     };
     let views = runtime.views();
+    let open_id = state
+        .assistant
+        .project
+        .session
+        .open
+        .as_ref()
+        .map(|open| open.plugin.as_str().to_owned());
     let mut rows: Vec<view_model::project::PluginRow> = runtime
         .plugins()
         .into_iter()
@@ -641,14 +730,58 @@ pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::
             view_model::project::PluginRow {
                 id: info.id.as_str().to_owned(),
                 name: info.manifest.name().to_owned(),
+                description: info.manifest.description().map(str::to_owned),
                 origin: origin_of(state, &info),
                 load: load_of(&info.status),
                 view_titles: titles,
                 has_draft,
+                unsaved: state
+                    .assistant
+                    .project
+                    .records
+                    .get(info.id.as_str())
+                    .is_some_and(|record| record.saved_hash.is_none()),
                 permissions,
             }
         })
         .collect();
+    // A Draft for a plugin that was never saved is not in the runtime while
+    // its project is closed, but it stays on disk and belongs in `Your
+    // plugins` so it can be reopened.
+    for record in state.assistant.project.records.values() {
+        if record.saved_hash.is_some()
+            || rows
+                .iter()
+                .any(|row| row.id.as_str() == record.plugin.as_str())
+        {
+            continue;
+        }
+        let has_draft = open_id.as_deref() == Some(record.plugin.as_str());
+        let titles = views
+            .iter()
+            .filter(|view| view.address.plugin().as_str() == record.plugin.as_str())
+            .map(|view| view.title.clone())
+            .collect();
+        rows.push(view_model::project::PluginRow {
+            id: record.plugin.clone(),
+            name: if record.name.is_empty() {
+                record.plugin.clone()
+            } else {
+                record.name.clone()
+            },
+            description: None,
+            origin: if record.origin == "generated" {
+                view_model::project::PluginOrigin::Generated
+            } else {
+                view_model::project::PluginOrigin::Yours
+            },
+            load: view_model::project::PluginLoad::Loaded,
+            view_titles: titles,
+            has_draft,
+            unsaved: true,
+            permissions: Vec::new(),
+        });
+    }
     rows.sort_by(|left, right| left.id.cmp(&right.id));
     rows
 }

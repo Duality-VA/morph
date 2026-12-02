@@ -684,13 +684,36 @@ pub struct ChatState {
     pub catalogs: BTreeMap<ConnectionId, Catalog>,
 }
 
+/// A Conversation id that is unique across launches.
+///
+/// The counter alone restarts at 0 on every launch, so a new chat could take
+/// the id of a chat saved earlier and overwrite it, or a project could reopen
+/// the wrong chat. The second half holds a per-launch value.
+fn fresh_conversation_id(sequence: u64) -> ConversationId {
+    use std::sync::OnceLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAUNCH: OnceLock<u64> = OnceLock::new();
+    let launch = *LAUNCH.get_or_init(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(1, |elapsed| {
+                u64::try_from(elapsed.as_nanos() & u128::from(u64::MAX)).unwrap_or(1)
+            })
+    });
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&sequence.to_le_bytes());
+    bytes[8..].copy_from_slice(&launch.to_le_bytes());
+    ConversationId::from_bytes(bytes)
+}
+
 impl Default for ChatState {
     fn default() -> Self {
         Self {
             connections: Vec::new(),
             active: None,
             conversation: Conversation {
-                id: ConversationId::from_bytes([0; 16]),
+                id: fresh_conversation_id(0),
                 title: String::new(),
                 mode: Mode::Assist,
                 messages: Vec::new(),
@@ -748,13 +771,18 @@ impl ChatState {
         self.catalogs.retain(|id, _| ids.contains(id));
     }
 
+    /// A number that changes with every new Conversation. The composer's
+    /// example text uses it, so each fresh chat shows a different example.
+    #[must_use]
+    pub const fn conversation_count(&self) -> u64 {
+        self.sequence
+    }
+
     /// Starts an empty Conversation in `mode` (Requirement 9.13).
     pub fn new_conversation(&mut self, mode: Mode, now_ms: i64) {
         self.sequence = self.sequence.wrapping_add(1);
-        let mut bytes = [0u8; 16];
-        bytes[..8].copy_from_slice(&self.sequence.to_le_bytes());
         self.conversation = Conversation {
-            id: ConversationId::from_bytes(bytes),
+            id: fresh_conversation_id(self.sequence),
             title: String::new(),
             mode,
             messages: Vec::new(),

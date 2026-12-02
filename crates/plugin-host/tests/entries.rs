@@ -43,6 +43,7 @@ fn entry(name: &str, kind: EntryKind, hidden: bool) -> Entry {
         readonly: false,
         hidden,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 

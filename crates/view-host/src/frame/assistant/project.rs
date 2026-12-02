@@ -210,10 +210,26 @@ pub(crate) fn header<'a>(
         ));
     }
 
+    let warning = match project.status {
+        view_model::project::ProjectStatus::Saved => None,
+        view_model::project::ProjectStatus::Draft => Some("This plugin has not been saved yet."),
+        view_model::project::ProjectStatus::UnsavedChanges => {
+            Some("This plugin has changes that are not saved.")
+        }
+    };
+
     let mut lines: Vec<Element<'a, FrameMessage>> = vec![
         title.into(),
         row(buttons).spacing(space(SpaceToken::Xs)).into(),
     ];
+    if let Some(warning) = warning {
+        lines.push(
+            text(warning)
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::Warning))
+                .into(),
+        );
+    }
     match panel.project_confirm {
         Some(ProjectConfirm::Revert) => lines.push(screens::confirm(
             state,

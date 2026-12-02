@@ -63,6 +63,9 @@ pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) 
                     state, &plugin, &id, role,
                 ));
             }
+            LocationEvent::PluginAdded { plugin, result, .. } => {
+                commands.extend(finish_save(state, plugin.as_str(), result.is_ok()));
+            }
             LocationEvent::DraftLoaded {
                 plugin,
                 result,
@@ -158,9 +161,44 @@ pub(crate) fn choose_address(state: &mut AppState, address: &ViewAddress) -> Vec
     commands
 }
 
+/// Ends the draft of a plugin that was just saved, once the saved plugin has
+/// loaded, and shows the view the user was on again.
+fn finish_save(state: &mut AppState, plugin: &str, loaded: bool) -> Vec<Command> {
+    let Some(finishing) = state
+        .assistant
+        .project
+        .finishing_save
+        .take_if(|f| f.plugin == plugin)
+    else {
+        return Vec::new();
+    };
+    if !loaded {
+        // The saved plugin did not load: keep the draft the user can still see.
+        return Vec::new();
+    }
+    let Some(id) = plugin_host::manifest::PluginId::parse(plugin) else {
+        return Vec::new();
+    };
+    // The saved copy takes the place of the built-in plugin it was forked from.
+    let shadowed = crate::assistant::project::shadowed_plugins(state);
+    let Some(runtime) = state.plugin.as_mut() else {
+        return Vec::new();
+    };
+    let mut events = runtime.finish_draft(&id).unwrap_or_default();
+    events.extend(runtime.set_shadowed(shadowed));
+    if let Some(view) = finishing.view
+        && let Ok(chosen) = runtime.choose_view(&view)
+    {
+        events.extend(chosen);
+    }
+    let mut commands = handle_location_events(state, events);
+    commands.extend(send_views(state));
+    commands
+}
+
 /// Re-sends the switcher's rows from the offered list the host reports
 /// (Requirement 11.2).
-fn send_views(state: &mut AppState) -> Vec<Command> {
+pub(crate) fn send_views(state: &mut AppState) -> Vec<Command> {
     let offered = state
         .plugin
         .as_ref()
@@ -296,23 +334,35 @@ fn template_definition(
     config.scraping = state.frame.scrape.is_some();
     let metrics = TemplateMetrics::for_config(state.frame.settings.density, &config);
 
-    if same_instance && state.template.is_some() {
+    let mut commands = if same_instance && state.template.is_some() {
         let outputs = {
             let Some(template) = state.template.as_mut() else {
                 return Vec::new();
             };
             template.keep(&config, &state.store, &state.selection, metrics)
         };
-        return apply_template_outputs(state, outputs);
+        apply_template_outputs(state, outputs)
+    } else {
+        discard_template(state);
+        let (template, notes) = TemplateState::create(&config, &state.store, metrics);
+        state.template = Some(template);
+        for note in notes {
+            file_note(state, &note);
+        }
+        Vec::new()
+    };
+    // A template that starts or stops reading `child_count` (a view switch, a
+    // draft reload, a Save) must start or stop the counting. Counting is
+    // otherwise decided only when the store is rebuilt, so a view that asked
+    // for folder counts stayed blank until the user navigated.
+    let wanted = state
+        .template
+        .as_ref()
+        .is_some_and(TemplateState::reads_child_count);
+    if wanted != state.child_counts.is_wanted() {
+        commands.extend(crate::update::folder::refresh_current(state));
     }
-
-    discard_template(state);
-    let (template, notes) = TemplateState::create(&config, &state.store, metrics);
-    state.template = Some(template);
-    for note in notes {
-        file_note(state, &note);
-    }
-    Vec::new()
+    commands
 }
 
 /// Applies one message from the active template (Requirement 11.8).

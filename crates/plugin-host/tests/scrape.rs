@@ -56,6 +56,7 @@ fn folder_entry(harness: &Harness, relative: &str, modified: i64) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 
@@ -96,6 +97,7 @@ fn entry(name: &str) -> Entry {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     }
 }
 
@@ -439,6 +441,7 @@ fn closing_the_location_cancels_an_in_progress_batch() {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             }
         })
         .collect();
@@ -609,6 +612,7 @@ fn a_slow_batch_still_serves_an_update_within_one_batch() {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             }
         })
         .collect();
@@ -829,6 +833,7 @@ fn fields_settled_while_withheld_reach_the_restored_snapshot() {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         })
         .collect();
     runtime
@@ -873,6 +878,7 @@ fn fields_settled_while_withheld_reach_the_restored_snapshot() {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             },
         })
         .expect("over the cap");

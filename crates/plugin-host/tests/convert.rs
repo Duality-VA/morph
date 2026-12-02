@@ -300,6 +300,7 @@ fn a_conversion_warning_is_recorded_once_per_instance() {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             }],
             next_cursor: None,
         })

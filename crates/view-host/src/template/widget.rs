@@ -712,6 +712,11 @@ fn field_label(field: &FieldRef) -> String {
         FieldRef::Size => "Size".to_owned(),
         FieldRef::Modified => "Modified".to_owned(),
         FieldRef::Created => "Created".to_owned(),
+        FieldRef::Accessed => "Accessed".to_owned(),
+        FieldRef::Mode => "Permissions".to_owned(),
+        FieldRef::Owner => "Owner".to_owned(),
+        FieldRef::Group => "Group".to_owned(),
+        FieldRef::Attributes => "Attributes".to_owned(),
         FieldRef::Kind => "Kind".to_owned(),
         FieldRef::Ext => "Ext".to_owned(),
         FieldRef::ChildCount => "Items".to_owned(),
@@ -912,8 +917,13 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for TemplateView<'_, M> {
             let width = bounds.width;
             let height = (bounds.height - self.header_height).max(0.0);
             let view = tree.state.downcast_mut::<ViewState>();
+            // Also compare with what the template state holds: a rebuilt state
+            // (a reloaded plugin, a draft loaded or unloaded) starts at a
+            // viewport of 0 and would otherwise build only the overscan rows.
             if (view.width - width).abs() > f32::EPSILON
                 || (view.height - height).abs() > f32::EPSILON
+                || (self.state.width() - width).abs() > f32::EPSILON
+                || (self.state.viewport() - height).abs() > f32::EPSILON
             {
                 view.width = width;
                 view.height = height;

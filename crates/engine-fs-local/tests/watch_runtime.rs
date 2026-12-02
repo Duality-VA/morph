@@ -39,6 +39,7 @@ fn dir_meta() -> PlatformMeta {
         readonly: false,
         hidden: false,
         link_target: None,
+        details: Default::default(),
         on_disk_name: None,
     }
 }

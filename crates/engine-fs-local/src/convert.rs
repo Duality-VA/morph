@@ -69,6 +69,7 @@ pub(crate) fn entry_from_meta(
         } else {
             None
         },
+        details: meta.details,
     }
 }
 
@@ -168,6 +169,7 @@ mod tests {
             readonly: false,
             hidden: false,
             link_target: None,
+            details: Default::default(),
             on_disk_name: None,
         }
     }
@@ -270,6 +272,7 @@ mod tests {
             "link",
             PlatformMeta {
                 link_target: Some(PathBuf::from("../target/file.txt")),
+                details: Default::default(),
                 ..meta(EntryKind::Symlink)
             },
         );
@@ -290,6 +293,7 @@ mod tests {
                 "x",
                 PlatformMeta {
                     link_target: Some(PathBuf::from("somewhere")),
+                    details: Default::default(),
                     ..meta(kind)
                 },
             );
@@ -305,6 +309,7 @@ mod tests {
             "link",
             PlatformMeta {
                 link_target: Some(PathBuf::from(OsStr::from_bytes(b"t\xffx"))),
+                details: Default::default(),
                 ..meta(EntryKind::Symlink)
             },
         );

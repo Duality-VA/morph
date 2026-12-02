@@ -213,6 +213,7 @@ fn the_sixteenth_level_is_refused_with_one_warning() {
         readonly: false,
         hidden: false,
         symlink_target: None,
+        details: Default::default(),
     };
     let generation = driver.state().load_generation;
     let page = engine_core::DirectoryPage {

@@ -135,6 +135,11 @@ pub fn value_of<'e>(entry: &'e StoreEntry, field: &FieldRef) -> Option<CellValue
         FieldRef::Size => entry.size.map(CellValue::Bytes),
         FieldRef::Modified => entry.modified.map(CellValue::Time),
         FieldRef::Created => entry.created.map(CellValue::Time),
+        FieldRef::Accessed => entry.accessed.map(CellValue::Time),
+        FieldRef::Mode => entry.mode.as_deref().map(CellValue::Text),
+        FieldRef::Owner => entry.owner.as_deref().map(CellValue::Text),
+        FieldRef::Group => entry.group.as_deref().map(CellValue::Text),
+        FieldRef::Attributes => entry.attributes.as_deref().map(CellValue::Text),
         FieldRef::Kind => Some(CellValue::Kind(match entry.kind {
             EntryKind::Directory => KindText::Folder,
             EntryKind::File if !entry.ext.is_empty() => KindText::ExtFile(&entry.ext),
@@ -285,6 +290,13 @@ pub fn count_text(count: ChildCount) -> String {
     }
 }
 
+/// A line of text, or an empty cell when there is none.
+fn text_or_empty(text: Option<&str>) -> CellContent {
+    text.map_or(CellContent::Empty, |text| {
+        CellContent::Text(text.to_owned())
+    })
+}
+
 /// Formats one field reference for one entry.
 pub fn cell_text(entry: &StoreEntry, field: &FieldRef, zone: &dyn ZoneOffsets) -> CellContent {
     match field {
@@ -301,6 +313,14 @@ pub fn cell_text(entry: &StoreEntry, field: &FieldRef, zone: &dyn ZoneOffsets) -
             .created
             .map(|time| CellContent::Text(format::date(time, zone)))
             .unwrap_or(CellContent::Empty),
+        FieldRef::Accessed => entry
+            .accessed
+            .map(|time| CellContent::Text(format::date(time, zone)))
+            .unwrap_or(CellContent::Empty),
+        FieldRef::Mode => text_or_empty(entry.mode.as_deref()),
+        FieldRef::Owner => text_or_empty(entry.owner.as_deref()),
+        FieldRef::Group => text_or_empty(entry.group.as_deref()),
+        FieldRef::Attributes => text_or_empty(entry.attributes.as_deref()),
         FieldRef::Kind => CellContent::Text(KindLabel::of(entry).to_string()),
         FieldRef::Ext => {
             if entry.ext.is_empty() {
@@ -352,6 +372,11 @@ mod tests {
             size: None,
             modified: None,
             created: None,
+            accessed: None,
+            mode: None,
+            owner: None,
+            group: None,
+            attributes: None,
             fields: FieldSet::new(),
             child_count: None,
             file_names: std::collections::HashMap::new(),
@@ -640,6 +665,11 @@ mod tests {
                 size,
                 modified,
                 created: modified,
+                accessed: None,
+                mode: None,
+                owner: None,
+                group: None,
+                attributes: None,
                 fields: FieldSet::new(),
                 child_count: None,
                 file_names: std::collections::HashMap::new(),

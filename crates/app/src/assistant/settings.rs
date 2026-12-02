@@ -8,11 +8,50 @@
 
 use engine_core::VfsPath;
 use serde::{Deserialize, Serialize};
-use view_host::frame::assistant::valid_base_url;
-use view_model::assistant::{Connection, ConnectionId, Provider};
+use view_host::frame::assistant::{Catalog, valid_base_url};
+use view_model::assistant::{Connection, ConnectionId, ModelRow, Provider};
 
 use crate::command::Command;
 use crate::state::AppState;
+
+/// One catalog row kept between launches.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct CachedModel {
+    /// The exact model id used in a request.
+    pub id: String,
+    /// The context window in tokens, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Whether the model supports reasoning output, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    /// A short price description, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<String>,
+}
+
+impl From<&ModelRow> for CachedModel {
+    fn from(row: &ModelRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            context_window: row.context_window,
+            reasoning: row.reasoning,
+            price: row.price.clone(),
+        }
+    }
+}
+
+impl From<&CachedModel> for ModelRow {
+    fn from(row: &CachedModel) -> Self {
+        Self {
+            id: row.id.clone(),
+            context_window: row.context_window,
+            reasoning: row.reasoning,
+            price: row.price.clone(),
+        }
+    }
+}
 
 /// One `[[assistant.connections]]` row.
 ///
@@ -31,6 +70,13 @@ pub struct ConnectionSetting {
     pub base_url: String,
     /// The exact model id.
     pub model_id: String,
+    /// The last catalog the provider listed, kept so a fresh window can show
+    /// it while the background refresh runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<CachedModel>,
+    /// The effort variants the selected model last advertised.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
 }
 
 impl ConnectionSetting {
@@ -43,6 +89,8 @@ impl ConnectionSetting {
             provider: connection.provider.id().to_owned(),
             base_url: connection.base_url.clone(),
             model_id: connection.model_id.clone(),
+            models: Vec::new(),
+            efforts: Vec::new(),
         }
     }
 
@@ -257,7 +305,16 @@ impl AssistantSettings {
                 .chat
                 .connections
                 .iter()
-                .map(ConnectionSetting::from_connection)
+                .map(|connection| {
+                    let mut row = ConnectionSetting::from_connection(connection);
+                    if let Some(Catalog::Loaded(models)) = panel.chat.catalogs.get(&connection.id) {
+                        row.models = models.iter().map(CachedModel::from).collect();
+                    }
+                    if panel.chat.active == Some(connection.id) {
+                        row.efforts.clone_from(&panel.efforts);
+                    }
+                    row
+                })
                 .collect(),
             folder_grants: Vec::new(),
         }
@@ -303,6 +360,98 @@ pub fn restore(state: &mut AppState, settings: AssistantSettings) {
     } else if state.frame.assistant.screen == view_host::frame::assistant::PanelScreen::Chat {
         state.frame.assistant.screen = view_host::frame::assistant::PanelScreen::Empty;
     }
+    // The stored catalog shows immediately; the refresh that follows replaces
+    // it only when the provider lists something different.
+    state.frame.assistant.chat.catalogs.clear();
+    for row in &settings.connections {
+        let Some(id) = parse_id(&row.id) else {
+            continue;
+        };
+        if row.models.is_empty()
+            || !state
+                .frame
+                .assistant
+                .chat
+                .connections
+                .iter()
+                .any(|connection| connection.id == id)
+        {
+            continue;
+        }
+        let models = row.models.iter().map(ModelRow::from).collect();
+        state
+            .frame
+            .assistant
+            .chat
+            .catalogs
+            .insert(id, Catalog::Loaded(models));
+    }
+    if let Some(active) = active
+        && let Some(row) = settings
+            .connections
+            .iter()
+            .find(|row| parse_id(&row.id) == Some(active))
+        && !row.efforts.is_empty()
+    {
+        state.frame.assistant.efforts.clone_from(&row.efforts);
+        let valid = state
+            .frame
+            .assistant
+            .efforts
+            .iter()
+            .any(|level| level == &state.frame.assistant.effort);
+        if !valid && let Some(first) = state.frame.assistant.efforts.first().cloned() {
+            state.frame.assistant.effort = first;
+        }
+    }
+}
+
+/// Starts a background catalog refresh for every Connection while the panel is
+/// on screen.
+///
+/// A catalog restored from Settings keeps its rows until the reply differs, and
+/// a catalog already in flight is not asked for twice.
+pub fn refresh_catalogs(state: &mut AppState) -> Vec<Command> {
+    if !state.frame.assistant.open || !state.frame.assistant.screen.is_chat() {
+        return Vec::new();
+    }
+    let ids: Vec<ConnectionId> = state
+        .frame
+        .assistant
+        .chat
+        .connections
+        .iter()
+        .map(|connection| connection.id)
+        .collect();
+    let mut commands = Vec::new();
+    for id in ids {
+        if matches!(
+            state.frame.assistant.chat.catalogs.get(&id),
+            Some(Catalog::Loading)
+        ) {
+            continue;
+        }
+        if !state.frame.assistant.chat.catalogs.contains_key(&id) {
+            state
+                .frame
+                .assistant
+                .chat
+                .catalogs
+                .insert(id, Catalog::Loading);
+        }
+        if let Some(connection) = state
+            .frame
+            .assistant
+            .chat
+            .connections
+            .iter()
+            .find(|connection| connection.id == id)
+            .cloned()
+        {
+            commands.push(Command::AssistantListModels { connection });
+        }
+    }
+    commands
 }
 
 /// Stores the panel's open state, width and Connections after a toggle, a drag
@@ -372,6 +521,7 @@ mod tests {
                     provider: provider.id().to_owned(),
                     base_url,
                     model_id,
+                    ..ConnectionSetting::default()
                 },
             )
     }
@@ -422,6 +572,7 @@ mod tests {
             provider: "open_ai".to_owned(),
             base_url: "ftp://example.test".to_owned(),
             model_id: "alpha".to_owned(),
+            ..ConnectionSetting::default()
         };
         assert!(row.connection().is_none());
 

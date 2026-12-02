@@ -22,10 +22,12 @@ fn row(id: &str, state: Option<PermissionState>) -> PluginRow {
     PluginRow {
         id: id.to_owned(),
         name: id.to_owned(),
+        description: None,
         origin: PluginOrigin::Yours,
         load: PluginLoad::Loaded,
         view_titles: vec!["Projects".to_owned()],
         has_draft: false,
+        unsaved: false,
         permissions: state
             .map(|state| PermissionRow {
                 permission: "hidden_entries".to_owned(),

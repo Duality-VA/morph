@@ -141,6 +141,8 @@ pub enum PanelMessage {
     },
     /// The context chip was pressed.
     ContextToggled,
+    /// `Continue` under the tool-call limit notice was pressed.
+    ContinuePressed,
     /// One entry was taken out of the context, and so out of the selection.
     ContextItemRemoved(String),
     /// The Esc cascade inside the panel.

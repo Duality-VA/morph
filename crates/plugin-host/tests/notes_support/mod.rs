@@ -58,6 +58,7 @@ fn page(names: &[&str]) -> DirectoryPage {
                 readonly: false,
                 hidden: false,
                 symlink_target: None,
+                details: Default::default(),
             })
             .collect(),
         next_cursor: None,
@@ -189,6 +190,7 @@ pub fn open(files: &[(&str, &[u8])], entries: &[(&str, EntryKind)]) -> Page {
             readonly: false,
             hidden: false,
             symlink_target: None,
+            details: Default::default(),
         })
         .collect();
     let _ = runtime

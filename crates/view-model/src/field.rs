@@ -14,6 +14,17 @@ pub enum FieldRef {
     Modified,
     /// The entry's creation time.
     Created,
+    /// The entry's last-access time.
+    Accessed,
+    /// The permission bits as `rwxr-xr-x`, where the platform has them.
+    Mode,
+    /// The owner's name.
+    Owner,
+    /// The owning group's name.
+    Group,
+    /// The Windows attributes as four letters, `RHSA` with `-` for each one
+    /// that is off.
+    Attributes,
     /// The entry's kind.
     Kind,
     /// The entry's extension.
@@ -33,6 +44,11 @@ impl fmt::Display for FieldRef {
             Self::Size => formatter.write_str("size"),
             Self::Modified => formatter.write_str("modified"),
             Self::Created => formatter.write_str("created"),
+            Self::Accessed => formatter.write_str("accessed"),
+            Self::Mode => formatter.write_str("mode"),
+            Self::Owner => formatter.write_str("owner"),
+            Self::Group => formatter.write_str("group"),
+            Self::Attributes => formatter.write_str("attributes"),
             Self::Kind => formatter.write_str("kind"),
             Self::Ext => formatter.write_str("ext"),
             Self::ChildCount => formatter.write_str("child_count"),
@@ -51,6 +67,11 @@ impl FromStr for FieldRef {
             "size" => Ok(Self::Size),
             "modified" => Ok(Self::Modified),
             "created" => Ok(Self::Created),
+            "accessed" => Ok(Self::Accessed),
+            "mode" => Ok(Self::Mode),
+            "owner" => Ok(Self::Owner),
+            "group" => Ok(Self::Group),
+            "attributes" => Ok(Self::Attributes),
             "kind" => Ok(Self::Kind),
             "ext" => Ok(Self::Ext),
             "child_count" => Ok(Self::ChildCount),
@@ -212,6 +233,11 @@ mod tests {
             ("size", FieldRef::Size),
             ("modified", FieldRef::Modified),
             ("created", FieldRef::Created),
+            ("accessed", FieldRef::Accessed),
+            ("mode", FieldRef::Mode),
+            ("owner", FieldRef::Owner),
+            ("group", FieldRef::Group),
+            ("attributes", FieldRef::Attributes),
             ("kind", FieldRef::Kind),
             ("ext", FieldRef::Ext),
         ] {

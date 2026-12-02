@@ -18,9 +18,20 @@ pub(crate) struct EntryRecord {
     pub(crate) size: Option<i64>,
     pub(crate) modified: Option<i64>,
     pub(crate) created: Option<i64>,
+    pub(crate) accessed: Option<i64>,
     pub(crate) hidden: bool,
     pub(crate) readonly: bool,
     pub(crate) link_target: Option<String>,
+    /// Permission bits as `rwxr-xr-x`, where the platform has them.
+    pub(crate) mode: Option<String>,
+    /// Permission bits as `0755`, where the platform has them.
+    pub(crate) mode_octal: Option<String>,
+    pub(crate) owner: Option<String>,
+    pub(crate) group: Option<String>,
+    /// The Windows `SYSTEM` attribute; `None` elsewhere.
+    pub(crate) system: Option<bool>,
+    /// The Windows `ARCHIVE` attribute; `None` elsewhere.
+    pub(crate) archive: Option<bool>,
 }
 
 /// Projects one entry with its host-issued id.
@@ -33,9 +44,16 @@ pub(crate) fn project(id: &SessionId, entry: &Entry) -> EntryRecord {
         size: file_size(entry),
         modified: entry.modified_at.map(Timestamp::as_millis),
         created: entry.created_at.map(Timestamp::as_millis),
+        accessed: entry.accessed_at.map(Timestamp::as_millis),
         hidden: entry.hidden,
         readonly: entry.readonly,
         link_target: entry.symlink_target.clone(),
+        mode: entry.details.mode_symbolic(),
+        mode_octal: entry.details.mode_octal(),
+        owner: entry.details.owner.clone(),
+        group: entry.details.group.clone(),
+        system: entry.details.system,
+        archive: entry.details.archive,
     }
 }
 
@@ -138,6 +156,7 @@ mod tests {
             readonly: true,
             hidden: true,
             symlink_target: None,
+            details: Default::default(),
         }
     }
 
