@@ -10,7 +10,7 @@ use view_model::template::{ColumnAlign, ColumnSpec, TableSpec};
 use crate::template::sort::{SortKey, sort, sort_computed};
 use crate::template::state::TemplateState;
 use crate::template::store::{EntryStore, StoreEntry};
-use crate::template::{TemplateSpec, group_by, rules};
+use crate::template::{TemplateSpec, group_by, rules, summary};
 use crate::view_area::analysis::{RenderNote, RenderNoteKind};
 use view_model::format::{FixedOffset, FormatTime};
 
@@ -60,6 +60,8 @@ pub struct DisplayOrder {
     pub columns: Vec<ColumnSpec>,
     /// Each entry's matched rule index for every computed column.
     pub computed: HashMap<SessionId, Vec<usize>>,
+    /// The computed summary values.
+    pub summary: Vec<view_model::template::SummaryValue>,
     /// Notes about this build.
     pub notes: Vec<RenderNote>,
 }
@@ -78,6 +80,7 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
         entry_ids: Vec::new(),
         columns,
         computed,
+        summary: Vec::new(),
         notes: Vec::new(),
     };
     let key = SortKey {
@@ -89,6 +92,10 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
         }),
     };
     let mut seen = HashSet::new();
+    let at = FormatTime {
+        zone: &FixedOffset::UTC,
+        now_ms: config.now_ms,
+    };
 
     match config.kind {
         crate::template::TemplateKind::Table
@@ -96,10 +103,6 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
         | crate::template::TemplateKind::Cards => {
             let sorted = sort_ids(store, store.entries(), config, key, &order.computed);
             let sorted = dedup_ids(sorted, &mut seen);
-            let at = FormatTime {
-                zone: &FixedOffset::UTC,
-                now_ms: config.now_ms,
-            };
             let resolved = if let Some(groups) = config.groups.as_deref() {
                 let (resolved, duplicates) = group::resolve(&sorted, groups);
                 for duplicate in duplicates {
@@ -183,6 +186,12 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
     }
 
     order.notes = notes;
+    let entries: Vec<&StoreEntry> = order
+        .entry_ids
+        .iter()
+        .filter_map(|id| store.get(id))
+        .collect();
+    order.summary = summary::compute(&config.summary, entries.into_iter(), at, config.scraping);
     order
 }
 

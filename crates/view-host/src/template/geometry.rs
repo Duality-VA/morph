@@ -175,6 +175,7 @@ mod tests {
             entry_ids: ids,
             columns: Vec::new(),
             computed: std::collections::HashMap::new(),
+            summary: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -263,6 +264,7 @@ mod tests {
             ],
             columns: Vec::new(),
             computed: std::collections::HashMap::new(),
+            summary: Vec::new(),
             notes: Vec::new(),
         };
         assert_eq!(parent_of(&order, 2), Some(1));

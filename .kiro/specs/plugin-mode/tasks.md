@@ -479,11 +479,11 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `crates/view-model/src/rules.rs` for `first_match` against a reference that evaluates every rule and takes the minimum index, and in `crates/view-host/src/template/rules.rs` for computed cells and their `(rule index, from value)` sort.
     - **Validates: Requirements 21.3, 21.4, 21.5, 21.8**
 
-  - [ ] 3.17 [Backend] Compute the summary items
+  - [x] 3.17 [Backend] Compute the summary items
     - New `crates/view-host/src/template/summary.rs`: `compute(items, entries, at, scraping) -> Vec<SummaryValue>` over `DisplayOrder::entry_ids` (after the hidden and name filters), `count` / `sum` / `min` / `max` / `avg` as the design states, `–` when no entry contributes, `pending` while scraping for items that read a scraped field; stored in `DisplayOrder::summary` by `display::build`.
     - _Requirements: 25.2, 25.3, 25.4, 25.5_
 
-  - [ ] 3.18 [Backend] Write the property test for summary aggregates
+  - [x] 3.18 [Backend] Write the property test for summary aggregates
     - **Property 17: Summary aggregates equal a reference computation**
     - In `summary.rs`, with a reference written as a plain loop.
     - **Validates: Requirements 25.3, 25.5, 25.6**

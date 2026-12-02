@@ -331,6 +331,7 @@ mod tests {
             entry_ids,
             columns: Vec::new(),
             computed: std::collections::HashMap::new(),
+            summary: Vec::new(),
             notes: Vec::new(),
         }
     }
