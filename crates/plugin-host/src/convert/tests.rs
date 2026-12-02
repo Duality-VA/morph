@@ -1588,12 +1588,137 @@ fn arbitrary_source() -> impl Strategy<Value = OwnedSource> {
     })
 }
 
+// Feature: plugin-mode, Property 20: The converter is total and old Definitions convert unchanged
+fn f3_value() -> impl Strategy<Value = OwnedSource> {
+    prop_oneof![
+        Just(OwnedSource::nil()),
+        any::<bool>().prop_map(OwnedSource::boolean),
+        (0_i64..20).prop_map(OwnedSource::integer),
+        prop::sample::select(vec![
+            "text", "size", "count", "date", "relative", "number", "money", "percent", "nope",
+            "fill", "shrink", "wide", "center", "start", "end", "sm", "md", "lg", "xl", "none",
+        ])
+        .prop_map(string),
+        "[a-z.]{0,12}".prop_map(|text| string(&text)),
+    ]
+}
+
+fn f3_rule() -> impl Strategy<Value = OwnedSource> {
+    (
+        prop::sample::select(vec![
+            "equals",
+            "one_of",
+            "lt",
+            "lte",
+            "gt",
+            "gte",
+            "before_now",
+            "after_now",
+            "empty",
+            "contains",
+        ]),
+        f3_value(),
+        prop::option::of(prop::sample::select(vec![
+            "danger", "success", "muted", "nope",
+        ])),
+        any::<bool>(),
+    )
+        .prop_map(|(condition, value, tone, badge)| {
+            let mut rule = OwnedSource::table().with(condition, value);
+            if let Some(tone) = tone {
+                rule = rule.with("tone", string(tone));
+            }
+            if badge {
+                rule = rule.with("badge", OwnedSource::boolean(true));
+            }
+            rule
+        })
+}
+
+fn f3_template() -> impl Strategy<Value = OwnedSource> {
+    (
+        prop::sample::select(vec!["table", "tree", "grid", "cards"]),
+        prop::collection::vec(f3_rule(), 0..10),
+        f3_value(),
+        f3_value(),
+        f3_value(),
+        f3_value(),
+        f3_value(),
+        f3_value(),
+        f3_value(),
+        prop::collection::vec(f3_value(), 0..3),
+    )
+        .prop_map(
+            |(
+                kind,
+                rules,
+                format,
+                decimals,
+                currency,
+                visible,
+                folders,
+                group_by,
+                summary,
+                extra,
+            )| {
+                let mut rules_table = OwnedSource::table();
+                for (index, rule) in rules.into_iter().enumerate() {
+                    rules_table = rules_table.with_index(index as i64 + 1, rule);
+                }
+                let column = OwnedSource::table()
+                    .with("field", string("size"))
+                    .with("format", format)
+                    .with("decimals", decimals)
+                    .with("currency", currency)
+                    .with("rules", rules_table)
+                    .with("visible", visible)
+                    .with("folders", folders);
+                let mut template =
+                    table(kind).with("columns", OwnedSource::table().with_index(1, column));
+                for (index, value) in extra.into_iter().enumerate() {
+                    template = template.with(&format!("extra{index}"), value);
+                }
+                template
+                    .with("group_by", group_by)
+                    .with("summary", summary)
+                    .with("width", string("fill"))
+            },
+        )
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    // Feature: plugin-render-actions-scrapers, Property 1: The Converter is total
+    #[test]
+    fn f3_properties_never_panic(template in f3_template(), cards in f3_template()) {
+        let _ = convert(&template);
+        let _ = convert(&cards.with("type", OwnedSource::string("cards")));
+    }
+
+    // Feature: plugin-mode, Property 20: The converter is total and old Definitions convert unchanged
+    #[test]
+    fn f3_nodes_count_against_the_definition_budget(columns in prop_oneof![Just(624_usize), Just(625)]) {
+        let rule = OwnedSource::table()
+            .with("lt", OwnedSource::integer(0))
+            .with("tone", OwnedSource::string("danger"));
+        let mut rules = OwnedSource::table();
+        for index in 1..=8 {
+            rules = rules.with_index(index, rule.clone());
+        }
+        let column = OwnedSource::table()
+            .with("field", string("size"))
+            .with("rules", rules);
+        let mut columns_table = OwnedSource::table();
+        for index in 1..=columns {
+            columns_table = columns_table.with_index(index as i64, column.clone());
+        }
+        let result = convert(&table("table").with("columns", columns_table));
+        prop_assert_eq!(result.is_ok(), columns < 625);
+    }
+
     #[test]
     fn the_converter_never_panics(source in arbitrary_source()) {
+        // Feature: plugin-render-actions-scrapers, Property 1: The Converter is total
         let _ = convert(&source);
     }
 

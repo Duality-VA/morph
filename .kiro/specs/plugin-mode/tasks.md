@@ -447,7 +447,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `template_props.rs`: `sizing`, `align_axis`, `max_width`, `radius`; `elements.rs` reads them on `column`, `row`, `container`, `scrollable`, `text` and `button`. `align_x` on a column or `align_y` on a row wins over `align` on that axis, and `align` warns with `Ignored`. Every value outside its token set warns with `InvalidToken` and is ignored; no new key takes a colour, pixel count or font.
     - _Requirements: 26.1, 26.2, 26.3, 26.4, 26.5_
 
-  - [ ] 3.11 [Backend] Extend the converter totality property and keep the goldens
+  - [x] 3.11 [Backend] Extend the converter totality property and keep the goldens
     - **Property 20: The converter is total and old Definitions convert unchanged**
     - In `crates/plugin-host/src/convert/tests.rs`: extend the existing totality property with generators for `cards`, `format`, `rules`, `from`, `group_by`, `summary`, `visible`, `folders` and every layout prop (well-formed, malformed and wrong-typed), asserting no panic, warn-and-drop for new properties, and node counting. The golden half is the existing shipped goldens run without `MORPH_UPDATE_GOLDEN`.
     - **Validates: Requirements 21.7, 26.5, 27.2, 27.3, 27.4**
