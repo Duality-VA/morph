@@ -12,7 +12,6 @@ use view_host::frame::state::{
     DisplaySettings, FrameState, ListingSummary, Location, LocationPath, OperationLabel,
     OperationStatus, PathStyle, Place, PlaceKind, PluginRef, Writability,
 };
-use view_host::frame::toolbar::ToolbarControl;
 use view_host::theme::color;
 use view_host::view_area::model::{ActiveView, ListingPhase, ViewFailure};
 use view_host::view_area::{ViewArea, ViewAreaMessage};
@@ -499,15 +498,18 @@ fn a_dialog_blocks_the_toolbar_and_the_view_area() {
         view_host::view(&frame, &assets, area_element, TestMessage::Frame),
     );
 
-    assert!(ui.click("View").is_ok());
-    assert!(ui.click("Behind").is_ok());
+    // The toolbar is icons only now, so the clickable text left is the path
+    // bar's crumbs and the sidebar's places: neither may react.
+    let _ = ui.click("Home");
     let messages = ui.into_messages().collect::<Vec<_>>();
 
     assert!(
-        !messages.contains(&TestMessage::Frame(FrameMessage::Toolbar(
-            ToolbarControl::ViewSwitcher
-        ))),
-        "the toolbar must not react, got {messages:?}"
+        !messages.iter().any(|message| matches!(
+            message,
+            TestMessage::Frame(FrameMessage::CrumbPressed { .. })
+                | TestMessage::Frame(FrameMessage::PlacePressed { .. })
+        )),
+        "the frame must not react to a press under the dialog, got {messages:?}"
     );
     assert!(
         !messages

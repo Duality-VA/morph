@@ -159,8 +159,8 @@ fn table_shows_names_headers_a_group_and_other() {
     assert!(ui.find("alpha").is_ok());
     assert!(ui.find("beta").is_ok());
     assert!(ui.find("Name").is_ok());
-    assert!(ui.find("Pinned (1)").is_ok());
-    assert!(ui.find("Other (1)").is_ok());
+    assert!(ui.find("Pinned").is_ok());
+    assert!(ui.find("Other").is_ok());
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn a_group_header_click_leaves_the_selection_unchanged() {
         table(&store, &state, &selection, config, ctx),
     );
 
-    ui.click("Pinned (1)").expect("group header clickable");
+    ui.click("Pinned").expect("group header clickable");
     let messages: Vec<TemplateMessage> = ui.into_messages().collect();
     let outputs = apply(&mut state, &store, &mut selection, messages);
 
@@ -523,9 +523,11 @@ fn a_tree_chevron_click_expands_the_folder() {
     );
 
     let bounds = ui.find("docs").expect("tree row").bounds();
+    // The chevron sits left of the name, after the depth indent: its 16 px
+    // button, then the entry icon and their spacing.
     click_at(
         &mut ui,
-        Point::new(bounds.x - 8.0, bounds.y + bounds.height / 2.0),
+        Point::new(bounds.x - 36.0, bounds.y + bounds.height / 2.0),
     );
     let messages: Vec<TemplateMessage> = ui.into_messages().collect();
     let outputs = apply(&mut state, &store, &mut selection, messages);

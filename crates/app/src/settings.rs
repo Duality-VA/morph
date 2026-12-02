@@ -396,7 +396,10 @@ mod tests {
             // a key of the last `[[assistant.connections]]` row. Appending a
             // bare key would land inside that row and could duplicate its `id`.
             let probe = format!("unused_{key} = {value}\n");
-            let marker = clean.find('[').unwrap_or(clean.len());
+            // The first table header is the first `[` that opens a line. A
+            // top-level array value, such as the open tabs, also holds
+            // brackets, so searching for `[` alone could split a value.
+            let marker = clean.find("\n[").map_or(clean.len(), |index| index + 1);
             let extended = format!("{}{probe}{}", &clean[..marker], &clean[marker..]);
             prop_assert_eq!(parse(&extended).expect("still parses"), parse(&clean).expect("parses"));
         }

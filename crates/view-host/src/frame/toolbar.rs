@@ -271,7 +271,9 @@ pub fn label_mode(available_width: f32, scale: FontScale) -> LabelMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::state::{ClipboardMode, DisplaySettings, Location, LocationPath, PathStyle};
+    use crate::frame::state::{
+        ClipboardMode, DisplaySettings, Location, LocationPath, PathStyle, SettingsWindow,
+    };
 
     fn path(segments: &[&str]) -> LocationPath {
         LocationPath {
@@ -355,8 +357,11 @@ mod tests {
         assert!(is_enabled(ToolbarControl::Settings, &state));
 
         assert!(!is_active(ToolbarControl::Settings, &state));
-        state.popover = Some(Popover::Settings);
+        // Settings now opens as a floating card; the button reads as pressed
+        // while that card is up.
+        state.settings_window = Some(SettingsWindow::default());
         assert!(is_active(ToolbarControl::Settings, &state));
+        state.settings_window = None;
         state.popover = Some(Popover::ViewSwitcher);
         assert!(is_active(ToolbarControl::ViewSwitcher, &state));
         state.settings.show_hidden = true;
@@ -377,20 +382,21 @@ mod tests {
     }
 
     #[test]
-    fn labels_drop_together_at_the_minimum_size_and_high_scale() {
+    fn the_toolbar_draws_navigation_icons_only() {
+        // Creating, clipboard and organising commands moved to the context
+        // menu and their shortcuts; the view switcher and Settings live in the
+        // status bar. What is left is navigation, drawn without labels.
         assert_eq!(
-            label_mode(900.0, FontScale::new(130).expect("step")),
-            LabelMode::IconOnly
+            ToolbarControl::SHOWN,
+            [
+                ToolbarControl::Back,
+                ToolbarControl::Forward,
+                ToolbarControl::Up,
+                ToolbarControl::Refresh
+            ]
         );
-        assert_eq!(
-            label_mode(1200.0, FontScale::new(100).expect("step")),
-            LabelMode::IconAndLabel
-        );
-        // The Assistant control joins the View group, so the labelled row no
-        // longer fits at the 900 px minimum; every label still drops together.
-        assert_eq!(
-            label_mode(900.0, FontScale::new(100).expect("step")),
-            LabelMode::IconOnly
-        );
+        for control in ToolbarControl::SHOWN {
+            assert_eq!(control.label(), None, "{control:?} must be icon-only");
+        }
     }
 }

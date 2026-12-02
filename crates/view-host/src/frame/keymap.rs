@@ -390,7 +390,7 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn keymap_has_the_nineteen_documented_rows() {
+    fn keymap_has_the_twenty_three_documented_rows() {
         assert_eq!(KEYMAP.len(), 23);
         assert_eq!(
             KEYMAP
@@ -417,6 +417,10 @@ mod tests {
                 "Esc",
                 "Tab",
                 "Shift+Tab",
+                "Ctrl+T",
+                "Ctrl+W",
+                "Ctrl+Tab",
+                "Ctrl+Shift+Tab",
             ]
         );
     }

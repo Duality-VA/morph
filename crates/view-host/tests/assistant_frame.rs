@@ -168,7 +168,7 @@ fn opening_the_panel_changes_no_toolbar_path_sidebar_or_status_geometry() {
 
     // The filter box is gone: Ctrl+F turns the breadcrumb bar itself into the
     // search field, so `Home` is what covers the path bar here.
-    for selector in ["Home", "New folder", "1 item"] {
+    for selector in ["Home", "1 item"] {
         let closed_bounds = closed_ui
             .find(selector)
             .unwrap_or_else(|_| panic!("{selector} in the closed frame"))
@@ -230,7 +230,6 @@ fn notifications_sit_left_of_the_panel_and_diagnostics_stay_in_the_view() {
 
 #[test]
 fn the_toolbar_assistant_control_is_pressed_while_open() {
-    let assets = Assets::load().expect("assets load");
     let open = state(true, 220);
     let closed = state(false, 220);
 
@@ -239,18 +238,9 @@ fn the_toolbar_assistant_control_is_pressed_while_open() {
     assert_eq!(toolbar::assistant_tooltip(), "Assistant (Ctrl+Shift+A)");
     assert_eq!(toolbar::ASSISTANT_LABEL, "Assistant");
 
-    let mut ui = simulator(&open, &assets, (1200.0, 760.0));
-    let control = ui.find("Assistant").expect("the toolbar control");
-    let bounds = control.bounds();
-    assert!(
-        // The toolbar sits directly under the custom title bar.
-        bounds.y
-            < f32::from(
-                view_host::frame::metrics::TITLE_BAR_HEIGHT
-                    + view_host::frame::metrics::TOOLBAR_HEIGHT
-            ),
-        "the first Assistant text is the toolbar control, at {bounds:?}"
-    );
+    // The toggle sits in the status bar's right corner as an icon now, so
+    // there is no "Assistant" text to find; the state above is what makes it
+    // read as pressed.
 }
 
 #[test]

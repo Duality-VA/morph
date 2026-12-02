@@ -8,9 +8,8 @@ use view_host::Assets;
 use view_host::frame::message::FrameMessage;
 use view_host::frame::state::{
     DisplaySettings, FrameState, ListingSummary, Location, LocationPath, PathStyle, Place,
-    PlaceKind, Popover, Writability,
+    PlaceKind, SettingsWindow, Writability,
 };
-use view_host::frame::toolbar::ToolbarControl;
 use view_host::frame::view;
 use view_model::palette::ThemeChoice;
 use view_model::tokens::FontScale;
@@ -82,81 +81,51 @@ fn the_frame_builds_in_both_themes_and_every_font_scale() {
 }
 
 #[test]
-fn an_enabled_toolbar_control_yields_its_message() {
+fn the_toolbar_draws_navigation_icons_and_no_labels() {
     let assets = Assets::load().expect("assets load");
     let state = state();
     let mut ui = simulator(&state, &assets, (1200.0, 760.0));
 
-    assert!(
-        ui.click("New folder").is_ok(),
-        "the labelled New folder control should be clickable"
-    );
-    let messages = ui.into_messages().collect::<Vec<_>>();
-    assert!(
-        messages.contains(&FrameMessage::Toolbar(ToolbarControl::NewFolder)),
-        "expected New folder, got {messages:?}"
-    );
-}
-
-#[test]
-fn toolbar_labels_fit_at_the_default_size_and_drop_at_the_minimum() {
-    let assets = Assets::load().expect("assets load");
-    let base = state();
-    let mut ui = simulator(&base, &assets, (1200.0, 760.0));
-    assert!(
-        ui.find("New folder").is_ok(),
-        "the labelled toolbar should fit at 1200 x 760 and 100 %"
-    );
-
-    // The Assistant control joins the View group, so the labelled row no
-    // longer fits at the 900 px minimum.
-    let mut ui = simulator(&base, &assets, (900.0, 560.0));
-    assert!(
-        ui.find("New folder").is_err(),
-        "the labels should drop together at 900 x 560 and 100 %"
-    );
-
-    let mut scaled = state();
-    scaled.settings.font_scale = FontScale::new(130).expect("130 is a step");
-    let mut ui = simulator(&scaled, &assets, (900.0, 560.0));
-    assert!(
-        ui.find("New folder").is_err(),
-        "the labels should drop together at 900 x 560 and 130 %"
-    );
+    // The toolbar keeps navigation only, drawn as icons. Creating, clipboard
+    // and organising commands moved to the context menu and their shortcuts;
+    // the view switcher and Settings moved to the status bar. None of them is
+    // a labelled control in the toolbar any more.
+    for gone in [
+        "New folder",
+        "Cut",
+        "Copy",
+        "Paste",
+        "Rename",
+        "Delete",
+        "View",
+    ] {
+        assert!(
+            ui.find(gone).is_err(),
+            "{gone} must not be a toolbar label any more"
+        );
+    }
 }
 
 #[test]
 fn pressing_inside_the_settings_card_does_not_dismiss_it() {
     let assets = Assets::load().expect("assets load");
     let mut state = state();
-    state.popover = Some(Popover::Settings);
+    state.settings_window = Some(SettingsWindow::default());
     let mut ui = simulator(&state, &assets, (1200.0, 760.0));
 
     assert!(
-        ui.click("Theme").is_ok(),
+        ui.click("Settings").is_ok(),
         "the card's title should be clickable"
     );
     let messages = ui.into_messages().collect::<Vec<_>>();
     assert!(
-        messages.contains(&FrameMessage::ConsumePress),
-        "the card should consume the press, got {messages:?}"
+        messages
+            .iter()
+            .any(|message| matches!(message, FrameMessage::SettingsDragStarted { .. })),
+        "the card should take the press as a drag, got {messages:?}"
     );
     assert!(
-        !messages.contains(&FrameMessage::ClosePopover),
-        "the dismiss layer should not see the press, got {messages:?}"
+        !messages.contains(&FrameMessage::SettingsClosed),
+        "the card must not dismiss itself, got {messages:?}"
     );
-}
-
-#[test]
-fn a_disabled_toolbar_control_yields_nothing() {
-    let assets = Assets::load().expect("assets load");
-    let state = state();
-    let mut ui = simulator(&state, &assets, (1200.0, 760.0));
-
-    assert!(
-        ui.click("Cut").is_ok(),
-        "the disabled control is still drawn"
-    );
-    let messages = ui.into_messages().collect::<Vec<_>>();
-    assert!(messages.is_empty(), "disabled Cut produced {messages:?}");
 }
