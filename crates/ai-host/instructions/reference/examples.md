@@ -144,6 +144,94 @@ return {
 }
 ```
 
+## A games view with a Launch button
+
+`example: games-launch`
+
+```lua
+local function selected_entry(data)
+    for _, entry in ipairs(data.entries) do
+        if data.selection[entry.id] then return entry end
+    end
+    return nil
+end
+
+local function detail(entry)
+    local fields = entry.fields or {}
+    local items = {}
+    if type(fields.poster) == "string" then
+        items[#items + 1] = ui.image { entry = fields.poster, size = "sm" }
+    end
+    items[#items + 1] = ui.text { value = fields.title or entry.name, size = "lg", weight = "bold" }
+    if type(fields.uri) == "string" then
+        items[#items + 1] = ui.button {
+            label = "Launch",
+            on_press = action.open_uri(fields.uri),
+        }
+    end
+    return ui.row { gap = "md", align_y = "center", table.unpack(items) }
+end
+
+return {
+    views = {
+        {
+            id = "games",
+            title = "Games",
+            icon = "image",
+            matches = function(ctx) return 40 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                local cards = ui.cards {
+                    title = "fields.title",
+                    subtitle = "fields.creator",
+                    image = "fields.poster",
+                    fields = { { field = "fields.year", label = "Year" } },
+                }
+                local entry = selected_entry(data)
+                if entry == nil then return cards end
+                return ui.column {
+                    gap = "md",
+                    cards,
+                    ui.container { padding = "md", detail(entry) },
+                }
+            end,
+        },
+    },
+}
+```
+
+## A table with a row button
+
+`example: projects-row-button`
+
+```lua
+return {
+    views = {
+        {
+            id = "projects",
+            title = "Projects",
+            icon = "folder",
+            matches = function(ctx) return 50 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.table {
+                    columns = {
+                        { field = "name", label = "Name", width = 3 },
+                        { field = "fields.branch", label = "Branch", width = 2 },
+                        { field = "fields.commit", label = "Commit" },
+                        { label = "", button = {
+                            label = "Open in editor",
+                            open_with = "editor",
+                        } },
+                    },
+                    folders_first = true,
+                }
+            end,
+        },
+    },
+}
+```
+
 ## The Projects_Example
 
 The `projects` Starter is the largest Folder_Scraper: `wants` accepts folders,

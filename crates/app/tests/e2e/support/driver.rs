@@ -318,6 +318,19 @@ impl HeadlessDriver {
         opener
     }
 
+    /// Installs a recording Launcher for the rest of the test
+    /// (Requirement 49.6).
+    pub fn use_recording_launcher(&mut self) -> Arc<super::launcher::RecordingLauncher> {
+        let launcher = Arc::new(super::launcher::RecordingLauncher::default());
+        self.runner.launcher = launcher.clone();
+        launcher
+    }
+
+    /// Installs a Role_Resolver environment (Requirement 50.7).
+    pub fn use_role_env(&mut self, env: Arc<dyn morph::open_with::RoleEnv>) {
+        self.state.role_env = env;
+    }
+
     /// Feeds messages back until `ready` holds for the shell's state.
     ///
     /// Fails the test after [`REPLY_TIMEOUT`] when no message satisfies it.

@@ -510,6 +510,25 @@ pub struct RenderCtx<'a> {
     pub scraping: bool,
     /// The decoded thumbnails the Shell holds.
     pub thumbs: &'a dyn ThumbLookup,
+    /// The application label of each Role, for Open_With tooltips
+    /// (Requirement 49.4).
+    pub roles: &'a dyn RoleLookup,
+}
+
+/// The label of each resolved Role.
+pub trait RoleLookup {
+    /// The application's display name, or `None` when the Role has none.
+    fn label(&self, role: view_model::action::Role) -> Option<&str>;
+}
+
+/// An empty [`RoleLookup`] for tests and non-app callers.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoRoles;
+
+impl RoleLookup for NoRoles {
+    fn label(&self, _role: view_model::action::Role) -> Option<&str> {
+        None
+    }
 }
 
 /// Borrows the configuration of a Template_Node.

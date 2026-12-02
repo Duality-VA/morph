@@ -177,8 +177,12 @@ impl Harness {
                                 else {
                                     continue;
                                 };
+                                seen.ids.insert(name.clone(), id);
                                 seen.fields.insert(name, fields);
                             }
+                        }
+                        LocationEvent::Rendered(view) => {
+                            seen.render = Some((view.instance, view.render_id));
                         }
                         LocationEvent::ScrapeProgress { progress, .. } => {
                             seen.progress = Some((progress.done, progress.total));
@@ -203,6 +207,8 @@ impl Harness {
 #[derive(Default)]
 struct Seen {
     fields: BTreeMap<String, view_model::value::FieldSet>,
+    ids: BTreeMap<String, plugin_host::SessionId>,
+    render: Option<(plugin_host::ViewInstanceId, plugin_host::Seq)>,
     progress: Option<(u32, u32)>,
 }
 
@@ -225,6 +231,27 @@ fn the_starter_offers_its_view_for_a_folder_with_subfolders() {
     let mut harness = Harness::with_grant(true);
     let _ = harness.scrape();
     assert_eq!(harness.score(), Some(50.0));
+}
+
+/// The Starter's button column builds an Open_With action for that row's
+/// folder only (Requirement 48.10, 49.11).
+#[test]
+fn the_projects_view_has_an_open_with_button_for_each_row() {
+    let mut harness = Harness::with_grant(true);
+    let seen = harness.scrape();
+    let (instance, render_id) = seen.render.expect("a render");
+    let id = seen.ids.get("clean-notes").expect("the row id");
+    let action = harness
+        .runtime
+        .row_button_action(instance, render_id, 6, id)
+        .expect("the button action");
+    assert_eq!(
+        action,
+        view_model::action::HostAction::OpenWith {
+            id: view_model::action::SessionId::from(id.clone()),
+            role: view_model::action::Role::Editor,
+        }
+    );
 }
 
 #[test]

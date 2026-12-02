@@ -132,6 +132,8 @@ pub(crate) struct InstanceState {
     pub(crate) render: RenderState,
     /// Whether the one no-`update` info Diagnostic was recorded (C-5).
     pub(crate) no_update_logged: bool,
+    /// The newest reported ViewNode, for a row button press (Requirement 49.11).
+    pub(crate) last_node: Option<view_model::node::ViewNode>,
     pub(crate) updates_outstanding: u32,
     /// Each entry's settled fields, so a Snapshot keeps them (design S12).
     pub(crate) fields: HashMap<SessionId, ScrapedFields>,
@@ -158,6 +160,7 @@ impl InstanceState {
             },
             render: RenderState::default(),
             no_update_logged: false,
+            last_node: None,
             updates_outstanding: 0,
             fields: HashMap::new(),
             scrape: if has_scraper {

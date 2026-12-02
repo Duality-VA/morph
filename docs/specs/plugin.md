@@ -408,6 +408,8 @@ Its values are strings, numbers, booleans, and nested tables of those, at most
 |---|---|---|
 | `action.open(id)` → `{ type = "host.open", id = ... }` | Host | Folder: navigate into it. File: open it in its default application |
 | `action.select(ids)` → `{ type = "host.select", ids = {...} }` | Host | Replace the selection; ids not in the location are dropped |
+| `action.open_uri(uri)` → `{ type = "host.open_uri", uri = ... }` | Host | Open an allowlisted `steam`, `http` or `https` link after the first confirmation per plugin and scheme |
+| `action.open_with(id, role)` → `{ type = "host.open_with", id = ..., role = "editor" }` | Host | Start the user's application for the role with the entry's path as its only argument, after the first confirmation per plugin and role |
 | Any other `type` | Plugin | Delivered to `update(state, action, data)` |
 
 - The `host.` prefix is reserved. A plugin action using it with an unknown name
@@ -750,6 +752,13 @@ CP5 adds these properties:
 - **Property 35 (hidden entries).** A hidden entry is listed or read only with
   an effective grant or the show-hidden toggle, and no hidden entry ever
   reaches what the view draws.
+- **Property 27 (URI checks).** Only an allowlisted, well-formed URI built by
+  `action.open_uri` in the render that draws the widget can open, and only
+  after a user press.
+- **Property 36 (process start).** An Open_With_Action starts at most the
+  resolved application, with exactly one argument and no shell.
+- **Property 37 (role resolution).** The Role_Resolver follows the fixed order
+  and returns at most one application.
 - **Property 38 (projects scraper).** A truncated or damaged index never raises
   from `parse_index` and never makes Dirty `no`.
 

@@ -197,6 +197,7 @@ fn template_ctx<'a, M>(cx: &Cx<'a, '_, M>) -> crate::template::RenderCtx<'a> {
         now_ms: 0,
         scraping: false,
         thumbs: cx.thumbs,
+        roles: &crate::template::NoRoles,
     }
 }
 

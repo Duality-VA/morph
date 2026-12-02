@@ -83,7 +83,11 @@ return { views = { cards } }
 ## Actions (§10.2, D12)
 
 - An action is a plain table computed in Lua and attached to a widget, such as `{ type = "group", by = "tag" }`. Values are strings, numbers, booleans, and nested tables of those, at most 4 KiB in total.
-- `action.open(id)` and `action.select(ids)` build the only host actions, `host.open` and `host.select`. Every other `type` is delivered to `update(state, action, data)`.
+- `action.open(id)`, `action.select(ids)`, `action.open_uri(uri)` and
+  `action.open_with(id, role)` build the only host actions, `host.open`,
+  `host.select`, `host.open_uri` and `host.open_with`. Every other `type` is
+  delivered to `update(state, action, data)`. The two URI actions are accepted
+  only when the same `render` issued them, and only from a user press.
 - The `host.` prefix is reserved. An unknown `host.*` action is dropped with a diagnostic.
 - Actions originate only from user interaction. `update` returns state, never actions. Returning `nil` or raising keeps the previous state.
 

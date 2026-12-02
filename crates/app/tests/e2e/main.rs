@@ -54,6 +54,7 @@ mod settings;
 mod startup;
 mod teardown;
 mod tree;
+mod uri_open_with;
 mod views;
 
 #[cfg(test)]

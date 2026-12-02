@@ -147,6 +147,7 @@ fn scroll_frame_10000_under_budget() {
             now_ms: 0,
             scraping: false,
             thumbs: &view_host::template::NO_THUMBS,
+            roles: &view_host::template::NoRoles,
         };
 
         let mut cache = user_interface::Cache::default();

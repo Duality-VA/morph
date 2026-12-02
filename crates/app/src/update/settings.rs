@@ -167,6 +167,18 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
     state.settings = settings.clone();
     state.settings_stored = settings.clone();
     state.filters.show_hidden = settings.show_hidden;
+    state
+        .role_env
+        .update_setting(settings.open_with.editor.clone());
+    let role = view_model::action::Role::Editor;
+    match crate::open_with::resolve(role, state.role_env.as_ref()) {
+        Some(app) => {
+            state.resolved_roles.insert(role, app);
+        }
+        None => {
+            state.resolved_roles.remove(&role);
+        }
+    }
 
     if state.location.is_none() {
         // The first Location opens with these Filters, and `open_location`
@@ -185,8 +197,9 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
 pub fn after_frame_change(state: &mut AppState) -> Vec<Command> {
     let display: DisplaySettings = state.frame.settings;
     let mut next = Settings::from_display(&display, state.settings.show_hidden);
-    // A display change must not reset the assistant table.
+    // A display change must not reset the assistant table or the open_with key.
     next.assistant = state.settings.assistant.clone();
+    next.open_with = state.settings.open_with.clone();
     state.settings = next;
 
     if state.frame.sidebar_dragging {

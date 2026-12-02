@@ -19,19 +19,55 @@ pub(crate) const ACTION_SIZE_LIMIT: usize = 4_096;
 pub(crate) struct ActionFault {
     /// One sentence, naming the rule.
     pub(crate) message: String,
+    /// A Host_Action table the current render did not issue. The converter
+    /// drops the action from its widget instead of failing the Definition.
+    pub(crate) unissued: bool,
 }
 
 impl ActionFault {
     fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            unissued: false,
+        }
+    }
+
+    fn unissued(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            unissued: true,
         }
     }
 }
 
 /// Converts one Action_Table into an owned [`Action`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn convert<S: Source>(source: &S) -> Result<Action, ActionFault> {
+    convert_with_issued(source, None)
+}
+
+/// Converts one Action_Table, applying the same-render rule to Host_Actions.
+pub(crate) fn convert_with_issued<S: Source>(
+    source: &S,
+    issued: Option<&std::collections::HashSet<usize>>,
+) -> Result<Action, ActionFault> {
     let fields = convert_table(source, 1)?;
+    if let Some(issued) = issued {
+        let action_type = match fields.get(&ActionKey::Name("type".to_owned())) {
+            Some(ActionValue::String(action_type)) => action_type.as_str(),
+            _ => "",
+        };
+        if matches!(action_type, "host.open_uri" | "host.open_with")
+            && !source
+                .identity()
+                .is_some_and(|identity| issued.contains(&identity))
+        {
+            return Err(ActionFault::unissued(format!(
+                "{action_type} must come from action.{} in the same render",
+                &action_type["host.".len()..]
+            )));
+        }
+    }
     Action::new(fields).map_err(|error| ActionFault::new(format!("the action is invalid: {error}")))
 }
 

@@ -299,6 +299,18 @@ pub enum Command {
         /// The URL, already checked by the panel.
         url: String,
     },
+    /// Open one checked Uri_Action (Requirement 37.5).
+    OpenUri {
+        /// The URI that passed every check.
+        uri: crate::uri::CheckedUri,
+    },
+    /// Start the resolved application with one argument (Requirement 49.6).
+    OpenWith {
+        /// The program to start.
+        program: std::path::PathBuf,
+        /// The entry's native path, as the only argument.
+        argument: std::ffi::OsString,
+    },
     /// Perform one read tool call on the Async_Runtime (Requirement 15.2).
     AssistantToolRead {
         /// The Turn's Scope_Folder.
@@ -442,6 +454,8 @@ pub struct RunnerCtx {
     pub operation_done: Arc<AtomicBool>,
     /// The Opener every `OpenInDefaultApp` Command uses (Requirement 22.4).
     pub opener: Arc<dyn crate::opener_impl::Opener>,
+    /// The Launcher every `OpenWith` Command uses (Requirement 49.6).
+    pub launcher: Arc<dyn crate::open_with::Launcher>,
     /// The provider the Assistant_Runtime uses.
     pub assistant_provider: Option<Arc<dyn ai_host::ProviderClient>>,
     /// The Key_Store, when a test supplies a memory double.
@@ -459,6 +473,7 @@ impl RunnerCtx {
             watch_generation,
             operation_done: Arc::new(AtomicBool::new(true)),
             opener: Arc::new(crate::opener_impl::SystemOpener),
+            launcher: Arc::new(crate::open_with::SystemLauncher),
             assistant_provider: None,
             key_store: None,
         }
@@ -482,6 +497,13 @@ impl RunnerCtx {
     #[must_use]
     pub fn with_opener(mut self, opener: Arc<dyn crate::opener_impl::Opener>) -> Self {
         self.opener = opener;
+        self
+    }
+
+    /// Installs a Launcher double, which the e2e suite does.
+    #[must_use]
+    pub fn with_launcher(mut self, launcher: Arc<dyn crate::open_with::Launcher>) -> Self {
+        self.launcher = launcher;
         self
     }
 
@@ -1450,6 +1472,20 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             ctx.handle.spawn_blocking(move || {
                 let result = opener.open_url(&url);
                 let _ = sink.send(Msg::Reply(Reply::UrlOpened { result }));
+            });
+        }
+        Command::OpenUri { uri } => {
+            let opener = Arc::clone(&ctx.opener);
+            ctx.handle.spawn_blocking(move || {
+                let result = opener.open_uri(&uri);
+                let _ = sink.send(Msg::Reply(Reply::UriOpened { result }));
+            });
+        }
+        Command::OpenWith { program, argument } => {
+            let launcher = Arc::clone(&ctx.launcher);
+            ctx.handle.spawn_blocking(move || {
+                let result = launcher.start(&program, &argument);
+                let _ = sink.send(Msg::Reply(Reply::OpenedWith { result }));
             });
         }
         Command::AssistantFileLink { scope, path } => {

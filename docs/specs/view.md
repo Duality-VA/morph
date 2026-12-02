@@ -417,6 +417,17 @@ the link gets that row's icon with a small `link` overlay, and otherwise it gets
 the plain `link` icon with no overlay. No link target is resolved, so the overlay
 depends only on the `Store_Entry`'s own kind and extension.
 
+### 5.4 Links and Open With
+
+A widget whose action is a Uri_Action shows its full URI in a tooltip. The
+first allowed press per plugin and scheme opens `Open link?` with the plugin
+name, the URI in selectable wrapping text, and `Open` / `Cancel`; Escape
+cancels. A row button or widget whose action is an Open_With_Action shows
+`Open in <display>`, or `No editor configured` when the role resolves to
+nothing. Its first press per plugin and role opens `Open in <display>?` with the
+plugin, the entry name and the program path. After a launch the status bar shows
+`Opening <entry name> in <display>` for five seconds.
+
 ## 6. Templates
 
 Templates are what make a view feel like a real file explorer: native

@@ -265,6 +265,7 @@ return {
                         { field = "fields.dirty", label = "Dirty",
                           rules = { { equals = "yes", tone = "warning", badge = true },
                                     { equals = "?", tone = "muted" } } },
+                        { label = "", button = { label = "Open in editor", open_with = "editor" } },
                     },
                     folders_first = true,
                     sort = { by = "name", dir = "asc" },

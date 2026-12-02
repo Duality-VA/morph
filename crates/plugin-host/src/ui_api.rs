@@ -47,6 +47,10 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
     action.set("open", open)?;
     let select = action_function(lua, context, ActionFunction::Select)?;
     action.set("select", select)?;
+    let open_uri = action_function(lua, context, ActionFunction::OpenUri)?;
+    action.set("open_uri", open_uri)?;
+    let open_with = action_function(lua, context, ActionFunction::OpenWith)?;
+    action.set("open_with", open_with)?;
     let action = lock(lua, &action, "action")?;
     lua.globals().set("action", action)
 }
@@ -128,6 +132,8 @@ fn copy_raw(from: &Table, to: &Table) -> mlua::Result<()> {
 enum ActionFunction {
     Open,
     Select,
+    OpenUri,
+    OpenWith,
 }
 
 fn action_function(
@@ -139,6 +145,8 @@ fn action_function(
     let name = match kind {
         ActionFunction::Open => "open",
         ActionFunction::Select => "select",
+        ActionFunction::OpenUri => "open_uri",
+        ActionFunction::OpenWith => "open_with",
     };
     lua.create_function(move |lua, args: Variadic<Value>| {
         let function = format!("action.{name}");
@@ -169,9 +177,60 @@ fn action_function(
                 table.raw_set("ids", copy)?;
                 Ok(one(Value::Table(table)))
             }
+            ActionFunction::OpenUri => {
+                let Some(Value::String(uri)) = args.first() else {
+                    return Err(argument_error(format!(
+                        "{function}: argument `uri` must be a string"
+                    )));
+                };
+                let bytes = uri.as_bytes();
+                if bytes.is_empty() || bytes.len() > URI_ARGUMENT_BYTES {
+                    return Err(argument_error(format!(
+                        "{function}: argument `uri` must be 1 to {URI_ARGUMENT_BYTES} bytes"
+                    )));
+                }
+                let table = lua.create_table()?;
+                table.raw_set("type", "host.open_uri")?;
+                table.raw_set("uri", Value::String(uri.clone()))?;
+                context
+                    .issued_host_actions
+                    .borrow_mut()
+                    .insert(table.to_pointer() as usize);
+                Ok(one(Value::Table(table)))
+            }
+            ActionFunction::OpenWith => {
+                let Some(Value::String(id)) = args.first() else {
+                    return Err(argument_error(format!(
+                        "{function}: argument `id` must be a string"
+                    )));
+                };
+                let Some(Value::String(role)) = args.get(1) else {
+                    return Err(argument_error(format!(
+                        "{function}: argument `role` must be a string"
+                    )));
+                };
+                let role_text = role.to_str()?;
+                let Some(role) = view_model::action::Role::parse(&role_text) else {
+                    return Err(argument_error(format!(
+                        "{function}: argument `role` must be one of: editor"
+                    )));
+                };
+                let table = lua.create_table()?;
+                table.raw_set("type", "host.open_with")?;
+                table.raw_set("id", Value::String(id.clone()))?;
+                table.raw_set("role", role.as_str())?;
+                context
+                    .issued_host_actions
+                    .borrow_mut()
+                    .insert(table.to_pointer() as usize);
+                Ok(one(Value::Table(table)))
+            }
         }
     })
 }
+
+/// The largest URI `action.open_uri` accepts.
+const URI_ARGUMENT_BYTES: usize = 2_048;
 
 /// Copies `ids` into a fresh table, checking the keys of `action.select`.
 ///

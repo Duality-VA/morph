@@ -104,6 +104,8 @@ fn every_tagged_example_loads() {
                     | "computed-status-cards"
                     | "scraped-spreadsheet"
                     | "games-folder-scraper"
+                    | "games-launch"
+                    | "projects-row-button"
             ),
             "unexpected example {name}"
         );
@@ -131,6 +133,16 @@ fn every_tagged_example_loads() {
             .iter()
             .any(|(name, _)| *name == "games-folder-scraper"),
         "the games folder scraper example is missing"
+    );
+    assert!(
+        examples.iter().any(|(name, _)| *name == "games-launch"),
+        "the games Launch example is missing"
+    );
+    assert!(
+        examples
+            .iter()
+            .any(|(name, _)| *name == "projects-row-button"),
+        "the row-button example is missing"
     );
 
     for (name, code) in examples {

@@ -12,7 +12,7 @@ use view_model::node::{
 };
 use view_model::template::{
     CardBadge, CardField, CardImage, CardsSpec, ColumnAlign, ColumnSpec, FolderCell, GridSpec,
-    Group, SortDir, SortSpec, TableSpec, TileSize,
+    Group, RowAction, RowButton, SortDir, SortSpec, TableSpec, TileSize,
 };
 use view_model::tokens::{Space, SurfaceTone, TextSize, Tone, Weight};
 
@@ -45,6 +45,8 @@ pub(crate) enum WarningReason {
     SequenceIgnored,
     /// An action property was over the 4,096-byte limit and was dropped.
     ActionTooLarge,
+    /// A Host_Action table did not come from the same render and was dropped.
+    ActionUnissued,
     /// The `name` column was moved to index 0.
     NameColumnMoved,
     /// A `name` column was inserted at index 0.
@@ -292,7 +294,16 @@ impl ElementType {
 }
 
 /// Converts one Definition.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn convert<S: Source>(root: &S) -> Result<Converted, Rejection> {
+    convert_with_issued(root, None)
+}
+
+/// Converts one Definition, enforcing the same-render rule for Host_Actions.
+pub(crate) fn convert_with_issued<S: Source>(
+    root: &S,
+    issued: Option<&HashSet<usize>>,
+) -> Result<Converted, Rejection> {
     let Shape::Table(_) = root.shape() else {
         return Err(Rejection::bare(format!(
             "render must return an element, found {}",
@@ -305,6 +316,7 @@ pub(crate) fn convert<S: Source>(root: &S) -> Result<Converted, Rejection> {
         ids: HashMap::new(),
         template_seen: false,
         warnings: Vec::new(),
+        issued: issued.cloned(),
     };
     let path = ElementPath::root(None);
     let type_name = checked_type_name(root, &path)?;
@@ -377,6 +389,9 @@ pub(super) struct Walker {
     ids: HashMap<String, ElementPath>,
     template_seen: bool,
     pub(super) warnings: Vec<Warning>,
+    /// The Host_Action identities issued in the current render, when the
+    /// caller enforces the same-render rule (Requirements 37.2, 49.2).
+    issued: Option<HashSet<usize>>,
 }
 
 impl Walker {
@@ -1015,26 +1030,37 @@ impl Walker {
             .map_err(|error| Rejection::at(path, error.0))?;
         match value.shape() {
             Shape::Nil => Ok(None),
-            Shape::Table(_) => match super::action::convert(&value) {
-                Ok(action) => {
-                    let size = super::action::action_size(&action);
-                    if size > super::action::ACTION_SIZE_LIMIT {
+            Shape::Table(_) => {
+                match super::action::convert_with_issued(&value, self.issued.as_ref()) {
+                    Ok(action) => {
+                        let size = super::action::action_size(&action);
+                        if size > super::action::ACTION_SIZE_LIMIT {
+                            self.warn(
+                                path,
+                                key,
+                                WarningReason::ActionTooLarge,
+                                Some(format!("{size} bytes")),
+                            );
+                            Ok(None)
+                        } else {
+                            Ok(Some(action))
+                        }
+                    }
+                    Err(fault) if fault.unissued => {
                         self.warn(
                             path,
                             key,
-                            WarningReason::ActionTooLarge,
-                            Some(format!("{size} bytes")),
+                            WarningReason::ActionUnissued,
+                            Some(fault.message),
                         );
                         Ok(None)
-                    } else {
-                        Ok(Some(action))
                     }
+                    Err(fault) => Err(Rejection::at(
+                        path,
+                        format!("property `{key}`: {}", fault.message),
+                    )),
                 }
-                Err(fault) => Err(Rejection::at(
-                    path,
-                    format!("property `{key}`: {}", fault.message),
-                )),
-            },
+            }
             Shape::Other(name) => Err(Rejection::at(
                 path,
                 format!("property `{key}` must be a table, found {name}"),
@@ -1456,6 +1482,26 @@ impl Walker {
                 ));
             };
             let column_label = format!("columns[{index}]");
+            let button_present = !matches!(
+                column_table
+                    .get("button")
+                    .map_err(|error| Rejection::at(path, error.0))?
+                    .shape(),
+                Shape::Nil
+            );
+            if button_present {
+                if let Some(button) = self.row_button(&column_table, path, index)? {
+                    result.push(ColumnSpec {
+                        field: FieldRef::Name,
+                        label: Some(button.label.clone()),
+                        width: NonZeroU16::new(1).unwrap_or(NonZeroU16::MIN),
+                        align: ColumnAlign::Start,
+                        button: Some(button),
+                        ..ColumnSpec::default()
+                    });
+                }
+                continue;
+            }
             let from_present = !matches!(
                 column_table
                     .get("from")
@@ -1676,9 +1722,163 @@ impl Walker {
                 visible,
                 folders,
                 computed,
+                button: None,
             });
         }
         Ok(result)
+    }
+
+    /// Parses one row button column; `None` drops it with a warning.
+    fn row_button<S: Source>(
+        &mut self,
+        column: &S,
+        path: &ElementPath,
+        index: usize,
+    ) -> Result<Option<RowButton>, Rejection> {
+        let label = format!("columns[{index}]");
+        let keys = keys_of(column).map_err(|error| Rejection::at(path, error))?;
+        for key in &keys {
+            if let KeyShape::Str(bytes) = key {
+                let name = String::from_utf8_lossy(bytes).into_owned();
+                if !["label", "button"].contains(&name.as_str()) {
+                    self.warn(
+                        path,
+                        format!("{label}.{name}"),
+                        WarningReason::UnknownKey,
+                        None,
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+        let button = column
+            .get("button")
+            .map_err(|error| Rejection::at(path, error.0))?;
+        let Shape::Table(button_table) = button.shape() else {
+            self.warn(
+                path,
+                format!("{label}.button"),
+                WarningReason::Ignored,
+                None,
+            );
+            return Ok(None);
+        };
+        let button_keys = keys_of(&button_table).map_err(|error| Rejection::at(path, error))?;
+        let mut actions = 0;
+        for key in &button_keys {
+            if let KeyShape::Str(bytes) = key {
+                let name = String::from_utf8_lossy(bytes).into_owned();
+                if !["label", "open_with", "open_uri", "open"].contains(&name.as_str()) {
+                    self.warn(
+                        path,
+                        format!("{label}.button.{name}"),
+                        WarningReason::UnknownKey,
+                        None,
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+        let mut action = None;
+        if !matches!(
+            button_table
+                .get("open_with")
+                .map_err(|error| Rejection::at(path, error.0))?
+                .shape(),
+            Shape::Nil
+        ) {
+            actions += 1;
+            let role = self.checked_string(
+                &button_table,
+                path,
+                "open_with",
+                &format!("{label}.button.open_with"),
+                false,
+            )?;
+            let Some(role) = role.and_then(|role| view_model::action::Role::parse(&role)) else {
+                self.warn(
+                    path,
+                    format!("{label}.button.open_with"),
+                    WarningReason::InvalidToken,
+                    None,
+                );
+                return Ok(None);
+            };
+            action = Some(RowAction::OpenWith(role));
+        }
+        if !matches!(
+            button_table
+                .get("open_uri")
+                .map_err(|error| Rejection::at(path, error.0))?
+                .shape(),
+            Shape::Nil
+        ) {
+            actions += 1;
+            let field = self.checked_string(
+                &button_table,
+                path,
+                "open_uri",
+                &format!("{label}.button.open_uri"),
+                false,
+            )?;
+            let Some(field) = field.and_then(|field| FieldRef::from_str(&field).ok()) else {
+                self.warn(
+                    path,
+                    format!("{label}.button.open_uri"),
+                    WarningReason::InvalidToken,
+                    None,
+                );
+                return Ok(None);
+            };
+            action = Some(RowAction::OpenUri(field));
+        }
+        if !matches!(
+            button_table
+                .get("open")
+                .map_err(|error| Rejection::at(path, error.0))?
+                .shape(),
+            Shape::Nil
+        ) {
+            actions += 1;
+            if !matches!(
+                button_table
+                    .get("open")
+                    .map_err(|error| Rejection::at(path, error.0))?
+                    .shape(),
+                Shape::Bool(true)
+            ) {
+                self.warn(
+                    path,
+                    format!("{label}.button.open"),
+                    WarningReason::InvalidToken,
+                    None,
+                );
+                return Ok(None);
+            }
+            action = Some(RowAction::Open);
+        }
+        if actions != 1 {
+            self.warn(
+                path,
+                format!("{label}.button"),
+                WarningReason::Ignored,
+                None,
+            );
+            return Ok(None);
+        }
+        let button_label = self
+            .checked_string(
+                &button_table,
+                path,
+                "label",
+                &format!("{label}.button.label"),
+                false,
+            )?
+            .unwrap_or_default();
+        Ok(action.map(|action| RowButton {
+            label: button_label,
+            action,
+        }))
     }
 
     fn ensure_name_first(
@@ -1688,7 +1888,7 @@ impl Walker {
     ) -> Result<(), Rejection> {
         let name_at = columns
             .iter()
-            .position(|column| column.field == FieldRef::Name);
+            .position(|column| column.button.is_none() && column.field == FieldRef::Name);
         match name_at {
             Some(0) => Ok(()),
             Some(index) => {
@@ -1707,6 +1907,7 @@ impl Walker {
                         // Table 11.1: width 3, align start, no label (R12.4).
                         width: NonZeroU16::new(3).unwrap_or(NonZeroU16::MIN),
                         align: ColumnAlign::Start,
+                        button: None,
                         ..ColumnSpec::default()
                     },
                 );

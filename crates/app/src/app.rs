@@ -220,6 +220,7 @@ impl App {
             now_ms: crate::command::now_millis(),
             scraping: self.state.frame.scrape.is_some(),
             thumbs: &self.state,
+            roles: &self.state,
         };
         let slot = template_slot(
             &self.state.store,

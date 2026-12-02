@@ -97,6 +97,30 @@ pub enum LocationEvent {
         /// The entry's Session_Id.
         id: SessionId,
     },
+    /// A Uri_Action was pressed (Requirement 37.2).
+    OpenUriRequested {
+        /// The session the action belongs to.
+        session: LocationSessionId,
+        /// The instance it came from.
+        instance: ViewInstanceId,
+        /// The plugin that owns the view.
+        plugin: PluginId,
+        /// The URI the plugin built.
+        uri: String,
+    },
+    /// An Open_With_Action was pressed (Requirement 49.2).
+    OpenWithRequested {
+        /// The session the action belongs to.
+        session: LocationSessionId,
+        /// The instance it came from.
+        instance: ViewInstanceId,
+        /// The plugin that owns the view.
+        plugin: PluginId,
+        /// The entry to open.
+        id: SessionId,
+        /// The role the user's application fills.
+        role: view_model::action::Role,
+    },
     /// `host.select` or `set_selection` replaced the selection.
     SelectionChanged {
         /// The session the selection belongs to.
@@ -937,6 +961,11 @@ impl Runtime {
                     .map(|state| state.render.rendered(response.seq))
                     .unwrap_or(RenderedAnswer::Discard);
                 if let RenderedAnswer::Report { send_next, first } = answer {
+                    if let Some(state) = self.location.instance.as_mut()
+                        && state.id == *instance
+                    {
+                        state.last_node = Some(node.clone());
+                    }
                     events.push(LocationEvent::Rendered(RenderedView {
                         session: session_id,
                         instance: *instance,

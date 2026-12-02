@@ -13,11 +13,13 @@ pub mod config;
 pub mod engine;
 pub mod grants;
 pub mod message;
+pub mod open_with;
 pub mod opener_impl;
 pub mod settings;
 pub mod state;
 pub mod thumbs;
 pub mod update;
+pub mod uri;
 pub mod visible;
 
 /// Starts the application: the binary target calls this and nothing else.

@@ -75,6 +75,8 @@ struct WorkerState {
     call_meter: Rc<CallMeter>,
     /// The Permissions in effect. The SandboxContext shares this cell.
     permissions: Rc<std::cell::RefCell<crate::permissions::PermissionSet>>,
+    /// The Host_Action tables issued in the current `render`.
+    issued_host_actions: Rc<std::cell::RefCell<HashSet<usize>>>,
     instance: Option<WorkerInstance>,
     test_hooks: bool,
     /// Multiplies every Phase's wall-clock limit; 1 outside the tests that set it.
@@ -210,6 +212,7 @@ fn run(
         tripped: Rc::new(Cell::new(None)),
         call_meter: CallMeter::new(),
         permissions: Rc::new(std::cell::RefCell::new(permissions)),
+        issued_host_actions: Rc::new(std::cell::RefCell::new(HashSet::new())),
         instance: None,
         test_hooks: test.hooks,
         wall_clock_scale: test.wall_clock_scale.unwrap_or(1),
@@ -510,6 +513,7 @@ fn convert_inner(
         return Err(protocol(plugin, "Render has no budget row"));
     };
     let previous = state.phase.replace(Some(Phase::Render));
+    state.issued_host_actions.borrow_mut().clear();
     state.call_meter.reset();
     let guard = match BudgetGuard::enter(
         lua,
@@ -528,7 +532,10 @@ fn convert_inner(
     drop(guard);
     state.phase.set(previous);
     match result {
-        Ok(value) => match convert::convert(&crate::convert::source::MluaSource::new(value)) {
+        Ok(value) => match convert::convert_with_issued(
+            &crate::convert::source::MluaSource::new(value),
+            Some(&state.issued_host_actions.borrow()),
+        ) {
             Ok(converted) => Ok(TestConversion::Node(converted.node)),
             Err(rejection) => Ok(TestConversion::Rejected {
                 message: rejection.message,
@@ -919,6 +926,7 @@ fn render(
         stats.render_starts.push(Instant::now());
     }
     let previous = state.phase.replace(Some(Phase::Render));
+    state.issued_host_actions.borrow_mut().clear();
     state.call_meter.reset();
     let guard = match BudgetGuard::enter(
         lua,
@@ -956,7 +964,10 @@ fn render(
             return Err(runtime_error);
         }
     };
-    let converted = match convert::convert(&crate::convert::source::MluaSource::new(value)) {
+    let converted = match convert::convert_with_issued(
+        &crate::convert::source::MluaSource::new(value),
+        Some(&state.issued_host_actions.borrow()),
+    ) {
         Ok(converted) => converted,
         Err(rejection) => {
             record_view(
@@ -1599,6 +1610,10 @@ fn warning_reason(reason: &WarningReason) -> String {
         WarningReason::ActionTooLarge => {
             "the action is over the 4,096-byte limit and was dropped".to_owned()
         }
+        WarningReason::ActionUnissued => {
+            "the host action must come from its action function in the same render and was dropped"
+                .to_owned()
+        }
         WarningReason::NameColumnMoved => "the `name` column was moved first".to_owned(),
         WarningReason::NameColumnInserted => "a `name` column was inserted first".to_owned(),
         WarningReason::InvalidToken => "a value outside its token set was ignored".to_owned(),
@@ -1855,6 +1870,7 @@ fn load_fresh(
         tripped: Rc::clone(&state.tripped),
         call_meter: Rc::clone(&state.call_meter),
         permissions: Rc::clone(&state.permissions),
+        issued_host_actions: Rc::clone(&state.issued_host_actions),
         zone: shared.zone.clone(),
         test_hooks: state.test_hooks,
     };

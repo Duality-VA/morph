@@ -31,6 +31,17 @@ pub struct Settings {
     pub show_hidden: bool,
     /// The assistant panel's open state and width.
     pub assistant: AssistantSettings,
+    /// The application used for an Open_With_Action (Requirement 50.3).
+    pub open_with: OpenWithSettings,
+}
+
+/// The `[open_with]` table. The Settings screen field belongs to the settings
+/// story; until it ships the key is edited by hand.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct OpenWithSettings {
+    /// The editor's program name or absolute path.
+    pub editor: Option<String>,
 }
 
 impl Default for Settings {
@@ -42,6 +53,7 @@ impl Default for Settings {
             sidebar_width: SidebarWidth::DEFAULT,
             show_hidden: false,
             assistant: AssistantSettings::default(),
+            open_with: OpenWithSettings::default(),
         }
     }
 }
@@ -54,6 +66,15 @@ impl Settings {
         self.font_scale = nearest_step(self.font_scale);
         self.sidebar_width = SidebarWidth::clamped(self.sidebar_width).px();
         self.assistant = self.assistant.sanitised();
+        self.open_with.editor = self.open_with.editor.and_then(|editor| {
+            let editor = editor.trim();
+            if editor.is_empty() || editor.len() > 1_024 || editor.chars().any(char::is_control) {
+                eprintln!("morph: open_with.editor was cleared; it is 1 to 1,024 printable bytes");
+                None
+            } else {
+                Some(editor.to_owned())
+            }
+        });
         self
     }
 
@@ -83,6 +104,7 @@ impl Settings {
             sidebar_width: display.sidebar_width.px(),
             show_hidden,
             assistant: AssistantSettings::default(),
+            open_with: OpenWithSettings::default(),
         }
     }
 }
@@ -324,6 +346,7 @@ mod tests {
                     sidebar_width,
                     show_hidden,
                     assistant,
+                    open_with: OpenWithSettings::default(),
                 },
             )
     }
@@ -442,6 +465,29 @@ mod tests {
         let settings = parse(text).expect("parses");
         assert!(settings.assistant.open);
         assert_eq!(settings.assistant.width, 420);
+    }
+
+    #[test]
+    fn the_open_with_editor_is_trimmed_and_control_characters_clear_it() {
+        let settings = Settings {
+            open_with: OpenWithSettings {
+                editor: Some("  zed  ".to_owned()),
+            },
+            ..Settings::default()
+        }
+        .sanitised();
+        assert_eq!(settings.open_with.editor.as_deref(), Some("zed"));
+
+        for bad in ["", "   ", "ze\nd", "ze\u{0}d"] {
+            let settings = Settings {
+                open_with: OpenWithSettings {
+                    editor: Some(bad.to_owned()),
+                },
+                ..Settings::default()
+            }
+            .sanitised();
+            assert_eq!(settings.open_with.editor, None, "{bad:?}");
+        }
     }
 
     #[test]

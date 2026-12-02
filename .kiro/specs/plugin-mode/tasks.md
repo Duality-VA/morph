@@ -874,45 +874,45 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
 
 - [ ] 6. F7: URI and application integrations (CP6)
 
-  - [ ] 6.1 [Backend] Add `action.open_uri` with the same-render identity rule
+  - [x] 6.1 [Backend] Add `action.open_uri` with the same-render identity rule
     - `crates/plugin-host/src/ui_api.rs`: `ActionFunction::OpenUri`, available in `render` only, taking a string of 1–2,048 bytes (else a Lua argument error), building `{ type = "host.open_uri", uri = ... }` and inserting its `Table::to_pointer` address into `SandboxContext::issued_uri_actions`, which the worker clears before each `render`.
     - `convert/source.rs`: `Source::identity() -> Option<usize>` (`OwnedSource` answers from a test-assigned id). `convert/action.rs`: a `host.open_uri` action is kept only when its identity is in the current render's set; any other is dropped from its widget with `host.open_uri must come from action.open_uri in the same render`.
     - `crates/view-model/src/action.rs`: `HostAction::OpenUri { uri }`; `Action::route` accepts `open_uri` with a string `uri`. Any widget-side match the variant breaks gets a minimal arm.
     - _Requirements: 37.1, 37.2_
 
-  - [ ] 6.2 [Backend] Deliver Uri_Actions only from a user press
+  - [x] 6.2 [Backend] Deliver Uri_Actions only from a user press
     - `crates/plugin-host/src/delivery.rs`: `decide` maps `ActionRoute::Host(HostAction::OpenUri { .. })` to `Decision::HostOpenUri`; `deliver_action` emits `LocationEvent::OpenUriRequested { session, instance, plugin, uri }` and never calls `update`. Extend the existing delivery property with the new route.
     - New `crates/plugin-host/tests/actions.rs`: a `host.open_uri` table built by hand, kept from an earlier render, or put in state by `update` is dropped with the diagnostic; one from `action.open_uri` in the same render is kept.
     - _Requirements: 37.1, 37.2_
 
-  - [ ] 6.3 [Backend] Check URIs against the allowlist in the Shell
+  - [x] 6.3 [Backend] Check URIs against the allowlist in the Shell
     - New `crates/app/src/uri.rs`: `URI_ALLOWLIST: [Scheme; 3]`, `MAX_URI_BYTES = 2_048`, `Scheme { Steam, Http, Https }`, `CheckedUri` (private fields, `as_str`, `scheme`), `UriRefusal` (`thiserror`, the six messages of the design), `pub fn check(uri: &str) -> Result<CheckedUri, UriRefusal>` with the four ordered checks; `url` added with `url.workspace = true`. Unit tests for 2,048 and 2,049 bytes, `HTTPS:`, `https://` without a host, `\u{0085}` and a trailing newline.
     - _Requirements: 37.3, 37.6_
 
-  - [ ] 6.4 [Backend] Write the property test for URI checks and delivery
+  - [x] 6.4 [Backend] Write the property test for URI checks and delivery
     - **Property 27: Only allowlisted, well-formed URIs from a user press are opened**
     - In `crates/app/src/uri.rs` against an independent reference predicate; the identity and routing half in `crates/plugin-host/tests/actions.rs` and the delivery property in `delivery.rs`.
     - **Validates: Requirements 37.2, 37.3, 37.6**
 
-  - [ ] 6.5 [Backend] Open allowed URIs through the Opener
+  - [x] 6.5 [Backend] Open allowed URIs through the Opener
     - `crates/app/src/opener_impl.rs`: `Opener::open_uri(&self, uri: &CheckedUri)` (`opener::open_browser` for http and https, `opener::open` for steam); `command.rs`: `Command::OpenUri { uri }` on the blocking pool and `Reply::UriOpened { result }`.
     - `crates/app/src/update/opener.rs`: `uri_requested(state, plugin, uri) -> UriDecision { Refused, Confirm { plugin_name, uri }, Open(Vec<Command>) }`: a refusal records `action.open_uri: <refusal>` (URI cut to 256 bytes) in the plugin's buffer and raises the warning notification `This view tried to open a link Morph does not allow`, with no dialog; an allowed URI opens directly when `(plugin, scheme)` is in `AppState::confirmed_uris`, else asks for confirmation. `confirm_uri(state, plugin, uri, open: bool)` records the pair and opens on `true`.
     - E2E in `crates/app/tests/e2e/` with the recording Opener: a refused URI opens nothing and notifies; a confirmed URI opens once; the second press of the same plugin and scheme opens without asking.
     - _Requirements: 37.3, 37.5, 37.6_
 
-  - [ ] 6.6 [Backend] Document `action.open_uri`
+  - [x] 6.6 [Backend] Document `action.open_uri`
     - `crates/ai-host/instructions/reference/actions.md`: `action.open_uri`, the same-render rule, the user-press rule and the allowlist; `examples` gains the games view with a `Launch` button of the design; the example test covers it.
     - `docs/specs/plugin.md` §10.1 and §10.2, §19 (Property 27); `docs/specs/view.md` §5 (tooltip and confirmation dialog); `.kiro/steering/plugin-boundary.md`: `action.open_uri` in `render`; `README.md`: Launch buttons with confirmation.
     - _Requirements: 8.7, 42.2, 42.3, 42.5_
 
-  - [ ] 6.7 [Backend] Add `action.open_with` and deliver it only from a user press
+  - [x] 6.7 [Backend] Add `action.open_with` and deliver it only from a user press
     - `crates/view-model/src/action.rs`: `HostAction::OpenWith { id: SessionId, role: Role }` and `Role { Editor }`; `Action::route` accepts `open_with` with a string `id` and a known `role`. The action carries no program, command or path (49.8). Any widget-side match the variant breaks gets a minimal arm marked `// UI: task 6.19`.
     - `crates/plugin-host/src/ui_api.rs`: `action.open_with(id, role)` in `render` only; a non-string `id` or a `role` other than `editor` raises a Lua argument error, `terminal` included (PD-26). `SandboxContext::issued_uri_actions` becomes `issued_host_actions`, shared with `action.open_uri`. `convert/action.rs`: a `host.open_with` table not issued in the current render is dropped with `host.open_with must come from action.open_with in the same render`.
     - `delivery.rs`: `ActionRoute::Host(HostAction::OpenWith { .. }) => Decision::HostOpenWith`, which emits `LocationEvent::OpenWithRequested { session, instance, plugin, id, role }` and never calls `update`. Before emitting, drop with a diagnostic an id that is not of the current Location_Session, the Location itself, an id naming something other than a file or folder, and a hidden record while the show-hidden toggle is off (47.12, the check of task 5.16). Extend the existing delivery property with the new route.
     - `crates/plugin-host/tests/actions.rs`: phases, argument errors, `terminal` refused; hand-built, stale and `update`-returned `host.open_with` tables dropped; the delivery refusals above.
     - _Requirements: 47.12, 49.1, 49.2, 49.3, 49.8_
 
-  - [ ] 6.8 [Backend] Add the Row_Button_Column to the view model and the converter
+  - [x] 6.8 [Backend] Add the Row_Button_Column to the view model and the converter
     - `crates/view-model/src/template.rs`: `ColumnSpec.button: Option<RowButton { label: String, action: RowAction }>` with `RowAction::{ OpenWith(Role), OpenUri(FieldRef), Open }`.
     - `crates/plugin-host/src/convert/elements.rs` (table and tree columns): `{ label, button = { label, open_with = "<role>" | open_uri = "<field ref>" | open = true } }` instead of a `field`; no action key, more than one, an unknown key or an unknown Role drops the column and records a diagnostic (49.12). Extend the converter totality property (Property 20, task 3.11) with generated button columns.
     - `crates/plugin-host/src/runtime.rs`: `pub fn row_button_action(&self, instance, render_id, column: usize, entry: &SessionId) -> Option<HostAction>` builds the action from the column spec of that instance's current Definition and the pressed row's entry id only, never from message data: `OpenWith { id: entry, role }`, `OpenUri { uri: <the entry's field value> }` or `Open { id: entry }`; a stale `render_id` or a column that is not a button returns `None`. The result goes through the same delivery checks as any pressed action (49.11).
@@ -920,26 +920,26 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Tests in `crates/plugin-host/tests/actions.rs` and `convert` unit tests: valid and invalid column shapes, the builder for each action kind, a stale render id.
     - _Requirements: 48.10, 49.10, 49.11, 49.12_
 
-  - [ ] 6.9 [Backend] Implement the Role_Resolver and the `open_with.editor` setting
+  - [x] 6.9 [Backend] Implement the Role_Resolver and the `open_with.editor` setting
     - New `crates/app/src/open_with.rs`: `ResolvedApp { display, program, source }`, `Resolution { Setting, Visual, Editor, Path }`, `trait RoleEnv { setting, var, platform, find_on_path, is_file }`, `KNOWN_GUI_EDITORS` (the 13 names of the design) and `pub fn resolve(role, env: &dyn RoleEnv) -> Option<ResolvedApp>` in the fixed order: the setting (absolute path when `is_file`; a bare name on PATH, on Windows as given, then `.exe`, then `.cmd`; a setting that resolves to nothing is skipped with a log warning, DD-37); on Linux only `$VISUAL` then `$EDITOR` when the first word, split on ASCII whitespace, has a stem in `KNOWN_GUI_EDITORS` (a value starting with a quote is skipped); the PATH probe (Linux `code`, `zed`, `subl`; Windows `code`, then `zed`, each `.exe` then `.cmd`, and a `bin\code.cmd` whose parent folder holds `Code.exe` maps to that `.exe`, DD-36); else none. `display` is the program's file stem, never a product name (DD-35).
     - The real `RoleEnv` caches `find_on_path` per name for the app session; `resolve` itself runs on every press and whenever the Settings_File is loaded or changed (50.5).
     - `crates/app/src/settings.rs`: `[open_with] editor` as `open_with: OpenWithSettings { editor: Option<String> }` with `#[serde(default)]`, unset by default; `Settings::sanitised` keeps a trimmed value of 1 to 1,024 bytes without NUL, newline or other control characters, else `None` with a warning. The Settings screen field belongs to the settings story; record that dependency in the module doc comment (50.3).
     - Unit tests in `open_with.rs` for the cases of 50.7 (setting present; absent with `VISUAL=zed --wait`; `VISUAL=vim` skipped and `EDITOR=gedit` used; PATH with `zed` and `subl` picks `zed`; nothing found; `code.cmd` beside `..\Code.exe` maps to the `.exe`), a changed setting taking effect on the next press, and one PATH probe per name per session; settings round trip and sanitising tests in `settings.rs`.
     - _Requirements: 50.1, 50.2, 50.3, 50.4, 50.5, 50.6, 50.7_
 
-  - [ ] 6.10 [Backend] Write the property test for Role resolution
+  - [x] 6.10 [Backend] Write the property test for Role resolution
     - **Property 37: Role resolution follows the fixed order**
     - In `crates/app/src/open_with.rs`: generated fake environments (platform, the setting absent, a bare name or an absolute path, `VISUAL` and `EDITOR` absent or naming GUI editors, terminal editors, names with arguments or quotes, PATH holding any subset of `code`, `zed`, `subl` as `.exe`, `.cmd` or plain files) against a reference written as a plain list of the steps of 50.1; at most one result, and the same environment always gives the same result.
     - **Validates: Requirements 50.1, 50.2, 50.4**
 
-  - [ ] 6.11 [Backend] Launch the resolved application with one argument and no shell
+  - [x] 6.11 [Backend] Launch the resolved application with one argument and no shell
     - `crates/app/src/open_with.rs`: `pub trait Launcher: Send + Sync { fn start(&self, program: &Path, argument: &OsStr) -> Result<(), LaunchError>; }` and `LaunchError { Unsafe, Io { kind } }`. The real launcher uses `tokio::process::Command::new(program).arg(argument)` with null stdin, stdout and stderr, no environment changes, and a detached task that awaits the child; on Windows `CREATE_NO_WINDOW`; an `InvalidInput` from the standard library's `.cmd` escaping becomes `LaunchError::Unsafe`. Nothing builds a command string or a `cmd /c` line. Enable tokio's `process` feature for `app` if it is not on (re-check the version in `Cargo.toml`).
     - `command.rs`: `Command::OpenWith { program, argument }` on the Async_Runtime and `Reply::OpenedWith { result }`. `crates/app/src/update/opener.rs`: `open_with_requested(state, plugin, id, role) -> OpenWithDecision { NoApp, Confirm { plugin_name, entry_name, display, program }, Open(Vec<Command>) }`: recheck the session, `Runtime::resolve_id` to a `VfsPath`, the Opener's native-path conversion with the `\\?\` prefix removed for drive paths, `resolve`, and `AppState::confirmed_roles: HashSet<(PluginId, Role)>` (process lifetime, never saved, PD-29); `confirm_open_with(state, plugin, id, role, open: bool)` records the pair and launches on `true`.
     - `RenderCtx.roles: &dyn RoleLookup` with `fn label(&self, role) -> Option<&str>`, filled from the last resolution, and an empty implementation for tests (non-widget code in `view-host/src/template/mod.rs`).
     - E2E tests in `crates/app/tests/e2e/` with the recording `Launcher` and a fake `RoleEnv`: no application starts nothing and returns `NoApp`; the first press returns `Confirm`, a cancelled confirmation starts nothing, a confirmed one starts once with the entry's native path as the only argument; a second press of the same pair starts directly.
     - _Requirements: 49.4, 49.5, 49.6, 49.7, 49.9_
 
-  - [ ] 6.12 [Backend] Write the property test for the process start
+  - [x] 6.12 [Backend] Write the property test for the process start
     - **Property 36: open_with starts at most the resolved application, with exactly one argument and no shell**
     - New `crates/app/tests/e2e/prop_open_with.rs` with the Shell harness (no Fake_Model), the recording `Launcher` and a fake `RoleEnv`: generated sequences of deliveries and dialog answers, including ids of ended sessions, unknown and Location ids, hidden ids with the toggle off, crafted `host.open_with` tables with unknown Roles or extra keys, and entry paths containing spaces, quotes, `;`, `&`, `|`, `$`, `%`, `^` and newlines; at most one start per delivery, each the Resolved_Application after a confirmation for that plugin and Role, with one argument equal to the entry's native path.
     - **Validates: Requirements 49.2, 49.3, 49.5, 49.6, 49.8, 49.9**
@@ -949,7 +949,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Verify the `Code.exe` assumption of DD-36 on the Windows_Machine with `node tests/windows/windows-test.mjs run -- …` inside `D:\Projects`: where `code.cmd` is on PATH, confirm that `<install>\bin\code.cmd` has `<install>\Code.exe` beside the `bin` folder, and that `Code.exe <path>` opens the path. Record the observed result in the commit message and report it. If the layout differs, remove the mapping from `resolve` so the `.cmd` path with the standard library's escaping is used, and update the unit test of task 6.9.
     - _Requirements: 49.6_
 
-  - [ ] 6.14 [Backend] Give the Projects_Example its button column and document `action.open_with`
+  - [x] 6.14 [Backend] Give the Projects_Example its button column and document `action.open_with`
     - `crates/app/starters/projects/views/projects.lua`: replace the plain-text placeholder of task 5.21 with `{ label = "", button = { label = "Open in editor", open_with = "editor" } }`. `crates/app/tests/projects_example.rs`: the Starter loads without diagnostics and `row_button_action` for a project row builds `OpenWith { id: <that folder>, role: Editor }`.
     - `crates/ai-host/instructions/reference/actions.md`: `action.open_with(id, role)` with the Role `editor`, the same-render and user-press rules, the confirmation per plugin and Role, and the one-argument launch; `templates` gains the Row_Button_Column with `open_with`, `open_uri` and `open`; the `examples` topic gains a table with a button column, covered by the example test of task 1.44. `plugin-summary.md` stays within 8 KiB.
     - _Requirements: 8.4, 8.7, 48.2, 48.10, 49.1, 49.10_

@@ -4,6 +4,7 @@
 //! one of Requirement 16.9, and [`decide`] is the pure form the property test
 //! drives.
 
+use engine_core::EntryKind;
 use view_model::action::{Action, ActionRoute, HostAction};
 
 use crate::convert::action::ACTION_SIZE_LIMIT;
@@ -55,6 +56,8 @@ pub enum DropReason {
     UnknownEntry,
     /// A host action named a hidden entry while the toggle was off.
     HiddenEntry,
+    /// `host.open_with` named something other than a file or folder.
+    NotFileOrFolder,
     /// The view defines no `update`.
     NoUpdate,
     /// Data_Withheld holds.
@@ -69,6 +72,7 @@ pub(crate) struct DeliveryInput<'a> {
     pub(crate) size: usize,
     pub(crate) route: &'a ActionRoute,
     pub(crate) in_session: bool,
+    pub(crate) entry_is_file_or_folder: bool,
     pub(crate) has_update: bool,
     pub(crate) withheld: bool,
 }
@@ -81,8 +85,11 @@ pub(crate) enum Decision {
     TooLarge,
     HostOpen,
     HostSelect,
+    HostOpenUri,
+    HostOpenWith,
     Rejected,
     UnknownEntry,
+    NotFileOrFolder,
     NoUpdate,
     Withheld,
     Update,
@@ -111,6 +118,16 @@ pub(crate) fn decide(input: &DeliveryInput<'_>) -> Decision {
             }
         }
         ActionRoute::Host(HostAction::Select { .. }) => Decision::HostSelect,
+        ActionRoute::Host(HostAction::OpenUri { .. }) => Decision::HostOpenUri,
+        ActionRoute::Host(HostAction::OpenWith { .. }) => {
+            if !input.in_session {
+                Decision::UnknownEntry
+            } else if !input.entry_is_file_or_folder {
+                Decision::NotFileOrFolder
+            } else {
+                Decision::HostOpenWith
+            }
+        }
         ActionRoute::Rejected { .. } => Decision::Rejected,
         ActionRoute::Plugin => {
             if input.withheld {
@@ -153,6 +170,12 @@ impl Runtime {
                 "no Location_Session is open",
             )
         })?;
+        let plugin = self.active_plugin_id().ok_or_else(|| {
+            protocol(
+                &crate::manifest::PluginId::from_validated("runtime".to_owned()),
+                "no active plugin",
+            )
+        })?;
 
         let size = crate::convert::action::action_size(&action);
         let route = action.route();
@@ -163,6 +186,9 @@ impl Runtime {
             ActionRoute::Host(HostAction::Select { ids }) => ids
                 .iter()
                 .any(|id| self.hidden_id(&SessionId::from(id.clone()))),
+            ActionRoute::Host(HostAction::OpenWith { id, .. }) => {
+                self.hidden_id(&SessionId::from(id.clone()))
+            }
             _ => false,
         };
         if hidden {
@@ -182,6 +208,15 @@ impl Runtime {
             ActionRoute::Host(HostAction::Open { id }) => {
                 self.session_contains_id(&SessionId::from(id.clone()))
             }
+            ActionRoute::Host(HostAction::OpenWith { id, .. }) => {
+                self.session_contains_id(&SessionId::from(id.clone()))
+            }
+            _ => false,
+        };
+        let entry_is_file_or_folder = match &route {
+            ActionRoute::Host(HostAction::OpenWith { id, .. }) => self
+                .resolve_id(&SessionId::from(id.clone()))
+                .is_some_and(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Directory)),
             _ => false,
         };
         let has_update = self
@@ -197,6 +232,7 @@ impl Runtime {
             size,
             route: &route,
             in_session,
+            entry_is_file_or_folder,
             has_update,
             withheld: self.location.withheld,
         };
@@ -245,6 +281,35 @@ impl Runtime {
                     events,
                 })
             }
+            Decision::HostOpenUri => {
+                let ActionRoute::Host(HostAction::OpenUri { uri }) = &route else {
+                    unreachable!("decide returned HostOpenUri");
+                };
+                Ok(Delivery {
+                    outcome: ActionOutcome::Host,
+                    events: vec![LocationEvent::OpenUriRequested {
+                        session: session_id,
+                        instance,
+                        plugin: plugin.clone(),
+                        uri: uri.clone(),
+                    }],
+                })
+            }
+            Decision::HostOpenWith => {
+                let ActionRoute::Host(HostAction::OpenWith { id, role }) = &route else {
+                    unreachable!("decide returned HostOpenWith");
+                };
+                Ok(Delivery {
+                    outcome: ActionOutcome::Host,
+                    events: vec![LocationEvent::OpenWithRequested {
+                        session: session_id,
+                        instance,
+                        plugin: plugin.clone(),
+                        id: SessionId::from(id.clone()),
+                        role: *role,
+                    }],
+                })
+            }
             Decision::Rejected => {
                 let ActionRoute::Rejected { reason } = &route else {
                     unreachable!("decide returned Rejected");
@@ -260,10 +325,20 @@ impl Runtime {
             Decision::UnknownEntry => {
                 self.warn_action(
                     &action,
-                    "`host.open` names no entry in this location".to_owned(),
+                    "the action names no entry in this location".to_owned(),
                 );
                 Ok(Delivery {
                     outcome: ActionOutcome::Dropped(DropReason::UnknownEntry),
+                    events: Vec::new(),
+                })
+            }
+            Decision::NotFileOrFolder => {
+                self.warn_action(
+                    &action,
+                    "`host.open_with` names something other than a file or folder".to_owned(),
+                );
+                Ok(Delivery {
+                    outcome: ActionOutcome::Dropped(DropReason::NotFileOrFolder),
                     events: Vec::new(),
                 })
             }
@@ -363,6 +438,7 @@ mod tests {
             size,
             route,
             in_session,
+            entry_is_file_or_folder: true,
             has_update,
             withheld,
         }

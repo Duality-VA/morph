@@ -11,6 +11,7 @@ use driver::HeadlessDriver;
 pub mod demo;
 pub mod driver;
 pub mod fixtures;
+pub mod launcher;
 pub mod opener;
 pub mod recording_vfs;
 pub mod scenario;

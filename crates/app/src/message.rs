@@ -374,6 +374,16 @@ pub enum Reply {
         /// Whether the platform opened it.
         result: std::result::Result<(), crate::opener_impl::OpenError>,
     },
+    /// A Uri_Action was handed to its platform handler.
+    UriOpened {
+        /// Whether the platform opened it.
+        result: std::result::Result<(), crate::opener_impl::OpenError>,
+    },
+    /// The resolved application was started.
+    OpenedWith {
+        /// Whether it started.
+        result: std::result::Result<(), crate::open_with::LaunchError>,
+    },
     /// A Command task panicked or was cancelled.
     CommandFailed {
         /// What failed, for the diagnostic.

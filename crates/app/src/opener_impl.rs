@@ -58,6 +58,21 @@ pub trait Opener: Send + Sync {
     fn open_url(&self, url: &str) -> Result<(), OpenError> {
         opener::open_browser(url).map_err(|error| OpenError::new(error.to_string()))
     }
+
+    /// Opens one checked URI with the platform's handler for its scheme.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OpenError`] when the platform has no handler or it failed.
+    fn open_uri(&self, uri: &crate::uri::CheckedUri) -> Result<(), OpenError> {
+        match uri.scheme() {
+            crate::uri::Scheme::Http | crate::uri::Scheme::Https => {
+                opener::open_browser(uri.as_str())
+            }
+            crate::uri::Scheme::Steam => opener::open(uri.as_str()),
+        }
+        .map_err(|error| OpenError::new(error.to_string()))
+    }
 }
 
 /// The default implementation over the `opener` crate (OD1).

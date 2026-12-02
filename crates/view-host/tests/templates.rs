@@ -43,6 +43,7 @@ fn ctx<'a>(assets: &'a Assets, density: Density) -> RenderCtx<'a> {
         now_ms: 0,
         scraping: false,
         thumbs: &view_host::template::NO_THUMBS,
+        roles: &view_host::template::NoRoles,
     }
 }
 

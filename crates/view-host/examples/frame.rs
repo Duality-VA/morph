@@ -1065,6 +1065,7 @@ impl Example {
             now_ms: 0,
             scraping: false,
             thumbs: &view_host::template::NO_THUMBS,
+            roles: &view_host::template::NoRoles,
         };
         let state = self.template_state.as_ref();
         let selection = &self.selection;

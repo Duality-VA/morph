@@ -15,6 +15,19 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/render/basic")
 }
 
+fn host_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/actions/host-actions")
+}
+
+fn start_host() -> (Runtime, Responses) {
+    Runtime::start(RuntimeConfig {
+        plugin_roots: vec![host_fixture()],
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        ..RuntimeConfig::default()
+    })
+}
+
 fn start() -> (Runtime, Responses) {
     Runtime::start(RuntimeConfig {
         plugin_roots: vec![fixture()],
@@ -142,6 +155,169 @@ fn padded(size: usize) -> Action {
         ActionValue::String("x".repeat(size - 8)),
     );
     Action::new(fields).expect("action")
+}
+
+fn host_action(action_type: &str, pairs: &[(&str, &str)]) -> Action {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        ActionKey::Name("type".to_owned()),
+        ActionValue::String(action_type.to_owned()),
+    );
+    for (key, value) in pairs {
+        fields.insert(
+            ActionKey::Name((*key).to_owned()),
+            ActionValue::String((*value).to_owned()),
+        );
+    }
+    Action::new(fields).expect("action")
+}
+
+fn button_actions(node: &view_model::node::ViewNode, out: &mut Vec<String>) {
+    use view_model::node::ViewNode;
+    match node {
+        ViewNode::Button {
+            on_press: Some(action),
+            ..
+        } => {
+            out.push(format!("{}:{:?}", action.action_type(), action.route()));
+        }
+        ViewNode::Column(layout) | ViewNode::Row(layout) => {
+            for child in &layout.children {
+                button_actions(child, out);
+            }
+        }
+        ViewNode::Container { child, .. } | ViewNode::Scrollable { child, .. } => {
+            button_actions(child, out);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn only_host_actions_issued_in_the_same_render_are_kept() {
+    let (mut runtime, mut responses) = start_host();
+    open(&mut runtime, &["e1"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let rendered = events
+        .iter()
+        .find_map(|event| match event {
+            LocationEvent::Rendered(view) => Some(view),
+            _ => None,
+        })
+        .expect("a rendered view");
+    let mut actions = Vec::new();
+    button_actions(&rendered.node, &mut actions);
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.starts_with("host.open_uri")),
+        "the same-render URI action was dropped: {actions:?}"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.starts_with("host.open_with")),
+        "the same-render Open_With action was dropped: {actions:?}"
+    );
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| action.starts_with("host.open_uri")
+                || action.starts_with("host.open_with"))
+            .count(),
+        2,
+        "a hand-built or stale host action was kept: {actions:?}"
+    );
+
+    let plugin = runtime.plugins()[0].id.clone();
+    let diagnostics = runtime.diagnostics(&plugin).expect("diagnostics");
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("host.open_uri must come from action.open_uri in the same render")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("host.open_with must come from action.open_with in the same render")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn a_pressed_uri_action_reaches_the_caller() {
+    let (mut runtime, mut responses) = start_host();
+    open(&mut runtime, &["e1"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let delivery = runtime
+        .deliver_action(
+            instance,
+            render_id,
+            host_action("host.open_uri", &[("uri", "https://example.org/x")]),
+        )
+        .expect("delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::Host);
+    let uri = delivery
+        .events
+        .iter()
+        .find_map(|event| match event {
+            LocationEvent::OpenUriRequested { uri, .. } => Some(uri.clone()),
+            _ => None,
+        })
+        .expect("a URI request");
+    assert_eq!(uri, "https://example.org/x");
+}
+
+#[test]
+fn a_pressed_open_with_action_names_the_entry_and_role() {
+    let (mut runtime, mut responses) = start_host();
+    open(&mut runtime, &["e1"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let id = entry_ids(&runtime).remove(0);
+    let delivery = runtime
+        .deliver_action(
+            instance,
+            render_id,
+            host_action("host.open_with", &[("id", id.as_str()), ("role", "editor")]),
+        )
+        .expect("delivery");
+    assert_eq!(delivery.outcome, ActionOutcome::Host);
+    let (requested, role) = delivery
+        .events
+        .iter()
+        .find_map(|event| match event {
+            LocationEvent::OpenWithRequested { id, role, .. } => Some((id.clone(), *role)),
+            _ => None,
+        })
+        .expect("an Open_With request");
+    assert_eq!(requested, id);
+    assert_eq!(role, view_model::action::Role::Editor);
+}
+
+#[test]
+fn an_open_with_for_an_unknown_entry_is_dropped() {
+    let (mut runtime, mut responses) = start_host();
+    open(&mut runtime, &["e1"]);
+    let events = pump(&mut runtime, &mut responses, Duration::from_secs(10));
+    let (instance, render_id) = first_rendered(&events);
+    let delivery = runtime
+        .deliver_action(
+            instance,
+            render_id,
+            host_action(
+                "host.open_with",
+                &[("id", "never-issued"), ("role", "editor")],
+            ),
+        )
+        .expect("delivery");
+    assert_eq!(
+        delivery.outcome,
+        ActionOutcome::Dropped(DropReason::UnknownEntry)
+    );
+    assert!(delivery.events.is_empty());
 }
 
 #[test]

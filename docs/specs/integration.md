@@ -239,6 +239,13 @@ lives in `engine-core`.
 
 ---
 
+Opening a Uri_Action runs the Shell's allowlist check, then the Opener on the
+blocking pool. Opening with a role resolves the editor through the Role_Resolver
+(reading the `[open_with] editor` setting, `$VISUAL`/`$EDITOR` and PATH), then
+starts exactly one process with the entry's native path as its only argument;
+the start runs through the Launcher on the Async_Runtime and never builds a
+shell command line.
+
 ## 8. Settings storage
 
 `crates/app/src/settings.rs` holds the serde model, and `update/settings.rs`

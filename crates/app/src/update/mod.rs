@@ -250,6 +250,8 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantRemember(_)
         | Reply::AssistantChanged { .. }
         | Reply::UrlOpened { .. }) => crate::assistant::update::reply(state, reply),
+        Reply::UriOpened { result } => crate::update::opener::uri_opened(state, result),
+        Reply::OpenedWith { result } => crate::update::opener::opened_with(state, result),
         Reply::CommandFailed { what } => {
             if let Some(plugin) = state.plugin.as_ref() {
                 plugin.record_runtime_diagnostic(Severity::Error, format!("{what} failed"));

@@ -40,6 +40,12 @@ ui.table {
   rules read `from`, and `default = { text = ..., tone = ... }` is shown when no
   rule matches. `sort = { by = "computed.<key>" }` sorts by rule index, then by
   the `from` value.
+- A column with `button` instead of `field` draws one button per row:
+  `{ label = "Open in editor", button = { label = "Open in editor", open_with = "editor" } }`,
+  `button = { label = "Launch", open_uri = "fields.uri" }`, or
+  `button = { label = "Open", open = true }`. Exactly one action key is
+  required. A press carries no action data: the host builds it from the column
+  and that row's entry.
 
 <!-- limit: view.rules_per_column -->8
 <!-- limit: view.one_of_values -->16

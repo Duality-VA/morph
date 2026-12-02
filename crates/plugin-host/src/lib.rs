@@ -141,6 +141,8 @@ pub const HOST_API_NAMES: &[&str] = &[
     "ui.image",
     "action.open",
     "action.select",
+    "action.open_uri",
+    "action.open_with",
     "fmt.size",
     "fmt.date",
     "fmt.relative",

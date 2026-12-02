@@ -436,6 +436,7 @@ fn scroll_frame_median() -> Duration {
         captures_input: false,
         now_ms: 0,
         scraping: false,
+        roles: &view_host::template::NoRoles,
     };
     let identity = |message: TemplateMessage| message;
     let mut renderer = block_on(Renderer::new(

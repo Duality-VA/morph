@@ -127,6 +127,39 @@ impl Action {
                     reason: format!("action `{action_type}` needs a string `id`"),
                 },
             },
+            "open_uri" => match self.fields.get(&ActionKey::Name("uri".to_owned())) {
+                Some(ActionValue::String(uri)) => {
+                    ActionRoute::Host(HostAction::OpenUri { uri: uri.clone() })
+                }
+                _ => ActionRoute::Rejected {
+                    reason: format!("action `{action_type}` needs a string `uri`"),
+                },
+            },
+            "open_with" => {
+                let Some(ActionValue::String(id)) =
+                    self.fields.get(&ActionKey::Name("id".to_owned()))
+                else {
+                    return ActionRoute::Rejected {
+                        reason: format!("action `{action_type}` needs a string `id`"),
+                    };
+                };
+                let Some(ActionValue::String(role)) =
+                    self.fields.get(&ActionKey::Name("role".to_owned()))
+                else {
+                    return ActionRoute::Rejected {
+                        reason: format!("action `{action_type}` needs a string `role`"),
+                    };
+                };
+                let Some(role) = Role::parse(role) else {
+                    return ActionRoute::Rejected {
+                        reason: format!("action `{action_type}` names an unknown role `{role}`"),
+                    };
+                };
+                ActionRoute::Host(HostAction::OpenWith {
+                    id: SessionId::new(id.clone()),
+                    role,
+                })
+            }
             "select" => {
                 let Some(ActionValue::Table(table)) =
                     self.fields.get(&ActionKey::Name("ids".to_owned()))
@@ -184,6 +217,44 @@ pub enum HostAction {
         /// The session ids, in table order.
         ids: Vec<SessionId>,
     },
+    /// Open one URI through the platform's handler (Requirement 37).
+    OpenUri {
+        /// The URI the plugin built with `action.open_uri`.
+        uri: String,
+    },
+    /// Open one entry with the user's application for a role (Requirement 49).
+    OpenWith {
+        /// The entry's session id.
+        id: SessionId,
+        /// The role the user's application fills.
+        role: Role,
+    },
+}
+
+/// The application roles an Open_With_Action may name (Requirement 49).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// The user's editor.
+    Editor,
+}
+
+impl Role {
+    /// The Role's manifest and action spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Editor => "editor",
+        }
+    }
+
+    /// Parses the action spelling, case-sensitively.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "editor" => Some(Self::Editor),
+            _ => None,
+        }
+    }
 }
 
 /// An action that cannot be constructed.
@@ -206,6 +277,23 @@ mod tests {
             ActionValue::String(action_type.to_owned()),
         );
         fields
+    }
+
+    #[test]
+    fn open_with_rejects_an_unknown_role() {
+        let mut fields = fields("host.open_with");
+        fields.insert(
+            ActionKey::Name("id".to_owned()),
+            ActionValue::String("e1".to_owned()),
+        );
+        fields.insert(
+            ActionKey::Name("role".to_owned()),
+            ActionValue::String("terminal".to_owned()),
+        );
+        let action = Action::new(fields).expect("action");
+        assert!(matches!(action.route(), ActionRoute::Rejected { .. }));
+        assert_eq!(Role::parse("terminal"), None);
+        assert_eq!(Role::parse("editor"), Some(Role::Editor));
     }
 
     #[test]

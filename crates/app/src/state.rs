@@ -338,6 +338,14 @@ pub struct AssistantState {
     pub project: crate::assistant::project::ProjectState,
 }
 
+impl view_host::template::RoleLookup for AppState {
+    fn label(&self, role: view_model::action::Role) -> Option<&str> {
+        self.resolved_roles
+            .get(&role)
+            .map(|app| app.display.as_str())
+    }
+}
+
 /// The one value the `Update_Function` owns.
 ///
 /// Every field is plain data except `plugin`, which owns the Plugin_Runtime so
@@ -414,6 +422,17 @@ pub struct AppState {
     pub grants: plugin_host::GrantSet,
     /// `ui.image` ids already reported for one view instance and render.
     pub thumb_warnings: std::collections::HashSet<(ViewInstanceId, u64, String)>,
+    /// The allowed Uri_Action schemes the user confirmed per plugin
+    /// (Requirement 37.5). Lives for the app process and is never saved.
+    pub confirmed_uris: std::collections::HashSet<(plugin_host::PluginId, crate::uri::Scheme)>,
+    /// The Open_With Roles the user confirmed per plugin (Requirement 49.5).
+    pub confirmed_roles:
+        std::collections::HashSet<(plugin_host::PluginId, view_model::action::Role)>,
+    /// The Role_Resolver's environment, with its per-session PATH cache.
+    pub role_env: std::sync::Arc<dyn crate::open_with::RoleEnv>,
+    /// The last resolution of each Role, for the Open_With tooltips.
+    pub resolved_roles:
+        std::collections::HashMap<view_model::action::Role, crate::open_with::ResolvedApp>,
     /// The Places and the paths they navigate to.
     pub places: Vec<(Place, VfsPath)>,
     /// Whether `roots()` has answered, so the Places exist (Requirement 6.1).
@@ -484,6 +503,10 @@ impl AppState {
             thumbs: crate::thumbs::Thumbnails::default(),
             grants: plugin_host::GrantSet::new(),
             thumb_warnings: std::collections::HashSet::new(),
+            confirmed_uris: std::collections::HashSet::new(),
+            confirmed_roles: std::collections::HashSet::new(),
+            role_env: std::sync::Arc::new(crate::open_with::SystemRoleEnv::new(None)),
+            resolved_roles: std::collections::HashMap::new(),
             places: Vec::new(),
             roots_ready: false,
             startup: None,

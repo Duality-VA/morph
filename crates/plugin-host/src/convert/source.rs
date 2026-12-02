@@ -54,6 +54,11 @@ pub(crate) trait Source: Clone {
     fn index(&self, index: i64) -> Result<Self, ReadError>;
     /// Raw iteration, keys only.
     fn keys(&self) -> Result<Vec<KeyShape>, ReadError>;
+    /// The identity the same-render Host_Action rule checks (Requirements
+    /// 37.2, 49.2), when the source has one.
+    fn identity(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// A [`Source`] over a real `mlua::Value`.
@@ -107,6 +112,10 @@ impl Source for MluaSource {
             .raw_get::<Value>(index)
             .map(Self::new)
             .map_err(|error| ReadError(error.to_string()))
+    }
+
+    fn identity(&self) -> Option<usize> {
+        self.table().map(|table| table.to_pointer() as usize)
     }
 
     fn keys(&self) -> Result<Vec<KeyShape>, ReadError> {
@@ -257,6 +266,10 @@ impl OwnedSource {
 }
 
 impl Source for OwnedSource {
+    fn identity(&self) -> Option<usize> {
+        Some(Rc::as_ptr(&self.0) as usize)
+    }
+
     fn shape(&self) -> Shape<'_, Self> {
         match &self.0.value {
             OwnedValue::Nil => Shape::Nil,

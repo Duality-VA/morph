@@ -127,6 +127,28 @@ pub struct ColumnSpec {
     pub folders: FolderCell,
     /// The computed-column definition.
     pub computed: Option<ComputedSpec>,
+    /// A row button column (Requirement 49.10).
+    pub button: Option<RowButton>,
+}
+
+/// One button column: a label and exactly one action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowButton {
+    /// The button's label.
+    pub label: String,
+    /// What a press does.
+    pub action: RowAction,
+}
+
+/// What a row button does, built by the host from the column and the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowAction {
+    /// Open the row's entry with the application for a Role.
+    OpenWith(crate::action::Role),
+    /// Open the URI held by one field of the row.
+    OpenUri(FieldRef),
+    /// Open the row's entry.
+    Open,
 }
 
 impl ColumnSpec {
@@ -142,6 +164,7 @@ impl ColumnSpec {
             visible: true,
             folders: FolderCell::Default,
             computed: None,
+            button: None,
         }
     }
 }

@@ -6,7 +6,7 @@
 //! `log`, `host`, and the restricted `require`. The `fs`, `ui`, `action`, and
 //! `fmt` namespaces arrive with MOR-20/21.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,6 +34,10 @@ pub(crate) struct SandboxContext {
     /// The Permissions in effect. No Lua function reads or writes this cell;
     /// Lua only observes its effect through `fs` results (DD-27).
     pub(crate) permissions: Rc<std::cell::RefCell<crate::permissions::PermissionSet>>,
+    /// The Host_Action tables `action.open_uri` and `action.open_with` built in
+    /// the current `render`. The converter accepts only these (Requirements
+    /// 37.2, 49.2).
+    pub(crate) issued_host_actions: Rc<RefCell<HashSet<usize>>>,
     pub(crate) zone: Option<Arc<dyn view_model::format::ZoneOffsets + Send + Sync>>,
     pub(crate) test_hooks: bool,
 }

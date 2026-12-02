@@ -1128,6 +1128,49 @@ impl Runtime {
         })
     }
 
+    /// Builds the action of one Row_Button_Column press from the current
+    /// Definition and the pressed row's entry id (Requirement 49.11).
+    pub fn row_button_action(
+        &self,
+        instance: crate::instance::ViewInstanceId,
+        render_id: crate::protocol::Seq,
+        column: usize,
+        entry: &crate::session::SessionId,
+    ) -> Option<view_model::action::HostAction> {
+        let state = self.location.instance.as_ref()?;
+        if state.id != instance || state.render.last_reported != Some(render_id) {
+            return None;
+        }
+        let spec = match state.last_node.as_ref()? {
+            view_model::node::ViewNode::Table(spec) | view_model::node::ViewNode::Tree(spec) => {
+                spec
+            }
+            _ => return None,
+        };
+        let button = spec.columns.get(column)?.button.as_ref()?;
+        let id = view_model::action::SessionId::from(entry.clone());
+        match &button.action {
+            view_model::template::RowAction::OpenWith(role) => {
+                Some(view_model::action::HostAction::OpenWith { id, role: *role })
+            }
+            view_model::template::RowAction::Open => {
+                Some(view_model::action::HostAction::Open { id })
+            }
+            view_model::template::RowAction::OpenUri(field) => {
+                let view_model::field::FieldRef::Scraped(name) = field else {
+                    return None;
+                };
+                let value = state.fields.get(entry)?.get(name)?;
+                match value {
+                    crate::scrape::ScrapedValue::Text(uri) => {
+                        Some(view_model::action::HostAction::OpenUri { uri: uri.clone() })
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
     /// Every registered view, sorted by address.
     pub fn views(&self) -> Vec<crate::view::ViewInfo> {
         let views = self
