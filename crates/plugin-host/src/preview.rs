@@ -693,5 +693,6 @@ fn text_of(value: &ScrapedValue) -> String {
         ScrapedValue::Number(number) => number.to_string(),
         ScrapedValue::Bool(value) => value.to_string(),
         ScrapedValue::List(items) => items.join(", "),
+        ScrapedValue::File(id) => id.as_str().to_owned(),
     }
 }

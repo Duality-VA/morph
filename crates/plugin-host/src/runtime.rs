@@ -50,6 +50,26 @@ pub struct FsAccess {
     pub handle: tokio::runtime::Handle,
 }
 
+/// What one Session_Id names, read without a filesystem call.
+///
+/// The Shell builds a thumbnail key and a `file` column from this, so the
+/// facts a listing already has travel with the id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedId {
+    /// The entry's path.
+    pub path: engine_core::VfsPath,
+    /// The engine entry id.
+    pub entry: engine_core::EntryId,
+    /// The engine kind.
+    pub kind: engine_core::EntryKind,
+    /// The file size in bytes, for a file.
+    pub bytes: Option<u64>,
+    /// The modification time in epoch milliseconds.
+    pub modified: Option<i64>,
+    /// The display name.
+    pub name: String,
+}
+
 impl std::fmt::Debug for FsAccess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FsAccess")
@@ -1014,6 +1034,30 @@ impl Runtime {
             .unwrap_or_default();
         all.sort_by(|left, right| left.address.cmp(&right.address));
         all
+    }
+
+    /// What one Session_Id of the open Location_Session names.
+    ///
+    /// Pure: it reads the id table and makes no filesystem call. `None` for an
+    /// unknown or ended id, and for the Location itself, which has no entry.
+    pub fn resolve_id(&self, id: &crate::session::SessionId) -> Option<ResolvedId> {
+        let ids = self
+            .shared
+            .ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let record = ids.lookup(id)?;
+        let crate::session::IdKind::Entry(kind) = record.kind else {
+            return None;
+        };
+        Some(ResolvedId {
+            path: record.path.clone(),
+            entry: record.entry.clone()?,
+            kind,
+            bytes: record.bytes,
+            modified: record.modified,
+            name: record.name.clone(),
+        })
     }
 
     /// Every registered view, sorted by address.

@@ -466,7 +466,7 @@ impl Runtime {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for entry in page.entries {
-                    let id = ids.entry_id(&entry.id, entry.path.clone(), entry.kind, 1);
+                    let id = ids.entry_id(&entry, 1);
                     session.model.upsert(id, entry);
                 }
             }
@@ -529,6 +529,18 @@ impl Runtime {
         // Delete-on-death: everything filed under an id that died — a Removed
         // entry, or the old id of a Renamed one — goes with it, so no child id
         // outlives the folder that issued it.
+        {
+            let mut ids = self
+                .shared
+                .ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in &dead {
+                if let Some(path) = ids.lookup(id).map(|record| record.path.clone()) {
+                    ids.forget_below(&path);
+                }
+            }
+        }
         for dir in &dead {
             let expanded = self
                 .location
@@ -546,7 +558,7 @@ impl Runtime {
                 .ids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry_id(&entry.id, entry.path.clone(), entry.kind, 1);
+                .entry_id(entry, 1);
             if let Some(state) = self.location.instance.as_mut()
                 && let Some(job) = state.scrape.as_mut()
             {
@@ -601,7 +613,7 @@ impl Runtime {
                 .entries
                 .into_iter()
                 .map(|entry| {
-                    let id = ids.entry_id(&entry.id, entry.path.clone(), entry.kind, depth);
+                    let id = ids.entry_id(&entry, depth);
                     (id, entry)
                 })
                 .collect();
@@ -1684,13 +1696,12 @@ impl Runtime {
                 };
                 if let Some(fields) = settled {
                     if let (Some(spec), Some(view)) = (spec.as_ref(), view.as_ref()) {
-                        let engine = self
+                        let ids = self
                             .shared
                             .ids
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .engine_id(&result.id)
-                            .cloned();
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let engine = ids.engine_id(&result.id).cloned();
                         if let Some(engine) = engine {
                             let key = crate::scrape::cache::CacheKey::new(
                                 view.clone(),
@@ -1699,7 +1710,7 @@ impl Runtime {
                                 result.record.modified,
                                 spec,
                             );
-                            self.scrape_cache.store(key, fields.clone());
+                            self.scrape_cache.store(key, fields, &ids);
                         }
                     }
                     if result.in_data {
@@ -1938,7 +1949,7 @@ impl Runtime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&view)
                 .cloned();
-            let ids = self
+            let mut ids = self
                 .shared
                 .ids
                 .lock()
@@ -1950,15 +1961,16 @@ impl Runtime {
                 |id| records.get(id).cloned(),
                 |id, record| {
                     let spec = spec.as_ref()?;
-                    let engine = ids.engine_id(id)?;
+                    let scraped = ids.lookup(id)?.path.clone();
+                    let engine = ids.engine_id(id)?.clone();
                     let key = crate::scrape::cache::CacheKey::new(
                         view.clone(),
-                        engine.clone(),
+                        engine,
                         record.size,
                         record.modified,
                         spec,
                     );
-                    cache.get(&key)
+                    cache.get(&key, &mut ids, &scraped)
                 },
             );
             (id, job.consecutive_failures(), runs_left, items)

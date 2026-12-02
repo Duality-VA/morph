@@ -484,6 +484,238 @@ fn a_missing_fs_function_raises() {
     assert!(error.to_string().contains("fs.not_a_function"), "{error}");
 }
 
+fn find(
+    runtime: &Runtime,
+    plugin: &PluginId,
+    dir: &SessionId,
+    pattern: &str,
+    pairs: &[(&str, TestValue)],
+) -> TestValue {
+    call(
+        runtime,
+        plugin,
+        Phase::Update,
+        "find",
+        &[
+            string_arg(dir.as_str()),
+            string_arg(pattern),
+            options(pairs),
+        ],
+    )
+}
+
+fn found_names(value: &TestValue) -> Vec<String> {
+    entries_of(value)
+        .iter()
+        .map(|(_, entry)| text(field(entry, "name").expect("name")))
+        .collect()
+}
+
+fn found_partial(value: &TestValue) -> bool {
+    let value = value_of(value).expect("find value");
+    match field(value, "partial") {
+        Some(TestValue::Bool(partial)) => *partial,
+        other => panic!("not a boolean: {other:?}"),
+    }
+}
+
+fn location_id(data: &TestValue) -> SessionId {
+    let location = field(data, "location").expect("location");
+    SessionId::new(text(field(location, "id").expect("location id")))
+}
+
+fn find_platform() -> FakePlatform {
+    FakePlatform::builder()
+        .dir("root")
+        .dir("root/game10")
+        .file("root/game10/poster.png", b"ten")
+        .dir("root/game2")
+        .file("root/game2/poster.png", b"two")
+        .file("root/game2/info.json", b"{}")
+        .dir("root/game1/sub")
+        .file("root/game1/sub/poster.png", b"one")
+        .dir("root/.secret")
+        .file("root/.secret/poster.png", b"hidden")
+        .hidden("root/.secret")
+        .symlink("root/linkdir", "root/game2")
+        .file("root/notes.txt", b"notes")
+        .build()
+}
+
+#[test]
+fn find_walks_breadth_first_sorts_by_path_and_cuts_at_the_limit() {
+    let harness = Harness::fake(find_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime.add_page(page(location, Vec::new())).expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let root = location_id(&data(&runtime, &plugin));
+
+    let shallow = find(
+        &runtime,
+        &plugin,
+        &root,
+        "poster.*",
+        &[("max_depth", TestValue::Integer(2))],
+    );
+    assert!(code(&shallow).is_none(), "{shallow:?}");
+    assert_eq!(found_names(&shallow), ["poster.png", "poster.png"]);
+    assert!(!found_partial(&shallow));
+
+    let deep = find(
+        &runtime,
+        &plugin,
+        &root,
+        "poster.*",
+        &[("max_depth", TestValue::Integer(3))],
+    );
+    assert_eq!(
+        found_names(&deep),
+        ["poster.png", "poster.png", "poster.png"],
+        "natural order by path"
+    );
+    let paths: Vec<String> = entries_of(&deep)
+        .iter()
+        .map(|(_, entry)| text(field(entry, "name").expect("name")))
+        .collect();
+    assert_eq!(paths, ["poster.png", "poster.png", "poster.png"]);
+    let ids: Vec<String> = entries_of(&deep)
+        .iter()
+        .map(|(_, entry)| text(field(entry, "id").expect("id")))
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    // The first is game1/sub/poster.png, then game2, then game10.
+    let mut contents = Vec::new();
+    for id in &ids {
+        let read = call(&runtime, &plugin, Phase::Update, "read", &[string_arg(id)]);
+        assert!(code(&read).is_none(), "a find id is readable: {read:?}");
+        contents.push(text(field(&read, "bytes").expect("bytes")));
+    }
+    assert_eq!(contents, ["one", "two", "ten"]);
+
+    let resolved = runtime
+        .resolve_id(&SessionId::new(&ids[0]))
+        .expect("a find id resolves without a Vfs call");
+    assert_eq!(resolved.name, "poster.png");
+    assert_eq!(resolved.bytes, Some(3));
+    assert_eq!(resolved.kind, EntryKind::File);
+
+    let notes = find(&runtime, &plugin, &root, "notes.txt", &[]);
+    let note = entries_of(&notes)[0].1.clone();
+    let note = text(field(&note, "id").expect("id"));
+    let doc = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "doc_read",
+        &[string_arg(&note), options(&[])],
+    );
+    assert!(
+        code(&doc).is_none(),
+        "a find id is readable by doc.read: {doc:?}"
+    );
+    let doc = value_of(&doc).expect("doc value");
+    assert_eq!(field(doc, "kind").map(text), Some("text".to_owned()));
+
+    let limited = find(
+        &runtime,
+        &plugin,
+        &root,
+        "poster.*",
+        &[
+            ("max_depth", TestValue::Integer(3)),
+            ("limit", TestValue::Integer(1)),
+        ],
+    );
+    assert_eq!(found_names(&limited), ["poster.png"]);
+    assert!(found_partial(&limited), "more matches than the limit");
+}
+
+#[test]
+fn find_does_not_descend_links_or_show_hidden_entries() {
+    let harness = Harness::fake(find_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime.add_page(page(location, Vec::new())).expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let root = location_id(&data(&runtime, &plugin));
+
+    let links = find(
+        &runtime,
+        &plugin,
+        &root,
+        "*",
+        &[("max_depth", TestValue::Integer(3))],
+    );
+    let names = found_names(&links);
+    assert!(names.contains(&"linkdir".to_owned()));
+
+    // game2's poster appears once through its real folder, never through the link.
+    let posters = find(
+        &runtime,
+        &plugin,
+        &root,
+        "poster.png",
+        &[("max_depth", TestValue::Integer(3))],
+    );
+    assert_eq!(
+        found_names(&posters).len(),
+        3,
+        "game1/sub, game2 and game10; not linkdir"
+    );
+    assert!(!found_names(&posters).is_empty());
+
+    let hidden = find(
+        &runtime,
+        &plugin,
+        &root,
+        "poster.png",
+        &[("max_depth", TestValue::Integer(1))],
+    );
+    assert!(
+        found_names(&hidden).is_empty(),
+        "hidden entries stay hidden"
+    );
+
+    let noted = find(&runtime, &plugin, &root, "notes", &[]);
+    assert_eq!(found_names(&noted), ["notes.txt"]);
+}
+
+#[test]
+fn find_refuses_a_file_an_unknown_id_and_a_bad_pattern() {
+    let harness = Harness::fake(find_platform());
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime.add_page(page(location, Vec::new())).expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let root = location_id(&data(&runtime, &plugin));
+
+    let found = find(&runtime, &plugin, &root, "notes.txt", &[]);
+    assert_eq!(found_names(&found), ["notes.txt"]);
+    let note = entries_of(&found)[0].1.clone();
+    let note = SessionId::new(text(field(&note, "id").expect("id")));
+    let file = find(&runtime, &plugin, &note, "*", &[]);
+    assert_eq!(error_code(&file), "NotDirectory");
+
+    let unknown = SessionId::new("e999999");
+    let result = find(&runtime, &plugin, &unknown, "*", &[]);
+    assert_eq!(error_code(&result), "OutOfScope");
+
+    let empty = runtime
+        .test_call_with(
+            &plugin,
+            Phase::Update,
+            "find",
+            &[string_arg(root.as_str()), string_arg(""), options(&[])],
+        )
+        .expect_err("an empty pattern is an argument error");
+    assert!(empty.to_string().contains("pattern"), "{empty}");
+}
+
 // Feature: plugin-mode, Property 18: Child_Counts are capped and shown consistently
 proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]

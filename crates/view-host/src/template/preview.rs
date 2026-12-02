@@ -301,6 +301,7 @@ mod tests {
             created: None,
             fields: FieldSet::new(),
             child_count: None,
+            file_names: std::collections::HashMap::new(),
         }
     }
 

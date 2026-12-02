@@ -5,6 +5,7 @@
 //! is finite, `time` is Unix epoch milliseconds and `list` holds at most 32 texts
 //! of at most 1 KiB each.
 
+use crate::action::SessionId;
 use crate::field::FieldName;
 
 /// One value a template cell can show, borrowed from the entry or the view.
@@ -95,6 +96,8 @@ pub enum FieldValue {
     Time(i64),
     /// `list`: at most 32 texts.
     List(Vec<String>),
+    /// `file`: a Session_Id of an entry at or below the scraped entry.
+    File(SessionId),
 }
 
 /// The declared type of one scraped field.
@@ -110,6 +113,8 @@ pub enum FieldType {
     Time,
     /// `list`: at most 32 texts of 0 to 1,024 bytes.
     List,
+    /// `file`: a Session_Id of an entry at or below the scraped entry.
+    File,
 }
 
 impl FieldType {
@@ -121,6 +126,7 @@ impl FieldType {
             Self::Bool => "bool",
             Self::Time => "time",
             Self::List => "list",
+            Self::File => "file",
         }
     }
 
@@ -132,6 +138,7 @@ impl FieldType {
             "bool" => Some(Self::Bool),
             "time" => Some(Self::Time),
             "list" => Some(Self::List),
+            "file" => Some(Self::File),
             _ => None,
         }
     }

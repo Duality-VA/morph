@@ -331,6 +331,7 @@ fn field_value_to_lua(lua: &Lua, value: &crate::scrape::ScrapedValue) -> mlua::R
             }
             Value::Table(table)
         }
+        crate::scrape::ScrapedValue::File(id) => Value::String(lua.create_string(id.as_str())?),
     })
 }
 

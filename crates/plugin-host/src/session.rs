@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use engine_core::{EntryId, EntryKind, VfsPath};
+use engine_core::{Entry, EntryId, EntryKind, Timestamp, VfsPath};
 
 /// The most cursor tokens kept for one Location_Session (M3).
 const MAX_CURSORS: usize = 1_024;
@@ -82,6 +82,13 @@ pub(crate) struct IdRecord {
     pub(crate) depth: u8,
     /// The engine entry this id names; `None` for the Location itself.
     pub(crate) entry: Option<EntryId>,
+    /// The file size from the engine entry, copied so a thumbnail lookup needs
+    /// no `stat`.
+    pub(crate) bytes: Option<u64>,
+    /// The modification time in epoch milliseconds.
+    pub(crate) modified: Option<i64>,
+    /// The display name.
+    pub(crate) name: String,
 }
 
 impl IdRecord {
@@ -149,6 +156,9 @@ impl IdTable {
                 kind: IdKind::Location,
                 depth: 0,
                 entry: None,
+                bytes: None,
+                modified: None,
+                name: String::new(),
             },
         );
         (session, id)
@@ -178,28 +188,62 @@ impl IdTable {
     }
 
     /// Issues or reuses a Session_Id for one engine entry.
-    pub(crate) fn entry_id(
-        &mut self,
-        entry: &EntryId,
-        path: VfsPath,
-        kind: EntryKind,
-        depth: u8,
-    ) -> SessionId {
-        if let Some(id) = self.by_entry.get(entry) {
-            return id.clone();
+    ///
+    /// A reused id has its path, depth and copied facts refreshed, so a rename
+    /// and a changed size are visible without a new id.
+    pub(crate) fn entry_id(&mut self, entry: &Entry, depth: u8) -> SessionId {
+        self.issue_record(IdRecord {
+            path: entry.path.clone(),
+            kind: IdKind::Entry(entry.kind),
+            depth,
+            entry: Some(entry.id.clone()),
+            bytes: entry.size,
+            modified: entry.modified_at.map(Timestamp::as_millis),
+            name: entry.display_name.clone(),
+        })
+    }
+
+    /// Issues or refreshes the id a stored record names.
+    ///
+    /// Used by the scrape cache, which keeps an [`IdRecord`] across sessions
+    /// and re-issues a current id on a hit.
+    pub(crate) fn issue_record(&mut self, record: IdRecord) -> SessionId {
+        if let Some(entry) = record.entry.clone() {
+            if let Some(id) = self.by_entry.get(&entry).cloned() {
+                self.by_id.insert(id.clone(), record);
+                return id;
+            }
+            let id = self.next_entry();
+            self.by_id.insert(id.clone(), record);
+            self.by_entry.insert(entry, id.clone());
+            return id;
         }
         let id = self.next_entry();
-        self.by_id.insert(
-            id.clone(),
-            IdRecord {
-                path,
-                kind: IdKind::Entry(kind),
-                depth,
-                entry: Some(entry.clone()),
-            },
-        );
-        self.by_entry.insert(entry.clone(), id.clone());
+        self.by_id.insert(id.clone(), record);
         id
+    }
+
+    /// Removes one id and every id issued below its path.
+    ///
+    /// Called for each id that dies with a Removed or Renamed event, so a
+    /// `file` field or a thumbnail can never point at an entry that is gone.
+    pub(crate) fn forget_below(&mut self, root: &VfsPath) {
+        let doomed: Vec<SessionId> = self
+            .by_id
+            .iter()
+            .filter(|(_, record)| record.path.is_within(root))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in doomed {
+            let Some(record) = self.by_id.remove(&id) else {
+                continue;
+            };
+            if let Some(entry) = record.entry
+                && self.by_entry.get(&entry) == Some(&id)
+            {
+                self.by_entry.remove(&entry);
+            }
+        }
     }
 
     /// Looks up what `id` names in the open session.
@@ -266,6 +310,22 @@ mod tests {
     use crate::manifest::PluginId;
     use crate::view::ViewAddress;
 
+    fn file(id: &str, path: VfsPath) -> Entry {
+        Entry {
+            id: EntryId::new(id),
+            display_name: path.display_name().unwrap_or_default(),
+            path,
+            kind: EntryKind::File,
+            size: Some(5),
+            modified_at: None,
+            created_at: None,
+            accessed_at: None,
+            readonly: false,
+            hidden: false,
+            symlink_target: None,
+        }
+    }
+
     #[test]
     fn ids_have_the_documented_prefix_and_charset() {
         let mut table = IdTable::new();
@@ -298,13 +358,12 @@ mod tests {
         let first_path = VfsPath::new(provider.clone(), base.join("first")).expect("absolute");
         let second_path = VfsPath::new(provider, base.join("second")).expect("absolute");
         let (_, first) = table.open(first_path);
-        let entry = EntryId::new("one");
         let entry_path = VfsPath::new(
             engine_core::ProviderId::new("test"),
             std::env::temp_dir().join("morph-session/first/one.txt"),
         )
         .expect("absolute");
-        let entry_id = table.entry_id(&entry, entry_path, EntryKind::File, 1);
+        let entry_id = table.entry_id(&file("one", entry_path), 1);
         assert!(table.lookup(&first).is_some());
         assert!(table.lookup(&entry_id).is_some());
 
@@ -321,10 +380,53 @@ mod tests {
         let path = VfsPath::new(provider, std::env::temp_dir().join("morph-session/dir"))
             .expect("absolute");
         table.open(path.clone());
-        let entry = EntryId::new("same");
-        let first = table.entry_id(&entry, path.clone(), EntryKind::File, 1);
-        let second = table.entry_id(&entry, path, EntryKind::File, 1);
+        let entry = file("same", path.clone());
+        let first = table.entry_id(&entry, 1);
+        let second = table.entry_id(&entry, 1);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn forgetting_below_drops_the_id_and_every_id_under_its_path() {
+        let mut table = IdTable::new();
+        let provider = engine_core::ProviderId::new("test");
+        let root = VfsPath::new(
+            provider.clone(),
+            std::env::temp_dir().join("morph-session/f"),
+        )
+        .expect("absolute");
+        let sub = root.join("sub").expect("child");
+        let nested = sub.join("a.txt").expect("nested");
+        let sibling = root.join("b.txt").expect("sibling");
+        let (_, location) = table.open(root.clone());
+        let sub_id = table.entry_id(&file("sub", sub.clone()), 1);
+        let nested_id = table.entry_id(&file("a.txt", nested), 2);
+        let sibling_id = table.entry_id(&file("b.txt", sibling), 1);
+
+        table.forget_below(&sub);
+
+        assert!(table.lookup(&sub_id).is_none(), "the folder itself dies");
+        assert!(table.lookup(&nested_id).is_none(), "a child id dies");
+        assert!(table.lookup(&sibling_id).is_some(), "a sibling survives");
+        assert!(table.lookup(&location).is_some(), "the Location survives");
+    }
+
+    #[test]
+    fn a_reused_id_refreshes_its_copied_facts() {
+        let mut table = IdTable::new();
+        let provider = engine_core::ProviderId::new("test");
+        let path =
+            VfsPath::new(provider, std::env::temp_dir().join("morph-session/c")).expect("absolute");
+        table.open(path.clone());
+        let mut entry = file("same", path.join("x.txt").expect("child"));
+        let first = table.entry_id(&entry, 1);
+        entry.size = Some(99);
+        entry.display_name = "renamed.txt".to_owned();
+        let second = table.entry_id(&entry, 1);
+        assert_eq!(first, second);
+        let record = table.lookup(&second).expect("record");
+        assert_eq!(record.bytes, Some(99));
+        assert_eq!(record.name, "renamed.txt");
     }
 
     #[test]

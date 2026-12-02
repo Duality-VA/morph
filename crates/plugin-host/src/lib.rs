@@ -85,8 +85,8 @@ pub use reader::{
     text_form,
 };
 pub use runtime::{
-    FsAccess, JoinOutcome, JoinRecord, LoadStatus, PluginInfo, PluginSource, Responses, Runtime,
-    RuntimeConfig, ShutdownReport,
+    FsAccess, JoinOutcome, JoinRecord, LoadStatus, PluginInfo, PluginSource, ResolvedId, Responses,
+    Runtime, RuntimeConfig, ShutdownReport,
 };
 #[cfg(feature = "test-hooks")]
 pub use runtime::{

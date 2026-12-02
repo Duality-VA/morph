@@ -52,6 +52,8 @@ pub(crate) enum ScrapedValue {
     Bool(bool),
     /// A sequence of strings.
     List(Vec<String>),
+    /// A Session_Id of an entry at or below the scraped entry.
+    File(SessionId),
 }
 
 impl ScrapedValue {
@@ -64,6 +66,7 @@ impl ScrapedValue {
             Self::Number(value) => FieldValue::Number(*value),
             Self::Bool(value) => FieldValue::Bool(*value),
             Self::List(value) => FieldValue::List(value.clone()),
+            Self::File(value) => FieldValue::File(value.clone().into()),
         }
     }
 }

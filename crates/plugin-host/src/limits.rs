@@ -10,6 +10,16 @@ pub const FS_LIST_DEFAULT_LIMIT: i64 = 500;
 pub const FS_LIST_MAX_LIMIT: i64 = 1_000;
 /// Folders `fs.count` may count in one call.
 pub const FS_COUNT_MAX: i64 = 10_000;
+/// `fs.find` results when the caller names no limit.
+pub const FS_FIND_DEFAULT_LIMIT: i64 = 50;
+/// `fs.find` results one call may return.
+pub const FS_FIND_MAX_LIMIT: i64 = 200;
+/// `fs.find` levels below the folder it may search.
+pub const FS_FIND_MAX_DEPTH: i64 = 3;
+/// The most `fs.find` folders a walk visits.
+pub const FS_FIND_MAX_FOLDERS: usize = 2_000;
+/// Bytes one `fs.find` pattern may hold.
+pub const FS_FIND_PATTERN_BYTES: usize = 128;
 /// Cell rules one column or card field may hold.
 pub const VIEW_RULES_PER_COLUMN: usize = 8;
 /// Values one `one_of` condition may hold.

@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use engine_core::{
     ChangeEvent, DirectoryPage, Entry, EntryId, EntryKind, ProviderId, Timestamp, VfsPath,
 };
-use plugin_host::{LocationEvent, PluginId, Responses, Runtime, RuntimeConfig, TestValue};
+use engine_fs_local::testing::{FakePlatform, FixtureChange};
+use plugin_host::{
+    LocationEvent, PluginId, Responses, Runtime, RuntimeConfig, SessionId, TestValue,
+};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -26,6 +29,49 @@ fn start(root: &str) -> (Runtime, Responses) {
         test_render_spacing: Some(Duration::ZERO),
         ..RuntimeConfig::default()
     })
+}
+
+fn start_with_fs(root: &str, fs: plugin_host::FsAccess) -> (Runtime, Responses) {
+    Runtime::start(RuntimeConfig {
+        plugin_roots: vec![fixture(root)],
+        fs: Some(fs),
+        test_hooks: true,
+        test_render_spacing: Some(Duration::ZERO),
+        ..RuntimeConfig::default()
+    })
+}
+
+fn folder_entry(harness: &Harness, relative: &str, modified: i64) -> Entry {
+    let path = harness.path(relative);
+    Entry {
+        id: EntryId::new(relative),
+        path,
+        display_name: relative.rsplit('/').next().unwrap_or(relative).to_owned(),
+        kind: EntryKind::Directory,
+        size: None,
+        modified_at: Some(Timestamp::from_millis(modified)),
+        created_at: None,
+        accessed_at: None,
+        readonly: false,
+        hidden: false,
+        symlink_target: None,
+    }
+}
+
+fn open_folder(harness: &Harness, runtime: &mut Runtime, folder: Entry) {
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime
+        .add_page(DirectoryPage {
+            path: location,
+            entries: vec![folder],
+            next_cursor: None,
+        })
+        .expect("page");
+}
+
+fn last_fields(seen: &Seen) -> &BTreeMap<String, TestValue> {
+    &seen.fields.last().expect("fields").1
 }
 
 fn path(name: &str) -> VfsPath {
@@ -152,6 +198,7 @@ fn field_test_value(value: view_model::value::FieldValue) -> TestValue {
                 })
                 .collect(),
         ),
+        view_model::value::FieldValue::File(id) => TestValue::String(id.as_str().into()),
     }
 }
 
@@ -1131,5 +1178,163 @@ fn the_run_limit_counts_the_whole_location_session() {
             .iter()
             .any(|message| message.contains("scrape job stopped")),
         "the session stop was recorded once for the second view: {warnings:?}"
+    );
+}
+
+fn folder_platform() -> FakePlatform {
+    FakePlatform::builder()
+        .dir("root")
+        .dir("root/game")
+        .file("root/game/poster.png", b"png")
+        .build()
+}
+
+#[test]
+fn folder_rescrapes_when_its_modified_time_changes() {
+    let harness = Harness::fake(folder_platform());
+    let (mut runtime, mut responses) = start_with_fs("folder-scraper", harness.access.clone());
+    open_folder(
+        &harness,
+        &mut runtime,
+        folder_entry(&harness, "root/game", 1_000),
+    );
+
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert_eq!(
+        last_fields(&seen).get("title"),
+        Some(&TestValue::String(b"game:1000".to_vec())),
+        "{seen:?}"
+    );
+    assert!(last_fields(&seen).contains_key("poster"));
+
+    let updated = folder_entry(&harness, "root/game", 2_000);
+    runtime
+        .apply_event(ChangeEvent::Modified { entry: updated })
+        .expect("modified event");
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert_eq!(
+        last_fields(&seen).get("title"),
+        Some(&TestValue::String(b"game:2000".to_vec())),
+        "a new folder time is a new cache key and a rescrape"
+    );
+}
+
+#[test]
+fn a_cached_file_value_is_reissued_after_a_new_location_session() {
+    let harness = Harness::fake(folder_platform());
+    let (mut runtime, mut responses) = start_with_fs("folder-scraper", harness.access.clone());
+    let plugin = id(&runtime, "folder-scraper");
+    open_folder(
+        &harness,
+        &mut runtime,
+        folder_entry(&harness, "root/game", 1_000),
+    );
+
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    let first = match last_fields(&seen).get("poster") {
+        Some(TestValue::String(bytes)) => {
+            SessionId::new(String::from_utf8_lossy(bytes).into_owned())
+        }
+        other => panic!("no poster: {other:?}"),
+    };
+    assert_eq!(
+        runtime.resolve_id(&first).expect("first id").name,
+        "poster.png"
+    );
+    let runs_before = runtime.test_worker_stats(&plugin).expect("stats").run;
+
+    runtime.close_location();
+    open_folder(
+        &harness,
+        &mut runtime,
+        folder_entry(&harness, "root/game", 1_000),
+    );
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    let second = match last_fields(&seen).get("poster") {
+        Some(TestValue::String(bytes)) => {
+            SessionId::new(String::from_utf8_lossy(bytes).into_owned())
+        }
+        other => panic!("no poster after the new session: {other:?}"),
+    };
+    assert_ne!(first, second, "the cache re-issues a current id");
+    assert!(
+        runtime.resolve_id(&first).is_none(),
+        "the earlier session's id is gone"
+    );
+    assert_eq!(
+        runtime.resolve_id(&second).expect("current id").name,
+        "poster.png"
+    );
+    assert_eq!(
+        runtime.test_worker_stats(&plugin).expect("stats").run,
+        runs_before,
+        "the second scrape was a cache hit"
+    );
+}
+
+#[test]
+fn a_removed_poster_makes_the_field_missing() {
+    let harness = Harness::fake(folder_platform());
+    let (mut runtime, mut responses) = start_with_fs("folder-scraper", harness.access.clone());
+    open_folder(
+        &harness,
+        &mut runtime,
+        folder_entry(&harness, "root/game", 1_000),
+    );
+
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert!(last_fields(&seen).contains_key("poster"));
+
+    harness.apply(&FixtureChange::Remove {
+        path: "root/game/poster.png".into(),
+    });
+    let updated = folder_entry(&harness, "root/game", 2_000);
+    runtime
+        .apply_event(ChangeEvent::Modified { entry: updated })
+        .expect("modified event");
+    let mut seen = Seen::default();
+    pump(
+        &mut runtime,
+        &mut responses,
+        &mut seen,
+        Duration::from_secs(15),
+    );
+    assert!(
+        !last_fields(&seen).contains_key("poster"),
+        "the rescrape finds no poster: {seen:?}"
+    );
+    assert!(
+        last_fields(&seen).contains_key("title"),
+        "the other fields survive"
     );
 }

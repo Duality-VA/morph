@@ -107,7 +107,7 @@ impl EntryModel {
     pub(crate) fn apply(&mut self, event: &ChangeEvent, ids: &mut IdTable) -> Vec<SessionId> {
         match event {
             ChangeEvent::Created { entry } | ChangeEvent::Modified { entry } => {
-                let id = ids.entry_id(&entry.id, entry.path.clone(), entry.kind, 1);
+                let id = ids.entry_id(entry, 1);
                 self.upsert(id, entry.clone());
                 Vec::new()
             }
@@ -116,7 +116,7 @@ impl EntryModel {
                 old_id, new_entry, ..
             } => {
                 let removed = self.remove(old_id).into_iter().collect::<Vec<_>>();
-                let id = ids.entry_id(&new_entry.id, new_entry.path.clone(), new_entry.kind, 1);
+                let id = ids.entry_id(new_entry, 1);
                 self.upsert(id, new_entry.clone());
                 if new_entry.id == *old_id {
                     Vec::new()

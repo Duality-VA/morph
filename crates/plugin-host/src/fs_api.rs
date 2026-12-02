@@ -2,11 +2,12 @@
 //!
 //! Why this file exists: filesystem access is the widest hole a plugin can reach through, so every check before the Vfs call belongs in one place.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine_core::{ListOptions, ReadOptions};
+use engine_core::{Entry, EntryKind, ListOptions, ReadOptions, VfsPath};
 use mlua::{Lua, MultiValue, Value, Variadic};
 
 use crate::api_args::{
@@ -61,6 +62,14 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
         "count",
         lua.create_function(move |lua, args: Variadic<Value>| {
             count(lua, &count_context, args.into_iter().collect())
+        })?,
+    )?;
+
+    let find_context = context.clone();
+    fs.set(
+        "find",
+        lua.create_function(move |lua, args: Variadic<Value>| {
+            find(lua, &find_context, args.into_iter().collect())
         })?,
     )?;
 
@@ -144,7 +153,7 @@ fn list(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     }
     let depth = record.depth.saturating_add(1);
     for entry in page.entries {
-        let session_id = ids.entry_id(&entry.id, entry.path.clone(), entry.kind, depth);
+        let session_id = ids.entry_id(&entry, depth);
         let projected = project(&session_id, &entry);
         entries.raw_push(entry_table(lua, &projected, None)?)?;
     }
@@ -242,6 +251,200 @@ fn count(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<
     Ok(one(Value::Table(result)))
 }
 
+/// `fs.find`: a bounded, breadth-first name search below one folder.
+fn find(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<MultiValue> {
+    if !phase_allows(context) {
+        let id = display_id(&args);
+        return error_result(lua, "NotAvailable", format!("fs.find({id}): NotAvailable"));
+    }
+    let id = string_arg(&args, 0, "fs.find")?;
+    let pattern = string_arg(&args, 1, "fs.find")?;
+    if pattern.is_empty() || pattern.len() > crate::limits::FS_FIND_PATTERN_BYTES {
+        return Err(argument_error(format!(
+            "fs.find: argument `pattern` must be 1 to {} bytes, got {}",
+            crate::limits::FS_FIND_PATTERN_BYTES,
+            pattern.len()
+        )));
+    }
+    let options = table_arg(&args, 2, "fs.find")?;
+    let max_depth = integer_option(&options, "max_depth", "fs.find")?.unwrap_or(1);
+    if !(1..=crate::limits::FS_FIND_MAX_DEPTH).contains(&max_depth) {
+        return Err(argument_error(format!(
+            "fs.find: argument `max_depth` must be 1 to {}, got {max_depth}",
+            crate::limits::FS_FIND_MAX_DEPTH
+        )));
+    }
+    let limit = integer_option(&options, "limit", "fs.find")?
+        .unwrap_or(crate::limits::FS_FIND_DEFAULT_LIMIT);
+    if !(1..=crate::limits::FS_FIND_MAX_LIMIT).contains(&limit) {
+        return Err(argument_error(format!(
+            "fs.find: argument `limit` must be 1 to {}, got {limit}",
+            crate::limits::FS_FIND_MAX_LIMIT
+        )));
+    }
+
+    let Some(access) = context.fs.as_ref() else {
+        return error_result(lua, "Unsupported", format!("fs.find({id}): Unsupported"));
+    };
+
+    let (root, session, show_hidden) = {
+        let ids = ids(context);
+        let Some(record) = ids.lookup(&SessionId::new(id.clone())).cloned() else {
+            return error_result(lua, "OutOfScope", format!("fs.find({id}): OutOfScope"));
+        };
+        if record.is_symlink() {
+            return error_result(lua, "OutOfScope", format!("fs.find({id}): OutOfScope"));
+        }
+        if !record.is_directory() {
+            return error_result(lua, "NotDirectory", format!("fs.find({id}): NotDirectory"));
+        }
+        (record, ids.session(), ids.show_hidden())
+    };
+
+    // A match keeps the components below the searched folder for the natural
+    // order, the engine entry, and its depth below the folder.
+    let mut queue: VecDeque<(VfsPath, i64)> = VecDeque::new();
+    queue.push_back((root.path.clone(), 0));
+    let mut visited = 0_usize;
+    let mut partial = false;
+    let mut matches: Vec<(Vec<String>, Entry, i64)> = Vec::new();
+
+    'walk: while let Some((folder, depth)) = queue.pop_front() {
+        if visited >= crate::limits::FS_FIND_MAX_FOLDERS {
+            partial = true;
+            break;
+        }
+        visited += 1;
+        let mut cursor = None;
+        loop {
+            let options = ListOptions {
+                include_hidden: show_hidden,
+                follow_symlinks: false,
+                cursor,
+                limit: Some(crate::limits::FS_LIST_MAX_LIMIT as u32),
+            };
+            let vfs = Arc::clone(&access.vfs);
+            let page_path = folder.clone();
+            let result = wait(access, context, async move {
+                vfs.list(&page_path, options).await
+            });
+            let page = match result {
+                Ok(Ok(page)) => page,
+                Ok(Err(error)) => {
+                    let code = engine_code(&error);
+                    return error_result(lua, code, format!("fs.find({id}): {code}"));
+                }
+                Err(()) => {
+                    // The call's or the phase's budget ended: return what the
+                    // walk found so far instead of failing the whole call.
+                    partial = true;
+                    break 'walk;
+                }
+            };
+            for entry in page.entries {
+                if name_matches(&pattern, &entry.display_name) {
+                    matches.push((
+                        relative_components(&entry.path, &root.path),
+                        entry.clone(),
+                        depth + 1,
+                    ));
+                }
+                if entry.kind == EntryKind::Directory && depth + 1 < max_depth {
+                    queue.push_back((entry.path.clone(), depth + 1));
+                }
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+    }
+
+    matches.sort_by(|(a, _, _), (b, _, _)| compare_paths(a, b));
+    if matches.len() as i64 > limit {
+        matches.truncate(limit as usize);
+        partial = true;
+    }
+
+    let mut ids = ids(context);
+    if ids.session() != session {
+        return error_result(lua, "OutOfScope", format!("fs.find({id}): OutOfScope"));
+    }
+    let entries = lua.create_table()?;
+    for (_, entry, depth) in matches {
+        let session_id = ids.entry_id(&entry, root.depth.saturating_add(depth as u8));
+        let projected = project(&session_id, &entry);
+        entries.raw_push(entry_table(lua, &projected, None)?)?;
+    }
+    let result = lua.create_table()?;
+    result.raw_set("entries", entries)?;
+    result.raw_set("partial", partial)?;
+    Ok(one(Value::Table(result)))
+}
+
+fn relative_components(path: &VfsPath, root: &VfsPath) -> Vec<String> {
+    match path.as_path().strip_prefix(root.as_path()) {
+        Ok(relative) => relative
+            .components()
+            .filter_map(|component| match component {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect(),
+        Err(_) => vec![path.display()],
+    }
+}
+
+/// Compares two relative paths component by component in natural order.
+fn compare_paths(a: &[String], b: &[String]) -> std::cmp::Ordering {
+    for (left, right) in a.iter().zip(b.iter()) {
+        let order = view_model::natural::cmp(left, right);
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Whether `name` matches `pattern` (Requirement 32.2).
+///
+/// Case-insensitive. With `*` or `?` the pattern must match the whole name;
+/// without either, it is a plain word that matches anywhere. No other character
+/// is special.
+pub fn name_matches(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.to_lowercase();
+    let name = name.to_lowercase();
+    if pattern.contains(['*', '?']) {
+        glob(&pattern, &name)
+    } else {
+        name.contains(&pattern)
+    }
+}
+
+/// A `*`/`?` glob over characters, where `?` is exactly one.
+fn glob(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let (mut p, mut n) = (0_usize, 0_usize);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, n));
+            p += 1;
+        } else if let Some((star_p, star_n)) = star {
+            p = star_p + 1;
+            n = star_n + 1;
+            star = Some((star_p, star_n + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|character| *character == '*')
+}
+
 fn stat(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<MultiValue> {
     if !phase_allows(context) {
         let id = display_id(&args);
@@ -278,7 +481,7 @@ fn stat(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     if ids.session() != session {
         return error_result(lua, "OutOfScope", format!("fs.stat({id}): OutOfScope"));
     }
-    let session_id = ids.entry_id(&entry.id, entry.path.clone(), entry.kind, depth);
+    let session_id = ids.entry_id(&entry, depth);
     let projected = project(&session_id, &entry);
     Ok(one(Value::Table(entry_table(lua, &projected, None)?)))
 }
@@ -396,4 +599,49 @@ pub(crate) fn wait<T: Send + 'static>(
     };
     meter.add_fs(started.elapsed().min(timeout));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_word_matches_anywhere_case_insensitively() {
+        assert!(name_matches("poster", "Poster.PNG"));
+        assert!(name_matches("OST", "poster.png"));
+        assert!(!name_matches("poster", "cover.png"));
+        assert!(name_matches("a.txt", "A.TXT"));
+    }
+
+    #[test]
+    fn stars_and_questions_match_the_whole_name() {
+        assert!(name_matches("poster.*", "poster.png"));
+        assert!(name_matches("*.png", "poster.png"));
+        assert!(name_matches("*", "anything"));
+        assert!(name_matches("p?ster.png", "poster.png"));
+        assert!(!name_matches("p?ster.png", "poster.jpeg"));
+        assert!(name_matches("info.json", "info.json"));
+        assert!(name_matches("a*b*c", "axxbyyc"));
+        assert!(!name_matches("a*b*c", "axxbyy"));
+    }
+
+    #[test]
+    fn brackets_braces_and_backslashes_are_literal() {
+        assert!(name_matches("[draft].txt", "x [draft].txt"));
+        assert!(name_matches("{a,b}", "the {a,b} file"));
+        assert!(name_matches(r"back\slash", r"a\back\slash"));
+        assert!(!name_matches("[draft]", "draft"));
+    }
+
+    #[test]
+    fn unicode_case_folding_is_the_lowercase_form() {
+        assert!(name_matches("über", "ÜBER.txt"));
+        assert!(name_matches("ÜBER", "über.txt"));
+    }
+
+    #[test]
+    fn a_pattern_with_hyphens_and_dots_is_a_word() {
+        assert!(name_matches("my-file.txt", "a/my-file.txt"));
+        assert!(name_matches("my-file.txt", "my-file.txt"));
+    }
 }

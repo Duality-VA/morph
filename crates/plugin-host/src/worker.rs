@@ -1294,6 +1294,7 @@ fn scrape(
             shared,
             run_function,
             &entry,
+            &item.id,
             &spec,
             &address,
             warned.as_mut().map(|inner| &mut **inner),
@@ -1423,6 +1424,7 @@ fn call_run(
     shared: &Arc<Shared>,
     function: &Function,
     entry: &mlua::Table,
+    scraped: &crate::session::SessionId,
     spec: &crate::scrape::spec::ScraperSpec,
     address: &crate::view::ViewAddress,
     mut warned: Option<&mut HashSet<(String, String, String)>>,
@@ -1482,7 +1484,12 @@ fn call_run(
         Value::Nil => RunAnswer::Settled(crate::scrape::ScrapedFields::new()),
         Value::Table(_) => {
             let source = crate::convert::source::MluaSource::new(value);
-            let validated = crate::scrape::fields::validate(&source, spec);
+            let ids = shared
+                .ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let validated = crate::scrape::fields::validate(&source, spec, scraped, &ids);
+            drop(ids);
             for (field, reason) in &validated.drops {
                 let key = (
                     "scrape".to_owned(),

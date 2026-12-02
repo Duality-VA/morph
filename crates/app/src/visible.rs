@@ -5,14 +5,40 @@
 //! which are exactly the rules the Plugin_Host applies to the plugin's
 //! `data.entries` (`view.md` §6.1, decision R1).
 
+use std::collections::HashMap;
+
 use engine_core::Entry;
 use plugin_host::{Filters, LocationEntries, SessionId as HostSessionId};
 use view_host::template::StoreEntry;
 use view_model::action::SessionId;
 use view_model::filter::name_matches;
-use view_model::value::FieldSet;
+use view_model::value::{FieldSet, FieldValue};
 
-use crate::state::FieldValues;
+use crate::state::{AppState, FieldValues};
+
+/// The display names of the entries the scraped `file` values name.
+///
+/// A found file can sit outside the Location listing, so the name comes from
+/// the runtime's id records, not from the Entry_Store.
+#[must_use]
+pub fn resolve_file_names(state: &AppState) -> HashMap<SessionId, String> {
+    let Some(runtime) = state.plugin.as_ref() else {
+        return HashMap::new();
+    };
+    let mut names = HashMap::new();
+    for fields in state.fields.values() {
+        for value in fields.values() {
+            let FieldValue::File(id) = value else {
+                continue;
+            };
+            let host: HostSessionId = id.clone().into();
+            if let Some(resolved) = runtime.resolve_id(&host) {
+                names.insert(id.clone(), resolved.name);
+            }
+        }
+    }
+    names
+}
 
 /// The Visible subset of the Shell_Entry_List.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,12 +62,13 @@ pub fn visible(
     filters: &Filters,
     fields: &FieldValues,
     counts: &crate::child_count::ChildCounts,
+    file_names: &HashMap<SessionId, String>,
 ) -> Visible {
     let location: Vec<StoreEntry> = entries
         .location
         .iter()
         .filter(|(_, entry)| passes(entry, filters))
-        .map(|(id, entry)| store_entry(id, entry, fields, counts))
+        .map(|(id, entry)| store_entry(id, entry, fields, counts, file_names))
         .collect();
 
     let children = entries
@@ -51,7 +78,7 @@ pub fn visible(
             let visible: Vec<StoreEntry> = group
                 .iter()
                 .filter(|(_, entry)| passes(entry, filters))
-                .map(|(id, entry)| store_entry(id, entry, fields, counts))
+                .map(|(id, entry)| store_entry(id, entry, fields, counts, file_names))
                 .collect();
             (SessionId::from(folder.clone()), visible)
         })
@@ -79,7 +106,18 @@ fn store_entry(
     entry: &Entry,
     fields: &FieldValues,
     counts: &crate::child_count::ChildCounts,
+    file_names: &HashMap<SessionId, String>,
 ) -> StoreEntry {
+    let entry_fields = fields.get(id).cloned().unwrap_or_else(FieldSet::new);
+    let resolved = entry_fields
+        .values()
+        .filter_map(|value| match value {
+            FieldValue::File(file) => file_names
+                .get(file)
+                .map(|name| (file.clone(), name.clone())),
+            _ => None,
+        })
+        .collect();
     StoreEntry {
         id: SessionId::from(id.clone()),
         name: entry.display_name.clone(),
@@ -88,8 +126,9 @@ fn store_entry(
         size: entry.size,
         modified: entry.modified_at.map(engine_core::Timestamp::as_millis),
         created: entry.created_at.map(engine_core::Timestamp::as_millis),
-        fields: fields.get(id).cloned().unwrap_or_else(FieldSet::new),
+        fields: entry_fields,
         child_count: counts.get(id, entry.modified_at.map(engine_core::Timestamp::as_millis)),
+        file_names: resolved,
     }
 }
 
@@ -172,6 +211,7 @@ mod tests {
                 &filters,
                 &FieldValues::default(),
                 &crate::child_count::ChildCounts::default(),
+                &HashMap::new(),
             );
 
             let expected: Vec<SessionId> = entries
@@ -198,6 +238,7 @@ mod tests {
                     &filters,
                     &FieldValues::default(),
                     &crate::child_count::ChildCounts::default(),
+                    &HashMap::new(),
                 )
             );
         }

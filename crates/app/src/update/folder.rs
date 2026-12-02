@@ -231,11 +231,13 @@ fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
         .as_ref()
         .map(TemplateState::visible_entry_ids)
         .unwrap_or_default();
+    let file_names = visible::resolve_file_names(state);
     let visible = visible::visible(
         &state.entries,
         &state.filters,
         &state.fields,
         &state.child_counts,
+        &file_names,
     );
     state.store.set_entries(visible.location);
     for (folder, children) in visible.children {

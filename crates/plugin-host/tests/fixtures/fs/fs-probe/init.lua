@@ -38,6 +38,9 @@ return {
     count = function(id, opts)
         return wrap(fs.count(id, opts))
     end,
+    find = function(id, pattern, opts)
+        return wrap(fs.find(id, pattern, opts))
+    end,
     doc_read = function(id, opts)
         return wrap(doc.read(id, opts))
     end,

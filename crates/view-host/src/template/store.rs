@@ -27,6 +27,11 @@ pub struct StoreEntry {
     pub fields: FieldSet,
     /// The folder's item count, when the Shell knows it.
     pub child_count: Option<view_model::value::ChildCount>,
+    /// The display names of the entries this entry's `file` fields name.
+    ///
+    /// The Shell resolves them from the runtime's id records, because a
+    /// found file can sit outside the Location listing.
+    pub file_names: HashMap<SessionId, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +176,7 @@ impl FixtureStore {
             created: None,
             fields: FieldSet::new(),
             child_count: None,
+            file_names: HashMap::new(),
         }
     }
 

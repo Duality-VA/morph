@@ -185,6 +185,9 @@ fn field_value_cmp(left: &FieldValue, right: &FieldValue) -> Ordering {
             }
             left.len().cmp(&right.len())
         }
+        (FieldValue::File(left), FieldValue::File(right)) => {
+            natural::cmp(left.as_str(), right.as_str())
+        }
         _ => Ordering::Equal,
     }
 }
@@ -196,6 +199,7 @@ fn field_value_rank(value: &FieldValue) -> u8 {
         FieldValue::Bool(_) => 2,
         FieldValue::Time(_) => 3,
         FieldValue::List(_) => 4,
+        FieldValue::File(_) => 5,
     }
 }
 
@@ -203,7 +207,7 @@ fn field_value_rank(value: &FieldValue) -> u8 {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
     use view_model::field::FieldName;
     use view_model::value::FieldSet;
 
@@ -222,6 +226,7 @@ mod tests {
             created: None,
             fields: FieldSet::new(),
             child_count: None,
+            file_names: HashMap::new(),
         }
     }
 
@@ -405,6 +410,7 @@ mod tests {
                     created,
                     fields,
                     child_count: None,
+                    file_names: HashMap::new(),
                 }
             })
     }

@@ -19,13 +19,17 @@ pub struct Harness {
     pub _runtime: tokio::runtime::Runtime,
     pub provider: ProviderId,
     pub calls: Arc<AtomicUsize>,
+    /// The in-memory platform, when the Vfs is the fake one, so a test can
+    /// change the tree after the harness started.
+    pub platform: Option<Arc<FakePlatform>>,
 }
 
 impl Harness {
     pub fn fake(platform: FakePlatform) -> Self {
-        let platform = Arc::new(platform);
         let provider = ProviderId::new("fake");
-        let local: Arc<LocalFs<FakePlatform>> = Arc::new(LocalFs::new(provider.clone(), platform));
+        let platform = Arc::new(platform);
+        let local: Arc<LocalFs<FakePlatform>> =
+            Arc::new(LocalFs::new(provider.clone(), Arc::clone(&platform)));
         let calls = Arc::new(AtomicUsize::new(0));
         let vfs: Arc<dyn Vfs> = Arc::new(CountingVfs {
             inner: local,
@@ -38,7 +42,17 @@ impl Harness {
             _runtime: runtime,
             provider,
             calls,
+            platform: Some(platform),
         }
+    }
+
+    /// Changes the fake tree after the harness started.
+    pub fn apply(&self, change: &engine_fs_local::testing::FixtureChange) {
+        self.platform
+            .as_ref()
+            .expect("not a fake platform")
+            .apply(change)
+            .expect("fixture change");
     }
 
     /// A Vfs that delays every call by `delay` before delegating to `platform`.
@@ -59,6 +73,7 @@ impl Harness {
             _runtime: runtime,
             provider,
             calls,
+            platform: None,
         }
     }
 
@@ -80,6 +95,7 @@ impl Harness {
             _runtime: runtime,
             provider,
             calls,
+            platform: None,
         }
     }
 

@@ -148,13 +148,14 @@ pub fn value_of<'e>(entry: &'e StoreEntry, field: &FieldRef) -> Option<CellValue
             _ => None,
         },
         FieldRef::Computed(_) => None,
-        FieldRef::Scraped(name) => entry.fields.get(name).map(|value| match value {
-            FieldValue::Text(text) => CellValue::Text(text),
-            FieldValue::Number(number) => CellValue::Number(*number),
-            FieldValue::Bool(value) => CellValue::Bool(*value),
-            FieldValue::Time(time) => CellValue::Time(*time),
-            FieldValue::List(items) => CellValue::List(items),
-        }),
+        FieldRef::Scraped(name) => match entry.fields.get(name)? {
+            FieldValue::Text(text) => Some(CellValue::Text(text)),
+            FieldValue::Number(number) => Some(CellValue::Number(*number)),
+            FieldValue::Bool(value) => Some(CellValue::Bool(*value)),
+            FieldValue::Time(time) => Some(CellValue::Time(*time)),
+            FieldValue::List(items) => Some(CellValue::List(items)),
+            FieldValue::File(id) => entry.file_names.get(id).map(|name| CellValue::Text(name)),
+        },
     }
 }
 
@@ -317,6 +318,10 @@ pub fn cell_text(entry: &StoreEntry, field: &FieldRef, zone: &dyn ZoneOffsets) -
             Some(FieldValue::Bool(false)) => CellContent::Empty,
             Some(FieldValue::Time(time)) => CellContent::Text(format::date(*time, zone)),
             Some(FieldValue::List(items)) => CellContent::Badges(items.clone()),
+            Some(FieldValue::File(id)) => match entry.file_names.get(id) {
+                Some(name) => CellContent::Text(name.clone()),
+                None => CellContent::Empty,
+            },
         },
     }
 }
@@ -349,6 +354,7 @@ mod tests {
             created: None,
             fields: FieldSet::new(),
             child_count: None,
+            file_names: std::collections::HashMap::new(),
         }
     }
 
@@ -636,6 +642,7 @@ mod tests {
                 created: modified,
                 fields: FieldSet::new(),
                 child_count: None,
+                file_names: std::collections::HashMap::new(),
             };
             let column = default_column(field);
             let at = FormatTime { zone: &FixedOffset::UTC, now_ms: 0 };
