@@ -954,25 +954,25 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `crates/ai-host/instructions/reference/actions.md`: `action.open_with(id, role)` with the Role `editor`, the same-render and user-press rules, the confirmation per plugin and Role, and the one-argument launch; `templates` gains the Row_Button_Column with `open_with`, `open_uri` and `open`; the `examples` topic gains a table with a button column, covered by the example test of task 1.44. `plugin-summary.md` stays within 8 KiB.
     - _Requirements: 8.4, 8.7, 48.2, 48.10, 49.1, 49.10_
 
-  - [ ] 6.15 [UI] Show the URI as a tooltip
+  - [x] 6.15 [UI] Show the URI as a tooltip
     - Consumes: `HostAction::OpenUri` (6.1).
     - `crates/view-host/src/view_area/render.rs`: wrap every button whose `on_press` is a `host.open_uri` action in `iced::widget::tooltip` with the full URI in a wrapping `sm` text below the button. Test in `crates/view-host/tests/render.rs`.
     - _Requirements: 37.4_
 
-  - [ ] 6.16 [UI] Add the confirmation dialog and the status note
+  - [x] 6.16 [UI] Add the confirmation dialog and the status note
     - Consumes: `UriDecision`, `uri_requested` and `confirm_uri` (6.5), `LocationEvent::OpenUriRequested` (6.2).
     - `crates/view-host/src/frame/dialog.rs`: `DialogRequest::OpenUri { plugin, uri }` titled `Open link?` with `<plugin name> wants to open:`, the full URI in selectable wrapping text, `Open` and `Cancel`; Escape cancels. `frame/status.rs`: `uri_text(uri)` (`Opening <uri>`, 120 characters with an ellipsis) shown for 5 seconds. `crates/app/src/update/` maps `OpenUriRequested` to `uri_requested`, `Confirm` to the dialog, the dialog answer to `confirm_uri`, and `Reply::UriOpened` errors to a warning notification.
     - A `view-host` dialog test, and an E2E test: the first press shows the dialog, `Cancel` opens nothing, `Open` opens once.
     - _Requirements: 37.5_
 
-  - [ ] 6.17 [UI] Render the Row_Button_Column in tables and trees
+  - [x] 6.17 [UI] Render the Row_Button_Column in tables and trees
     - Consumes: `ColumnSpec.button`, `RowButton` and `RowAction` (6.8), `Runtime::row_button_action` (6.8), the `// UI: task 6.17` placeholder cell (6.8).
     - `crates/view-host/src/template/kind.rs` and the table and tree drawing: a column with a `button` draws one `sm` button per row with the column's label; a press emits `ViewAreaMessage::RowButton { instance, render_id, column, entry }` and carries no action data. Replace the placeholder cell of task 6.8.
     - `crates/app/src/update/`: map `ViewAreaMessage::RowButton` to `Runtime::row_button_action`, then route the built action like any pressed action (to `uri_requested` for `OpenUri`, to the open path for `Open`, to `open_with_requested` of task 6.11 for `OpenWith`).
     - Tests in `crates/view-host/tests/templates.rs`: one button per row, the message names the pressed row's entry; an E2E test in which pressing the button of the second row of the projects view delivers an Open_With_Action for that row's folder only.
     - _Requirements: 48.10, 49.10, 49.11_
 
-  - [ ] 6.18 [UI] Add the Open_With confirmation dialog and the no-application notification
+  - [x] 6.18 [UI] Add the Open_With confirmation dialog and the no-application notification
     - Consumes: `OpenWithDecision`, `open_with_requested`, `confirm_open_with` and `LaunchError` (6.11), `LocationEvent::OpenWithRequested` (6.7), `ResolvedApp` (6.9).
     - `crates/view-host/src/frame/dialog.rs`: `DialogRequest::OpenWith { plugin, entry_name, display, program }` titled `Open in <display>?` with `<plugin name> wants to open <entry name> with <display> (<program path>)`, `Open` and `Cancel`; Escape cancels. One dialog per plugin and Role per app process (PD-29).
     - The notification `No application is configured for editor` with a `Settings` control (the Settings screen, or the Settings_File's folder through the Opener while no `open_with` field exists), and the warning `Could not open <entry name> with <display>: the path cannot be passed safely to a .cmd launcher` for `LaunchError::Unsafe`.
@@ -980,13 +980,13 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - A `view-host` dialog test; E2E tests with the recording `Launcher`: the first press shows the dialog, `Cancel` starts nothing, `Open` starts once, the second press of the same plugin and Role starts without asking, no application shows the notification and starts nothing.
     - _Requirements: 49.5, 49.7_
 
-  - [ ] 6.19 [UI] Show the resolved application in tooltips and the status bar
+  - [x] 6.19 [UI] Show the resolved application in tooltips and the status bar
     - Consumes: `RenderCtx.roles: &dyn RoleLookup` (6.11), `HostAction::OpenWith` (6.7), the row buttons of 6.17, `frame/status.rs` of 6.16.
     - `crates/view-host/src/view_area/render.rs` and the row-button drawing: a widget or row button whose action is an Open_With_Action gets the tooltip `Open in <display>`, or `No editor configured` when the Role has no Resolved_Application. `frame/status.rs`: `Opening <entry name> in <display>` for 5 seconds after a launch. Replace the `// UI: task 6.19` arm of task 6.7.
     - Tests in `crates/view-host/tests/render.rs` and `templates.rs` with a fake `RoleLookup`: both tooltip texts, and the status text after a recorded launch.
     - _Requirements: 49.4_
 
-  - [ ] 6.20 Checkpoint CP6: URI and application integrations
+  - [x] 6.20 Checkpoint CP6: URI and application integrations
     - Exit test (design, CP6): the Uri_Allowlist and validation tests (scheme, length, control characters) with Property 27; the test that a `host.open_uri` or `host.open_with` table returned from `update` is dropped; the Open_With_Action process-start property (Property 36); the Role_Resolver order tests and Property 37 (50.7); the `.cmd` launch check on the Windows_Machine and the recorded `Code.exe` result of task 6.13; the Frame tests for both confirmation dialogs.
     - Run the quality gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `make test`, then `node tests/windows/windows-test.mjs test` and `node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings` after pushing. Report the observed results.
     - Check that the README claims only what works at CP6.

@@ -231,6 +231,35 @@ pub enum HostAction {
     },
 }
 
+impl HostAction {
+    /// The plain action table that routes back to this host action.
+    ///
+    /// The Shell builds one from a Row_Button_Column press so it travels the
+    /// same delivery checks as any pressed action (Requirement 49.11).
+    #[must_use]
+    pub fn to_action(&self) -> Action {
+        let name = |text: &str| ActionKey::Name(text.to_owned());
+        let string = |text: &str| ActionValue::String(text.to_owned());
+        match self {
+            Self::Open { id } => Action::open(id.clone()),
+            Self::Select { ids } => Action::select(ids.iter().cloned()),
+            Self::OpenUri { uri } => {
+                let mut fields = BTreeMap::new();
+                fields.insert(name("type"), string("host.open_uri"));
+                fields.insert(name("uri"), string(uri));
+                Action { fields }
+            }
+            Self::OpenWith { id, role } => {
+                let mut fields = BTreeMap::new();
+                fields.insert(name("type"), string("host.open_with"));
+                fields.insert(name("id"), string(id.as_str()));
+                fields.insert(name("role"), string(role.as_str()));
+                Action { fields }
+            }
+        }
+    }
+}
+
 /// The application roles an Open_With_Action may name (Requirement 49).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
@@ -408,6 +437,22 @@ mod tests {
 
             let action = Action::new(fields(&action_type)).expect("valid type");
             prop_assert_eq!(action.route(), ActionRoute::Plugin);
+        }
+
+        #[test]
+        fn a_host_action_routes_back_to_itself(
+            id in any::<String>(),
+            uri in any::<String>(),
+        ) {
+            let id = SessionId::new(id);
+            for action in [
+                HostAction::Open { id: id.clone() },
+                HostAction::Select { ids: vec![id.clone(), SessionId::new("e2")] },
+                HostAction::OpenUri { uri: uri.clone() },
+                HostAction::OpenWith { id: id.clone(), role: Role::Editor },
+            ] {
+                prop_assert_eq!(action.to_action().route(), ActionRoute::Host(action));
+            }
         }
 
         #[test]

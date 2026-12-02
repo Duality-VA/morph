@@ -439,6 +439,16 @@ pub enum TemplateMessage {
     },
     /// The scrollable reported its offset and size.
     Viewport(ViewportReport),
+    /// A Row_Button_Column button was pressed.
+    ///
+    /// The message names the column and the row only; the Shell builds the
+    /// action from the Definition, never from this message (Requirement 49.11).
+    RowButton {
+        /// The column's index in the Definition's `columns`.
+        column: usize,
+        /// The pressed row's entry.
+        entry: SessionId,
+    },
 }
 
 /// What a template asks the Application to do.

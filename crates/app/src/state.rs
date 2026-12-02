@@ -338,6 +338,28 @@ pub struct AssistantState {
     pub project: crate::assistant::project::ProjectState,
 }
 
+/// An open request that waits for the user's answer in a dialog.
+#[derive(Debug, Clone)]
+pub enum PendingOpen {
+    /// A link the user is asked about (Requirement 37.5).
+    Uri {
+        /// The plugin whose view asked.
+        plugin: plugin_host::PluginId,
+        /// The URI that passed every check.
+        uri: crate::uri::CheckedUri,
+    },
+    /// An entry the user is asked about opening with an application
+    /// (Requirement 49.5).
+    With {
+        /// The plugin whose view asked.
+        plugin: plugin_host::PluginId,
+        /// The entry.
+        id: plugin_host::SessionId,
+        /// The Role.
+        role: view_model::action::Role,
+    },
+}
+
 impl view_host::template::RoleLookup for AppState {
     fn label(&self, role: view_model::action::Role) -> Option<&str> {
         self.resolved_roles
@@ -430,6 +452,11 @@ pub struct AppState {
         std::collections::HashSet<(plugin_host::PluginId, view_model::action::Role)>,
     /// The Role_Resolver's environment, with its per-session PATH cache.
     pub role_env: std::sync::Arc<dyn crate::open_with::RoleEnv>,
+    /// The open request a confirmation dialog is waiting on.
+    pub pending_open: Option<PendingOpen>,
+    /// The entry and application of the newest Open_With launch, for the
+    /// warning a refused launch raises.
+    pub last_launch: Option<(String, String)>,
     /// The last resolution of each Role, for the Open_With tooltips.
     pub resolved_roles:
         std::collections::HashMap<view_model::action::Role, crate::open_with::ResolvedApp>,
@@ -506,6 +533,8 @@ impl AppState {
             confirmed_uris: std::collections::HashSet::new(),
             confirmed_roles: std::collections::HashSet::new(),
             role_env: std::sync::Arc::new(crate::open_with::SystemRoleEnv::new(None)),
+            pending_open: None,
+            last_launch: None,
             resolved_roles: std::collections::HashMap::new(),
             places: Vec::new(),
             roots_ready: false,

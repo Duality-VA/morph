@@ -37,6 +37,25 @@ pub enum DialogRequest {
         /// The names to show, at most three are kept.
         names: Vec<String>,
     },
+    /// Confirm that a view may open a link (Requirement 37.5).
+    OpenUri {
+        /// The plugin's display name.
+        plugin_name: String,
+        /// The URI, which passed every check.
+        uri: String,
+    },
+    /// Confirm that a view may open an entry with the user's application
+    /// (Requirement 49.5).
+    OpenWith {
+        /// The plugin's display name.
+        plugin_name: String,
+        /// The entry's display name.
+        entry_name: String,
+        /// The application's display name.
+        display: String,
+        /// The application's program path, as text.
+        program: String,
+    },
     /// Confirm that a plugin may use a Permission (Requirement 47.6).
     GrantPermission {
         /// The plugin id.
@@ -59,8 +78,43 @@ pub enum Dialog {
     DeletePermanently(ConfirmDialog),
     /// The No_Trash_Dialog.
     NoTrash(ConfirmDialog),
+    /// The dialog that asks before a link is opened.
+    OpenUri(OpenUriDialog),
+    /// The dialog that asks before an entry is opened with an application.
+    OpenWith(OpenWithDialog),
     /// The dialog that asks before a Permission is granted.
     GrantPermission(GrantDialog),
+}
+
+/// The state of the dialog that asks before a link is opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenUriDialog {
+    /// The plugin's display name.
+    pub plugin_name: String,
+    /// The full URI.
+    pub uri: String,
+    /// The inline error, when the last submission was rejected.
+    pub error: Option<String>,
+    /// Whether a request is in flight.
+    pub pending: bool,
+}
+
+/// The state of the dialog that asks before an entry is opened with an
+/// application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWithDialog {
+    /// The plugin's display name.
+    pub plugin_name: String,
+    /// The entry's display name.
+    pub entry_name: String,
+    /// The application's display name.
+    pub display: String,
+    /// The application's program path.
+    pub program: String,
+    /// The inline error, when the last submission was rejected.
+    pub error: Option<String>,
+    /// Whether a request is in flight.
+    pub pending: bool,
 }
 
 /// The state of the dialog that asks before a Permission is granted.
@@ -145,6 +199,25 @@ impl Dialog {
                 error: None,
                 pending: false,
             }),
+            DialogRequest::OpenUri { plugin_name, uri } => Self::OpenUri(OpenUriDialog {
+                plugin_name,
+                uri,
+                error: None,
+                pending: false,
+            }),
+            DialogRequest::OpenWith {
+                plugin_name,
+                entry_name,
+                display,
+                program,
+            } => Self::OpenWith(OpenWithDialog {
+                plugin_name,
+                entry_name,
+                display,
+                program,
+                error: None,
+                pending: false,
+            }),
             DialogRequest::GrantPermission {
                 plugin,
                 permission,
@@ -166,6 +239,8 @@ impl Dialog {
             Self::Rename(_) => "Rename".to_owned(),
             Self::DeletePermanently(confirm) => delete_title(confirm.count, &confirm.names),
             Self::NoTrash(_) => no_trash_title().to_owned(),
+            Self::OpenUri(_) => "Open link?".to_owned(),
+            Self::OpenWith(open) => open_with_title(&open.display),
             Self::GrantPermission(grant) => grant_title(&grant.plugin),
         }
     }
@@ -176,6 +251,7 @@ impl Dialog {
             Self::NewFolder(_) => "Create",
             Self::Rename(_) => "Rename",
             Self::DeletePermanently(_) | Self::NoTrash(_) => "Delete permanently",
+            Self::OpenUri(_) | Self::OpenWith(_) => "Open",
             Self::GrantPermission(_) => "Grant",
         }
     }
@@ -211,6 +287,8 @@ impl Dialog {
         match self {
             Self::NewFolder(name) | Self::Rename(name) => name.pending,
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => confirm.pending,
+            Self::OpenUri(open) => open.pending,
+            Self::OpenWith(open) => open.pending,
             Self::GrantPermission(grant) => grant.pending,
         }
     }
@@ -222,6 +300,8 @@ impl Dialog {
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => {
                 confirm.error = error;
             }
+            Self::OpenUri(open) => open.error = error,
+            Self::OpenWith(open) => open.error = error,
             Self::GrantPermission(grant) => grant.error = error,
         }
     }
@@ -233,6 +313,8 @@ impl Dialog {
             Self::DeletePermanently(confirm) | Self::NoTrash(confirm) => {
                 confirm.pending = pending;
             }
+            Self::OpenUri(open) => open.pending = pending,
+            Self::OpenWith(open) => open.pending = pending,
             Self::GrantPermission(grant) => grant.pending = pending,
         }
     }
@@ -246,7 +328,11 @@ pub fn confirm_enabled(dialog: &Dialog) -> bool {
 
     match dialog {
         Dialog::NewFolder(name) | Dialog::Rename(name) => !name.text.trim().is_empty(),
-        Dialog::DeletePermanently(_) | Dialog::NoTrash(_) | Dialog::GrantPermission(_) => true,
+        Dialog::DeletePermanently(_)
+        | Dialog::NoTrash(_)
+        | Dialog::OpenUri(_)
+        | Dialog::OpenWith(_)
+        | Dialog::GrantPermission(_) => true,
     }
 }
 
@@ -334,6 +420,12 @@ pub fn delete_title(count: u64, names: &[String]) -> String {
     }
 
     format!("Delete {} permanently?", item_count(count, "item"))
+}
+
+/// The title of the dialog that asks before an entry is opened with an
+/// application.
+pub fn open_with_title(display: &str) -> String {
+    format!("Open in {display}?")
 }
 
 /// The title of the dialog that asks before a Permission is granted.

@@ -9,7 +9,9 @@ use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize, Tone};
 
 use crate::assets::Assets;
 use crate::frame::diagnostics::{self, DiagnosticsPanel};
-use crate::frame::dialog::{self, ConfirmDialog, Dialog, GrantDialog, NameDialog};
+use crate::frame::dialog::{
+    self, ConfirmDialog, Dialog, GrantDialog, NameDialog, OpenUriDialog, OpenWithDialog,
+};
 use crate::frame::message::{FrameMessage, NotificationMessage};
 use crate::frame::state::FrameState;
 use crate::frame::ui::{BOLD, col, icon_element, px, space};
@@ -37,6 +39,12 @@ pub(crate) fn dialog_card<'a>(
         }
         Dialog::DeletePermanently(confirm) | Dialog::NoTrash(confirm) => {
             body.extend(delete_body(state, palette, dialog, confirm));
+        }
+        Dialog::OpenUri(open) => {
+            body.extend(open_uri_body(state, palette, open));
+        }
+        Dialog::OpenWith(open) => {
+            body.extend(open_with_body(state, palette, open));
         }
         Dialog::GrantPermission(grant) => {
             body.extend(grant_body(state, palette, grant));
@@ -110,6 +118,71 @@ fn name_body<'a>(
         .color(col(palette, ColorToken::Danger));
 
     vec![input.into(), error.into()]
+}
+
+/// The body of the dialog that asks before a link is opened: the plugin's
+/// name and the full URI in wrapping text, so the user can read all of it
+/// (Requirement 37.5).
+fn open_uri_body<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    open: &'a OpenUriDialog,
+) -> Vec<Element<'a, FrameMessage>> {
+    let mut children: Vec<Element<'a, FrameMessage>> = vec![
+        text(format!("{} wants to open:", open.plugin_name))
+            .size(px(state, TextSize::Md))
+            .color(col(palette, ColorToken::Text))
+            .wrapping(Wrapping::Word)
+            .into(),
+        container(scrollable(
+            text(open.uri.clone())
+                .size(px(state, TextSize::Sm))
+                .font(iced::Font::MONOSPACE)
+                .color(col(palette, ColorToken::Text))
+                .wrapping(Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+        ))
+        .max_height(160.0)
+        .width(Length::Fill)
+        .into(),
+    ];
+    if let Some(error) = &open.error {
+        children.push(
+            text(error.clone())
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Danger))
+                .into(),
+        );
+    }
+    children
+}
+
+/// The body of the dialog that asks before an entry is opened with an
+/// application (Requirement 49.5).
+fn open_with_body<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    open: &'a OpenWithDialog,
+) -> Vec<Element<'a, FrameMessage>> {
+    let mut children: Vec<Element<'a, FrameMessage>> = vec![
+        text(format!(
+            "{} wants to open {} with {} ({})",
+            open.plugin_name, open.entry_name, open.display, open.program
+        ))
+        .size(px(state, TextSize::Md))
+        .color(col(palette, ColorToken::Text))
+        .wrapping(Wrapping::WordOrGlyph)
+        .into(),
+    ];
+    if let Some(error) = &open.error {
+        children.push(
+            text(error.clone())
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Danger))
+                .into(),
+        );
+    }
+    children
 }
 
 fn grant_body<'a>(
@@ -293,6 +366,25 @@ fn notification_card<'a>(
             .on_press(FrameMessage::Notification(
                 NotificationMessage::ToggleDetails(notification.id),
             ))
+            .into(),
+        );
+    }
+
+    if let Some(action) = &notification.action {
+        header.push(
+            button(
+                text(action.label.clone())
+                    .size(px(state, TextSize::Sm))
+                    .color(col(palette, ColorToken::Text)),
+            )
+            .padding(Padding::from([1.0, space(SpaceToken::Xs)]))
+            .style(theme::primitive_button(
+                palette,
+                view_model::node::ButtonStyle::Secondary,
+            ))
+            .on_press(FrameMessage::Notification(NotificationMessage::Act(
+                notification.id,
+            )))
             .into(),
         );
     }

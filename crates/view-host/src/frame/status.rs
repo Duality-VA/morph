@@ -28,6 +28,25 @@ pub fn left_text(listing: &ListingSummary, selection: &SelectionSummary) -> Stri
     text
 }
 
+/// The status note of a link being opened: `Opening <uri>`, cut to 120
+/// characters with an ellipsis (Requirement 37.5).
+pub fn uri_text(uri: &str) -> String {
+    const LIMIT: usize = 120;
+    let text = format!("Opening {uri}");
+    if text.chars().count() <= LIMIT {
+        return text;
+    }
+    let mut cut: String = text.chars().take(LIMIT - 1).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// The status note of an entry opened with an application:
+/// `Opening <entry name> in <display>` (Requirement 49.4).
+pub fn open_with_text(entry_name: &str, display: &str) -> String {
+    format!("Opening {entry_name} in {display}")
+}
+
 /// The running-operation text.
 pub fn operation_text(operation: &OperationStatus, queued: u32) -> String {
     let verb = match operation.kind {

@@ -234,6 +234,8 @@ impl TemplateState {
         let mut outputs = Vec::new();
         match message {
             TemplateMessage::Viewport(_) => {}
+            // The Shell answers a row button press, from the Definition.
+            TemplateMessage::RowButton { .. } => {}
             TemplateMessage::PointerDown => {
                 self.type_ahead.clear();
                 outputs.push(TemplateOutput::Frame(FrameMessage::RegionPressed(

@@ -13,6 +13,7 @@ use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Size, Vector,
     window,
 };
+use view_model::action::SessionId;
 use view_model::field::FieldRef;
 use view_model::icon::IconName;
 use view_model::selection::Selection;
@@ -131,6 +132,21 @@ fn header<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let mut cells: Vec<Element<'a, M>> = Vec::new();
     for column in &state.display().columns {
+        if column.button.is_some() {
+            // A button column has no field to sort by.
+            cells.push(
+                container(
+                    text(column.label.clone().unwrap_or_default())
+                        .size(px(ctx, TextSize::Md))
+                        .color(col(ctx, ColorToken::TextMuted)),
+                )
+                .padding(Padding::from([4.0, 6.0]))
+                .width(Length::FillPortion(column.width.get()))
+                .align_x(alignment(column.align))
+                .into(),
+            );
+            continue;
+        }
         let label = column
             .label
             .clone()
@@ -198,7 +214,15 @@ fn body<'a, M: Clone + 'a>(
                 Some(Row::Entry { id, depth, chevron }) => {
                     if let Some(entry) = store.get(id) {
                         children.push(entry_row(
-                            entry, *depth, *chevron, selection, ctx, order, store, map,
+                            entry,
+                            *depth,
+                            *chevron,
+                            selection,
+                            ctx,
+                            order,
+                            &state.config.columns,
+                            store,
+                            map,
                         ));
                     }
                 }
@@ -279,6 +303,7 @@ fn entry_row<'a, M: Clone + 'a>(
     selection: &'a Selection,
     ctx: &RenderCtx<'a>,
     order: &'a DisplayOrder,
+    originals: &'a [view_model::template::ColumnSpec],
     store: &'a EntryStore,
     map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
@@ -296,6 +321,23 @@ fn entry_row<'a, M: Clone + 'a>(
 
     let at = format_time(ctx);
     for column in &order.columns {
+        if let Some(row_button) = &column.button {
+            // The column's index in the Definition, not in the shown columns:
+            // hidden columns are gone from the latter.
+            let index = originals
+                .iter()
+                .position(|original| original == column)
+                .unwrap_or(0);
+            cells.push(
+                container(row_button_view(
+                    row_button, index, &entry.id, ctx, text_color, map,
+                ))
+                .width(Length::FillPortion(column.width.get()))
+                .align_x(alignment(column.align))
+                .into(),
+            );
+            continue;
+        }
         let drawn = cell(entry, column, at);
         // A rule's tone colours the text, but a selected or cut row keeps its
         // own colour so the text stays readable.
@@ -383,6 +425,61 @@ fn name_cell<'a, M: Clone + 'a>(
         .align_y(Alignment::Center)
         .height(Length::Fill)
         .into()
+}
+
+/// The tooltip of a row button that opens an entry with an application
+/// (Requirement 49.4): the application's name, or that none is configured.
+#[must_use]
+pub fn row_button_tip(
+    action: &view_model::template::RowAction,
+    roles: &dyn crate::template::RoleLookup,
+) -> Option<String> {
+    match action {
+        view_model::template::RowAction::OpenWith(role) => Some(match roles.label(*role) {
+            Some(display) => format!("Open in {display}"),
+            None => format!("No {} configured", role.as_str()),
+        }),
+        _ => None,
+    }
+}
+
+/// One Row_Button_Column button: a small button with the column's label whose
+/// press names its column and row (Requirement 49.10).
+fn row_button_view<'a, M: Clone + 'a>(
+    row_button: &'a view_model::template::RowButton,
+    column: usize,
+    entry: &SessionId,
+    ctx: &RenderCtx<'a>,
+    text_color: Color,
+    map: &'a dyn Fn(TemplateMessage) -> M,
+) -> Element<'a, M> {
+    let pressed = (map)(TemplateMessage::RowButton {
+        column,
+        entry: entry.clone(),
+    });
+    let widget = button(
+        text(row_button.label.clone())
+            .size(px(ctx, TextSize::Sm))
+            .color(text_color),
+    )
+    .padding(Padding::from([2.0, 8.0]))
+    .style(crate::theme::primitive_button(
+        ctx.palette,
+        view_model::node::ButtonStyle::Secondary,
+    ))
+    .on_press(pressed);
+    match row_button_tip(&row_button.action, ctx.roles) {
+        Some(tip) => iced::widget::tooltip(
+            widget,
+            text(tip).size(px(ctx, TextSize::Sm)),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .gap(4)
+        .padding(4)
+        .style(crate::theme::tooltip(ctx.palette))
+        .into(),
+        None => widget.into(),
+    }
 }
 
 /// The time and zone a cell formats with.

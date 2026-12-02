@@ -12,6 +12,20 @@ use crate::frame::dialog::Dialog;
 use crate::frame::metrics;
 use crate::frame::notify::NotificationStack;
 
+/// A short note in the status bar, shown for a few seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusNote {
+    /// The text.
+    pub text: String,
+    /// When it was raised.
+    pub raised_at: std::time::Instant,
+}
+
+impl StatusNote {
+    /// How long a note stays.
+    pub const LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
+}
+
 /// Everything the frame draws. One window, exactly one pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameState {
@@ -45,6 +59,8 @@ pub struct FrameState {
     pub dialog: Option<Dialog>,
     /// The notification stack.
     pub notifications: NotificationStack,
+    /// A short note in the status bar, such as `Opening <uri>`.
+    pub status_note: Option<StatusNote>,
     /// The diagnostics drawer.
     pub diagnostics: DiagnosticsPanel,
     /// The assistant panel, retained while it is closed.
@@ -70,6 +86,7 @@ impl FrameState {
             scrape: None,
             dialog: None,
             notifications: NotificationStack::default(),
+            status_note: None,
             diagnostics: DiagnosticsPanel::default(),
             assistant: PanelState::default(),
         }

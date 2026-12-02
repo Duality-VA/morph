@@ -58,6 +58,13 @@ pub fn permissions_root() -> PathBuf {
     fixture("permissions")
 }
 
+/// The root of the `buttons` Fixture_Plugin, a table whose Row_Button_Column
+/// opens a row's entry in the editor (Requirement 49.10).
+#[must_use]
+pub fn buttons_root() -> PathBuf {
+    fixture("buttons")
+}
+
 /// The root of the `games` Fixture_Plugin, whose cards show a poster `file`
 /// field (Requirement 32.6).
 #[must_use]

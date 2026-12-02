@@ -7,7 +7,7 @@ use iced::widget::svg::Style as SvgStyle;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     Space, button, column, container, mouse_area, pick_list, progress_bar, row, rule, scrollable,
-    svg, text, text_input, toggler,
+    svg, text, text_input, toggler, tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 use view_model::layout::{Length as SizeLength, MaxWidth, Sizing};
@@ -45,6 +45,8 @@ pub(crate) struct Cx<'a, 'b, M> {
     pub templates: Option<&'b TemplateSlot<'a, M>>,
     /// The thumbnails the Shell decoded, for `ui.image`.
     pub thumbs: &'a dyn crate::template::ThumbLookup,
+    /// The application label of each Role, for Open_With tooltips.
+    pub roles: &'a dyn crate::template::RoleLookup,
 }
 
 impl<M> Cx<'_, '_, M> {
@@ -182,6 +184,43 @@ fn lengths_if_set(size: Sizing, fixes: &[Substitution]) -> (Option<Length>, Opti
 
 fn spread(align: Option<Align>) -> bool {
     matches!(align, Some(Align::Center | Align::End))
+}
+
+/// The tooltip text of a button whose action opens a link or an entry with an
+/// application, or `None` for any other button (Requirements 37.4 and 49.4).
+///
+/// A link shows its full URI. An Open_With button names the application the
+/// Role resolves to, or says that none is configured.
+#[must_use]
+pub fn action_tip_text(
+    action: &view_model::action::Action,
+    roles: &dyn crate::template::RoleLookup,
+) -> Option<String> {
+    use view_model::action::{ActionRoute, HostAction};
+    match action.route() {
+        ActionRoute::Host(HostAction::OpenUri { uri }) => Some(uri),
+        ActionRoute::Host(HostAction::OpenWith { role, .. }) => Some(match roles.label(role) {
+            Some(display) => format!("Open in {display}"),
+            None => format!("No {} configured", role.as_str()),
+        }),
+        _ => None,
+    }
+}
+
+fn action_tip<'a, M: Clone + 'a>(
+    cx: &Cx<'a, '_, M>,
+    action: Option<&view_model::action::Action>,
+) -> Option<Element<'a, M>> {
+    let text_value = action_tip_text(action?, cx.roles)?;
+    Some(
+        container(
+            text(text_value)
+                .size(px(cx, TextSize::Sm))
+                .wrapping(Wrapping::WordOrGlyph),
+        )
+        .max_width(360.0)
+        .into(),
+    )
 }
 
 /// The part of the template render context an image slot reads.
@@ -522,7 +561,14 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 }));
             }
 
-            widget.into()
+            match action_tip(cx, on_press.as_ref()) {
+                Some(tip) => tooltip(widget, tip, tooltip::Position::Bottom)
+                    .gap(gap(SpaceToken::Xs))
+                    .padding(gap(SpaceToken::Xs))
+                    .style(theme::tooltip(cx.palette))
+                    .into(),
+                None => widget.into(),
+            }
         }
         ViewNode::Input {
             id,

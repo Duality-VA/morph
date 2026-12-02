@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod drafts;
 pub mod memory;
 pub mod model;
+pub use render::action_tip_text;
 pub mod overflow;
 pub mod render;
 pub mod ui;
@@ -539,6 +540,28 @@ impl ViewArea {
         templates: Option<&TemplateSlot<'a, M>>,
         thumbs: &'a dyn crate::template::ThumbLookup,
     ) -> Element<'a, M> {
+        self.view_with_lookups(
+            frame,
+            assets,
+            map,
+            templates,
+            thumbs,
+            &crate::template::NoRoles,
+        )
+    }
+
+    /// Builds the view-area element with the thumbnails and the application
+    /// labels the Shell holds, so an Open_With button's tooltip names the
+    /// application (Requirement 49.4).
+    pub fn view_with_lookups<'a, M: Clone + 'a>(
+        &'a self,
+        frame: &'a FrameState,
+        assets: &'a Assets,
+        map: &'a dyn Fn(ViewAreaMessage) -> M,
+        templates: Option<&TemplateSlot<'a, M>>,
+        thumbs: &'a dyn crate::template::ThumbLookup,
+        roles: &'a dyn crate::template::RoleLookup,
+    ) -> Element<'a, M> {
         use view_model::palette::ThemeMode;
 
         let palette = match frame.settings.theme.resolve(frame.system_mode) {
@@ -555,6 +578,7 @@ impl ViewArea {
             map,
             templates,
             thumbs,
+            roles,
         };
         let state = self.state(frame);
         ui::render(state, &cx, self.definition.as_ref())

@@ -7,7 +7,9 @@ use crate::frame::message::{
     NotificationMessage,
 };
 use crate::frame::settings::sidebar_width_for_cursor;
-use crate::frame::state::{FocusRegion, FrameState, PathEdit, Popover, SelectionSummary};
+use crate::frame::state::{
+    FocusRegion, FrameState, PathEdit, Popover, SelectionSummary, StatusNote,
+};
 use crate::frame::toolbar::{self, ToolbarControl};
 
 /// The first matching action of the Esc cascade.
@@ -175,11 +177,24 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             match message {
                 NotificationMessage::Dismiss(id) => state.notifications.dismiss(id),
                 NotificationMessage::ToggleDetails(id) => state.notifications.toggle(id),
+                NotificationMessage::Act(id) => {
+                    let request = state
+                        .notifications
+                        .action_of(id)
+                        .map(|action| action.request.clone());
+                    state.notifications.dismiss(id);
+                    return request.map(Effect::Request).into_iter().collect();
+                }
             }
             Vec::new()
         }
         FrameMessage::Tick(now) => {
             state.notifications.expire(now);
+            if let Some(note) = &state.status_note
+                && now.saturating_duration_since(note.raised_at) >= StatusNote::LIFETIME
+            {
+                state.status_note = None;
+            }
             if state.assistant.chat.running {
                 let chat = &mut state.assistant.chat;
                 chat.anim = chat.anim.wrapping_add(1);
@@ -245,6 +260,14 @@ fn reduce_dialog(state: &mut FrameState, message: DialogMessage) -> Vec<Effect> 
                     confirm.pending = true;
                     HostRequest::ConfirmDeleteWithoutTrash
                 }
+                Dialog::OpenUri(open) => {
+                    open.pending = true;
+                    HostRequest::ConfirmOpenUri
+                }
+                Dialog::OpenWith(open) => {
+                    open.pending = true;
+                    HostRequest::ConfirmOpenWith
+                }
                 Dialog::GrantPermission(grant) => {
                     grant.pending = true;
                     HostRequest::GrantPermission {
@@ -270,6 +293,8 @@ fn open_dialog(state: &mut FrameState, request: dialog::DialogRequest) -> Vec<Ef
         }
         dialog::DialogRequest::DeletePermanently { .. }
         | dialog::DialogRequest::NoTrash { .. }
+        | dialog::DialogRequest::OpenUri { .. }
+        | dialog::DialogRequest::OpenWith { .. }
         | dialog::DialogRequest::GrantPermission { .. } => None,
     };
 
@@ -533,6 +558,12 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
         HostUpdate::DialogClosed => state.dialog = None,
         HostUpdate::Notify(spec) => {
             state.notifications.push(spec);
+        }
+        HostUpdate::NotifyWithAction { spec, action } => {
+            state.notifications.push_with(spec, Some(action));
+        }
+        HostUpdate::StatusNote { text, raised_at } => {
+            state.status_note = Some(StatusNote { text, raised_at });
         }
         HostUpdate::Diagnostics(rows) => state.diagnostics.set_rows(rows),
     }

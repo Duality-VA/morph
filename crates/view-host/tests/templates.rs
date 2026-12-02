@@ -1960,3 +1960,184 @@ mod image_node {
         assert!(top >= 64.0);
     }
 }
+
+// ---- CP6: the Row_Button_Column (tasks 6.17 and 6.19) ----
+
+mod row_buttons {
+    use super::*;
+    use std::num::NonZeroU16;
+    use view_host::template::RoleLookup;
+    use view_host::template::widget::row_button_tip;
+    use view_model::action::Role;
+    use view_model::template::{RowAction, RowButton};
+
+    fn button_column(action: RowAction) -> ColumnSpec {
+        ColumnSpec {
+            label: Some(String::new()),
+            button: Some(RowButton {
+                label: "Open in editor".to_owned(),
+                action,
+            }),
+            ..ColumnSpec::of(
+                FieldRef::Name,
+                NonZeroU16::new(1).expect("one"),
+                ColumnAlign::Start,
+            )
+        }
+    }
+
+    fn columns() -> Vec<ColumnSpec> {
+        vec![
+            ColumnSpec::of(
+                FieldRef::Name,
+                NonZeroU16::new(2).expect("two"),
+                ColumnAlign::Start,
+            ),
+            button_column(RowAction::OpenWith(Role::Editor)),
+        ]
+    }
+
+    struct Roles(Option<&'static str>);
+
+    impl RoleLookup for Roles {
+        fn label(&self, _role: Role) -> Option<&str> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn each_row_gets_a_button_and_the_message_names_the_pressed_row() {
+        let assets = Assets::load().expect("assets load");
+        let columns = columns();
+        let config = table_config(&columns, None);
+        let store = FixtureStore::store(vec![
+            FixtureStore::dir("a", "alpha"),
+            FixtureStore::dir("b", "beta"),
+            FixtureStore::dir("c", "gamma"),
+        ]);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+
+        let first = {
+            let mut ui = Simulator::with_size(
+                Settings::default(),
+                Size::new(900.0, 560.0),
+                table(
+                    &store,
+                    &state,
+                    &selection,
+                    config,
+                    ctx(&assets, Density::Comfortable),
+                ),
+            );
+            ui.find("Open in editor").expect("a button").bounds()
+        };
+
+        // The buttons sit one row apart: press each in turn.
+        let mut pressed = Vec::new();
+        for row in 0..3 {
+            let mut ui = Simulator::with_size(
+                Settings::default(),
+                Size::new(900.0, 560.0),
+                table(
+                    &store,
+                    &state,
+                    &selection,
+                    config,
+                    ctx(&assets, Density::Comfortable),
+                ),
+            );
+            let at = Point::new(
+                first.x + first.width / 2.0,
+                first.y + first.height / 2.0 + 32.0 * row as f32,
+            );
+            click_at(&mut ui, at);
+            pressed.extend(
+                ui.into_messages()
+                    .filter(|message| matches!(message, TemplateMessage::RowButton { .. })),
+            );
+        }
+        assert_eq!(
+            pressed,
+            vec![
+                TemplateMessage::RowButton {
+                    column: 1,
+                    entry: SessionId::new("a"),
+                },
+                TemplateMessage::RowButton {
+                    column: 1,
+                    entry: SessionId::new("b"),
+                },
+                TemplateMessage::RowButton {
+                    column: 1,
+                    entry: SessionId::new("c"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_selects_nothing() {
+        let assets = Assets::load().expect("assets load");
+        let columns = columns();
+        let config = table_config(&columns, None);
+        let store = FixtureStore::store(vec![FixtureStore::dir("a", "alpha")]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        let mut selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        ui.click("Open in editor").expect("the button");
+        let messages: Vec<TemplateMessage> = ui.into_messages().collect();
+        apply(&mut state, &store, &mut selection, messages);
+        assert!(selection.ids().is_empty(), "the button is not a row press");
+    }
+
+    #[test]
+    fn a_button_column_header_is_blank_and_does_not_sort() {
+        let assets = Assets::load().expect("assets load");
+        let columns = columns();
+        let config = table_config(&columns, None);
+        let store = FixtureStore::store(vec![FixtureStore::dir("a", "alpha")]);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        // `Name` is the one sortable header; the button column adds none.
+        assert!(ui.find("Name").is_ok());
+        let first = ui.find("Open in editor").expect("the button").bounds();
+        assert!(first.y > 20.0, "the button is in a row, not the header");
+    }
+
+    #[test]
+    fn the_tooltip_names_the_application_or_says_none_is_configured() {
+        let action = RowAction::OpenWith(Role::Editor);
+        assert_eq!(
+            row_button_tip(&action, &Roles(Some("zed"))).as_deref(),
+            Some("Open in zed")
+        );
+        assert_eq!(
+            row_button_tip(&action, &Roles(None)).as_deref(),
+            Some("No editor configured")
+        );
+        // Other row actions have no application to name.
+        assert_eq!(row_button_tip(&RowAction::Open, &Roles(Some("zed"))), None);
+    }
+}

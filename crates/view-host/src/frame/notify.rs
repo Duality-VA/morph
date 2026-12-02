@@ -31,6 +31,15 @@ pub struct NotificationSpec {
     pub raised_at: Instant,
 }
 
+/// A control on a notification: a label and the request it raises.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationAction {
+    /// The control's label.
+    pub label: String,
+    /// What pressing it asks the application to do.
+    pub request: crate::frame::message::HostRequest,
+}
+
 /// A notification identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NotificationId(u64);
@@ -44,6 +53,8 @@ pub struct Notification {
     pub spec: NotificationSpec,
     /// Whether its details are expanded.
     pub expanded: bool,
+    /// Its control, when it has one.
+    pub action: Option<NotificationAction>,
 }
 
 /// The bounded column of notifications, oldest first.
@@ -61,6 +72,15 @@ impl NotificationStack {
 
     /// Adds a notification, evicting first when full.
     pub fn push(&mut self, spec: NotificationSpec) -> NotificationId {
+        self.push_with(spec, None)
+    }
+
+    /// Adds a notification with an optional control.
+    pub fn push_with(
+        &mut self,
+        spec: NotificationSpec,
+        action: Option<NotificationAction>,
+    ) -> NotificationId {
         if self.items.len() >= Self::LIMIT {
             let victim = self
                 .items
@@ -76,8 +96,17 @@ impl NotificationStack {
             id,
             spec,
             expanded: false,
+            action,
         });
         id
+    }
+
+    /// The control of a notification, when it has one.
+    pub fn action_of(&self, id: NotificationId) -> Option<&NotificationAction> {
+        self.items
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| item.action.as_ref())
     }
 
     /// Removes a notification.

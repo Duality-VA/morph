@@ -228,11 +228,12 @@ impl App {
             &self.state.selection,
             context,
         );
-        let area = self.state.view_area.view_with_thumbs(
+        let area = self.state.view_area.view_with_lookups(
             &self.state.frame,
             &self.shell.assets,
             map,
             Some(&slot),
+            &self.state,
             &self.state,
         );
         let secret = self

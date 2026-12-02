@@ -10,7 +10,7 @@ use crate::frame::assistant::PanelMessage;
 use crate::frame::diagnostics::DiagnosticRow;
 use crate::frame::dialog::{DialogMessage, DialogRequest};
 use crate::frame::keymap::KeyChord;
-use crate::frame::notify::{NotificationId, NotificationSpec};
+use crate::frame::notify::{NotificationAction, NotificationId, NotificationSpec};
 use crate::frame::state::{
     ClipboardState, FocusRegion, ListingSummary, Location, LocationPath, OperationStatus, Place,
     PluginRef, ScrapeStatus, SelectionSummary, ViewChoice, ViewChoiceId, WatchState,
@@ -111,6 +111,8 @@ pub enum NotificationMessage {
     Dismiss(NotificationId),
     /// Expand or collapse its details.
     ToggleDetails(NotificationId),
+    /// Press its control.
+    Act(NotificationId),
 }
 
 /// What the frame asks the application to do.
@@ -162,6 +164,12 @@ pub enum HostRequest {
     ConfirmDeletePermanently,
     /// Confirm the permanent delete because there is no Trash.
     ConfirmDeleteWithoutTrash,
+    /// Open the link the open dialog showed.
+    ConfirmOpenUri,
+    /// Open the entry the open-with dialog showed.
+    ConfirmOpenWith,
+    /// Open the folder of the Settings_File, where `open_with.editor` is set.
+    OpenSettingsFolder,
     /// Grant a plugin a Permission the user just confirmed.
     GrantPermission {
         /// The plugin id.
@@ -251,6 +259,20 @@ pub enum HostUpdate {
     DialogClosed,
     /// Raise a notification.
     Notify(NotificationSpec),
+    /// Show a notification with one control that raises a request.
+    NotifyWithAction {
+        /// The notification.
+        spec: NotificationSpec,
+        /// The control and what it asks.
+        action: NotificationAction,
+    },
+    /// Show a short note in the status bar for a few seconds.
+    StatusNote {
+        /// The text.
+        text: String,
+        /// When it was raised.
+        raised_at: std::time::Instant,
+    },
     /// Replace the diagnostics rows.
     Diagnostics(Vec<DiagnosticRow>),
 }

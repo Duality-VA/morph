@@ -12,7 +12,7 @@ use view_host::{HostUpdate, NavKind};
 use view_model::tokens::Tone;
 
 use crate::command::Command;
-use crate::state::AppState;
+use crate::state::{AppState, PendingOpen};
 use crate::update::{apply_host_update, diagnostics, navigation, views};
 use crate::uri::{self, CheckedUri};
 
@@ -85,6 +85,47 @@ pub fn uri_requested(
         plugin_name,
         uri: checked,
     }
+}
+
+/// Handles one `LocationEvent::OpenUriRequested`: a refusal notifies, an
+/// allowed link opens or asks first (Requirements 37.3 and 37.5).
+pub fn uri_event(state: &mut AppState, plugin: &plugin_host::PluginId, uri: &str) -> Vec<Command> {
+    match uri_requested(state, plugin, uri) {
+        UriDecision::Refused(commands) => commands,
+        UriDecision::Open(mut commands) => {
+            commands.extend(status_note(state, view_host::frame::status::uri_text(uri)));
+            commands
+        }
+        UriDecision::Confirm { plugin_name, uri } => {
+            let request = view_host::frame::dialog::DialogRequest::OpenUri {
+                plugin_name,
+                uri: uri.as_str().to_owned(),
+            };
+            state.pending_open = Some(PendingOpen::Uri {
+                plugin: plugin.clone(),
+                uri,
+            });
+            apply_host_update(state, HostUpdate::OpenDialog(request))
+        }
+    }
+}
+
+/// The user confirmed the open-link dialog.
+pub fn confirm_pending_uri(state: &mut AppState) -> Vec<Command> {
+    let mut commands = Vec::new();
+    if let Some(PendingOpen::Uri { plugin, uri }) = state.pending_open.take() {
+        let text = view_host::frame::status::uri_text(uri.as_str());
+        commands.extend(confirm_uri(state, &plugin, uri, true));
+        commands.extend(status_note(state, text));
+    }
+    commands.extend(apply_host_update(state, HostUpdate::DialogClosed));
+    commands
+}
+
+/// Shows a short note in the status bar for five seconds.
+fn status_note(state: &mut AppState, text: String) -> Vec<Command> {
+    let raised_at = state.now;
+    apply_host_update(state, HostUpdate::StatusNote { text, raised_at })
 }
 
 /// Records the user's answer for one plugin and scheme (Requirement 37.5).
@@ -228,6 +269,94 @@ pub fn confirm_open_with(
     vec![open_with_command(&app, &entry)]
 }
 
+/// Handles one `LocationEvent::OpenWithRequested`: no application raises the
+/// notification, otherwise the entry opens or the user is asked first
+/// (Requirements 49.4 to 49.7).
+pub fn open_with_event(
+    state: &mut AppState,
+    plugin: &plugin_host::PluginId,
+    id: &HostSessionId,
+    role: view_model::action::Role,
+) -> Vec<Command> {
+    match open_with_requested(state, plugin, id, role) {
+        OpenWithDecision::NoApp => apply_host_update(
+            state,
+            HostUpdate::NotifyWithAction {
+                spec: NotificationSpec {
+                    text: format!("No application is configured for {}", role.as_str()),
+                    tone: Tone::Warning,
+                    details: Vec::new(),
+                    raised_at: state.now,
+                },
+                action: view_host::frame::notify::NotificationAction {
+                    label: "Settings".to_owned(),
+                    request: view_host::HostRequest::OpenSettingsFolder,
+                },
+            },
+        ),
+        OpenWithDecision::Confirm {
+            plugin_name,
+            entry_name,
+            display,
+            program,
+        } => {
+            state.pending_open = Some(PendingOpen::With {
+                plugin: plugin.clone(),
+                id: id.clone(),
+                role,
+            });
+            apply_host_update(
+                state,
+                HostUpdate::OpenDialog(view_host::frame::dialog::DialogRequest::OpenWith {
+                    plugin_name,
+                    entry_name,
+                    display,
+                    program: program.display().to_string(),
+                }),
+            )
+        }
+        OpenWithDecision::Open(mut commands) => {
+            commands.extend(note_launch(state, id, role));
+            commands
+        }
+    }
+}
+
+/// The user confirmed the open-with dialog.
+pub fn confirm_pending_open_with(state: &mut AppState) -> Vec<Command> {
+    let mut commands = Vec::new();
+    if let Some(PendingOpen::With { plugin, id, role }) = state.pending_open.take() {
+        commands.extend(confirm_open_with(state, &plugin, &id, role, true));
+        commands.extend(note_launch(state, &id, role));
+    }
+    commands.extend(apply_host_update(state, HostUpdate::DialogClosed));
+    commands
+}
+
+/// Remembers the entry and application of a launch, and shows
+/// `Opening <entry> in <application>` in the status bar (Requirement 49.4).
+fn note_launch(
+    state: &mut AppState,
+    id: &HostSessionId,
+    role: view_model::action::Role,
+) -> Vec<Command> {
+    let entry_name = state
+        .plugin
+        .as_ref()
+        .and_then(|runtime| runtime.resolve_id(id))
+        .map(|entry| entry.name.clone());
+    let display = state
+        .resolved_roles
+        .get(&role)
+        .map(|app| app.display.clone());
+    let (Some(entry_name), Some(display)) = (entry_name, display) else {
+        return Vec::new();
+    };
+    let text = view_host::frame::status::open_with_text(&entry_name, &display);
+    state.last_launch = Some((entry_name, display));
+    status_note(state, text)
+}
+
 fn open_with_command(
     app: &crate::open_with::ResolvedApp,
     entry: &plugin_host::ResolvedId,
@@ -246,11 +375,19 @@ pub fn opened_with(
     let Err(error) = result else {
         return Vec::new();
     };
+    // A path the launcher cannot take safely names the entry and the
+    // application, so the user knows which press failed (Requirement 49.7).
+    let text = match (&error, state.last_launch.as_ref()) {
+        (crate::open_with::LaunchError::Unsafe, Some((entry, display))) => {
+            format!("Could not open {entry} with {display}: {error}")
+        }
+        _ => error.to_string(),
+    };
     apply_host_update(
         state,
         HostUpdate::Notify(NotificationSpec {
-            text: error.to_string(),
-            tone: Tone::Danger,
+            text,
+            tone: Tone::Warning,
             details: Vec::new(),
             raised_at: state.now,
         }),

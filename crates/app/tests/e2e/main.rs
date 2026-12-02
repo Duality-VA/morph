@@ -24,6 +24,7 @@ mod filter_rules;
 mod games;
 mod grants;
 mod navigation_rules;
+mod open_dialogs;
 mod opener;
 mod operation_rules;
 mod permissions_draft;

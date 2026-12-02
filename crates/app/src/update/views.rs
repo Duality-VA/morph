@@ -53,6 +53,16 @@ pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) 
             LocationEvent::OpenRequested { id, .. } => {
                 commands.extend(crate::update::opener::requested(state, &id));
             }
+            LocationEvent::OpenUriRequested { plugin, uri, .. } => {
+                commands.extend(crate::update::opener::uri_event(state, &plugin, &uri));
+            }
+            LocationEvent::OpenWithRequested {
+                plugin, id, role, ..
+            } => {
+                commands.extend(crate::update::opener::open_with_event(
+                    state, &plugin, &id, role,
+                ));
+            }
             LocationEvent::DraftLoaded {
                 plugin,
                 result,
@@ -307,6 +317,9 @@ fn template_definition(
 
 /// Applies one message from the active template (Requirement 11.8).
 pub fn template_message(state: &mut AppState, message: TemplateMessage) -> Vec<Command> {
+    if let TemplateMessage::RowButton { column, entry } = message {
+        return row_button(state, column, &entry);
+    }
     let captures_input = state.frame.captures_input();
     let outputs = {
         let Some(template) = state.template.as_mut() else {
@@ -317,6 +330,26 @@ pub fn template_message(state: &mut AppState, message: TemplateMessage) -> Vec<C
     let mut commands = apply_template_outputs(state, outputs);
     commands.extend(crate::thumbs::refresh(state));
     commands
+}
+
+/// Answers one Row_Button_Column press (Requirements 49.10 and 49.11).
+///
+/// The action comes from the Definition's column and the pressed row's entry,
+/// never from the message, and then travels the same delivery checks as any
+/// pressed action.
+fn row_button(state: &mut AppState, column: usize, entry: &SessionId) -> Vec<Command> {
+    let Some((instance, render_id)) = state.active_instance else {
+        return Vec::new();
+    };
+    let host: HostSessionId = entry.clone().into();
+    let Some(action) = state
+        .plugin
+        .as_ref()
+        .and_then(|runtime| runtime.row_button_action(instance, render_id, column, &host))
+    else {
+        return Vec::new();
+    };
+    deliver(state, action.to_action())
 }
 
 /// Rebuilds the template after an Entry_Store change (Requirement 11.8).

@@ -306,6 +306,19 @@ fn handle_request(state: &mut AppState, request: HostRequest) -> Vec<Command> {
             operations::cancel(state);
             Vec::new()
         }
+        HostRequest::ConfirmOpenUri => opener::confirm_pending_uri(state),
+        HostRequest::ConfirmOpenWith => opener::confirm_pending_open_with(state),
+        HostRequest::OpenSettingsFolder => {
+            let directory = state
+                .config_dir
+                .settings_file
+                .parent()
+                .map(std::path::Path::to_path_buf);
+            match directory {
+                Some(directory) => vec![Command::OpenPluginDirectory { directory }],
+                None => Vec::new(),
+            }
+        }
         HostRequest::GrantPermission { plugin, permission } => {
             let mut commands = match plugin_host::Permission::parse(&permission) {
                 Some(permission) => crate::grants::grant_from_panel(state, &plugin, permission),

@@ -798,6 +798,10 @@ fn status_view<'a>(
         );
     }
 
+    if let Some(note) = &state.status_note {
+        right.push(text(note.text.clone()).size(size).color(muted).into());
+    }
+
     if let Some(scrape) = &state.scrape
         && let Some(text_value) = status::scrape_text(scrape)
     {
@@ -1188,7 +1192,7 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
     // notification timeout needs; one subscription serves both.
     let notifications = if state.assistant.open && state.assistant.chat.running {
         iced::time::every(std::time::Duration::from_millis(120)).map(FrameMessage::Tick)
-    } else if state.notifications.has_timed() {
+    } else if state.notifications.has_timed() || state.status_note.is_some() {
         iced::time::every(std::time::Duration::from_millis(250)).map(FrameMessage::Tick)
     } else {
         Subscription::none()

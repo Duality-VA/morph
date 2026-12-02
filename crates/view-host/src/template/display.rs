@@ -361,7 +361,7 @@ fn normalise_columns(columns: &[ColumnSpec]) -> (Vec<ColumnSpec>, Vec<RenderNote
     let name_positions: Vec<usize> = result
         .iter()
         .enumerate()
-        .filter(|(_, column)| column.field == FieldRef::Name)
+        .filter(|(_, column)| column.field == FieldRef::Name && column.button.is_none())
         .map(|(index, _)| index)
         .collect();
 
@@ -382,7 +382,8 @@ fn normalise_columns(columns: &[ColumnSpec]) -> (Vec<ColumnSpec>, Vec<RenderNote
         });
     } else if name_positions[0] != 0 || name_positions.len() > 1 {
         let first_name = result.remove(name_positions[0]);
-        result.retain(|column| column.field != FieldRef::Name);
+        // A button column carries `name` only as a placeholder field.
+        result.retain(|column| column.field != FieldRef::Name || column.button.is_some());
         result.insert(0, first_name);
         notes.push(RenderNote {
             kind: RenderNoteKind::Substitution,

@@ -1491,9 +1491,20 @@ impl Walker {
             );
             if button_present {
                 if let Some(button) = self.row_button(&column_table, path, index)? {
+                    // The column's own `label` is its header, which may be
+                    // empty; the button's label is drawn in each row.
+                    let header = self
+                        .checked_string(
+                            &column_table,
+                            path,
+                            "label",
+                            &format!("columns[{index}].label"),
+                            false,
+                        )?
+                        .unwrap_or_default();
                     result.push(ColumnSpec {
                         field: FieldRef::Name,
-                        label: Some(button.label.clone()),
+                        label: Some(header),
                         width: NonZeroU16::new(1).unwrap_or(NonZeroU16::MIN),
                         align: ColumnAlign::Start,
                         button: Some(button),

@@ -230,7 +230,10 @@ packed-refs-only branch, an index v4, a git file inside and one pointing
 outside, and a plain folder. Views can carry `action.open_uri` Launch buttons
 for allowlisted `steam`, `http` and `https` links, and `action.open_with` row
 buttons that start the user's editor with the entry's path as its only
-argument; both ask once per plugin and scheme or role. The draft and Save cards
+argument; both ask once per plugin and scheme or role, link buttons show the
+URI as a tooltip, and the dialogs, the status note and the no-application
+notification are covered by headless rendering and message tests with a
+recording Opener and Launcher. The draft and Save cards
 ask for a declared Permission, and the Plugin_Landing rows carry `Grant` (after
 a confirmation) and `Revoke`, covered by headless rendering and message tests.
 No window Acceptance_Run
