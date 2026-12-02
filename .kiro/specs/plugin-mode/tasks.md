@@ -703,67 +703,67 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
 
 - [ ] 5. F5 + F6: Folder scrapers, hidden entries, the Projects_Example and images (CP5)
 
-  - [ ] 5.1 [Backend] Add `fs.find`
+  - [x] 5.1 [Backend] Add `fs.find`
     - `crates/plugin-host/src/fs_api.rs`: `fs.find(dir_id, pattern, { max_depth, limit })` returning `{ entries, partial }` in `update` and `scrape.run` only; `dir_id` a folder or the Location (`OutOfScope` for unknown or links, `NotDirectory` for files); `pattern` 1–128 bytes; `max_depth` 1–3 (default 1); `limit` 1–200 (default 50); breadth-first through `Vfs::list` pages of 1,000, at most 2,000 folders, no link descent, the session's hidden rule; results sorted by path with `natural` order; Session_Ids issued only for matches through `IdTable::entry_id`; `partial = true` on limit or budget end instead of an error.
     - `pub fn name_matches(pattern, name) -> bool` (case-insensitive, `*` and `?` match the whole name, a plain word matches anywhere, `[`, `{`, `\` literal) with unit tests.
     - _Requirements: 32.2, 32.3, 32.4_
 
-  - [ ] 5.2 [Backend] Write the property test for `fs.find`
+  - [x] 5.2 [Backend] Write the property test for `fs.find`
     - **Property 24: `fs.find` stays inside its folder and its bounds**
     - New `crates/plugin-host/tests/fs_find.rs` with in-memory trees of folders, files, links and hidden entries, against a reference glob and substring matcher.
     - **Validates: Requirements 32.2, 32.3**
 
-  - [ ] 5.3 [Backend] Resolve and forget Session_Ids without filesystem calls
+  - [x] 5.3 [Backend] Resolve and forget Session_Ids without filesystem calls
     - `crates/plugin-host/src/session.rs`: `IdRecord` gains `bytes`, `modified` and `name` from the engine `Entry`; `IdTable::forget_below(&VfsPath)` removes an id and every id issued below its path.
     - `runtime.rs`: `pub fn resolve_id(&self, id: &SessionId) -> Option<ResolvedId { path, entry, kind, bytes, modified, name }>`. `location.rs` `apply_event` calls `forget_below` for each id that dies with a Removed or Renamed event.
     - _Requirements: 33.4, 35.3_
 
-  - [ ] 5.4 [Backend] Add the `file` field type
+  - [x] 5.4 [Backend] Add the `file` field type
     - `crates/view-model/src/value.rs`: `FieldType::File` and `FieldValue::File(SessionId)`.
     - `crates/plugin-host/src/scrape/fields.rs`: `validate` takes the scraped entry's record and an `IdTable` read guard; a `file` value is kept only when it is a current Session_Id that names the scraped entry or an entry below it, else dropped with `DropReason::NotInScrapedEntry` and the drop diagnostic.
     - `scrape/cache.rs`: stores a `file` value as `EntryId` and `VfsPath` and re-issues a current Session_Id on a hit after checking the path is still below the scraped entry; an id that no longer resolves is missing.
     - `view-host` `kind::value_of` and `kind::cell`: a `file` column shows the referenced entry's display name, from the Entry_Store or a Shell-built name map from `resolve_id`.
     - _Requirements: 33.1, 33.2, 33.3, 33.4_
 
-  - [ ] 5.5 [Backend] Write the property test for `file` field scoping
+  - [x] 5.5 [Backend] Write the property test for `file` field scoping
     - **Property 25: `file` field values are always scoped**
     - In `crates/plugin-host/src/scrape/fields.rs` and `crates/plugin-host/tests/scrape.rs`.
     - **Validates: Requirements 33.2, 33.4**
 
-  - [ ] 5.6 [Backend] Write the folder scraper tests
+  - [x] 5.6 [Backend] Write the folder scraper tests
     - `crates/plugin-host/tests/scrape.rs`: `folder_rescrapes_when_its_modified_time_changes`; a cached `file` value is re-issued as a current id after a new Location_Session; a removed poster makes the field missing; a sibling folder's id, the Location's id, an ended session's id and a non-id string are dropped.
     - `crates/plugin-host/tests/fs_api.rs`: ids returned by `fs.find` are accepted by `fs.read` and `doc.read`.
     - _Requirements: 32.4, 32.5, 33.2, 33.4_
 
-  - [ ] 5.7 [Backend] Enable the Iced image widget and the six image decoders
+  - [x] 5.7 [Backend] Enable the Iced image widget and the six image decoders
     - Workspace `Cargo.toml`: `iced` features `["tokio", "svg", "image-without-codecs"]`; `image` 0.25.10 (re-checked on crates.io) with `default-features = false` and `png`, `jpeg`, `gif`, `webp`, `bmp`, `tiff`; `crates/app/Cargo.toml` gains `image.workspace = true` as a normal dependency (replacing the dev-dependency of task 4.13).
     - Run `cargo tree -e features -i image` and record in the commit that exactly the six decoders are enabled.
     - `.kiro/steering/tech.md` UI row: "Features: default plus `tokio`, `svg` and `image-without-codecs`. MOR-27 pulls the image widget forward from V-019; decoding happens in `app` with `image` 0.25.10, six formats."
     - _Requirements: 34.1, 34.2, 42.5, 44.8_
 
-  - [ ] 5.8 [Backend] Add the `ui.image` primitive and the thumbnail lookup contract
+  - [x] 5.8 [Backend] Add the `ui.image` primitive and the thumbnail lookup contract
     - `crates/view-model/src/node.rs`: `ViewNode::Image(ImageNode { entry: Option<SessionId>, size: ImageSize { Sm, Md, Lg }, sizing: Sizing })`. `template.rs`: `ThumbBucket { Px64, Px128, Px256 }`.
     - `crates/plugin-host/src/ui_api.rs` and `convert/elements.rs`: `ui.image { entry, size, width, height }` in `render` only, one node, `ELEMENT_TYPES` with 19 constructors; a non-string `entry` warns with `InvalidToken` and becomes `None`; path, URL or byte keys warn as unknown. `ui.cards` `image` accepts a `fields.<name>` reference.
     - `crates/view-host/src/template/mod.rs` (non-widget): `pub trait ThumbLookup { fn get(&self, id, bucket) -> Option<&iced::widget::image::Handle>; fn known(&self, id) -> bool; }` and `RenderCtx.thumbs: &dyn ThumbLookup` with an empty implementation for tests. Add the minimal `ViewNode::Image` arm that draws an empty box of the requested size, marked `// UI: task 5.25`.
     - _Requirements: 36.1, 36.2, 36.4, 24.4, 33.3_
 
-  - [ ] 5.9 [Backend] Implement the thumbnail pipeline in the Shell
+  - [x] 5.9 [Backend] Implement the thumbnail pipeline in the Shell
     - New `crates/app/src/thumbs.rs`: `Thumbnails` with `demand`, `finished`, `forget`, `reset`; `ThumbKey { entry, bucket, bytes, modified }`; `DECODE_CONCURRENT = 2`, `MAX_INPUT_BYTES = 20 MiB`, `MAX_PIXELS = 40,000,000`, `CACHE_BYTES = 64 MiB`; least-recently-demanded eviction; `Failed` kept and not retried.
     - `Command::DecodeThumb { generation, key, path }`: `Vfs::stat`, `Vfs::read` ≤ 20 MiB, then on `spawn_blocking` `ImageReader::with_guessed_format()` with `Limits` (16,384 px, 192 MiB), the 40-megapixel header check before decoding, EXIF orientation, `thumbnail(bucket)`, `to_rgba8()`; the Update_Function builds `Handle::from_rgba`. Check the `image` 0.25.10 method names against its documentation.
     - The wanted list comes from the active spec (grid image entries by extension, cards `image = "entry"` or a `file` field, `ui.image` entries through `resolve_id`), visible first after a 100 ms debounced viewport report; `leave_location` resets; Removed and Renamed watch events call `forget`. `AppState` implements `ThumbLookup` for `RenderCtx`. No decode on the UI_Thread and no plugin diagnostic for a broken image.
     - _Requirements: 34.3, 35.1, 35.2, 35.3, 35.4, 35.6, 35.7_
 
-  - [ ] 5.10 [Backend] Write the property test for thumbnail limits
+  - [x] 5.10 [Backend] Write the property test for thumbnail limits
     - **Property 26: Thumbnail limits and cache keys hold**
     - In `crates/app/src/thumbs.rs` with in-memory images; plus unit tests for a 20 MiB + 1 file, a 50-megapixel header, the ≤ 256 px result and EXIF orientation 6.
     - `.config/nextest.toml`: the `thumbnails` group (`package(morph) and test(/thumbs::/)`, `max-threads = 2`); `docs/references/testing.md` explains it.
     - **Validates: Requirements 35.1, 35.2, 35.3, 35.4**
 
-  - [ ] 5.11 [Backend] Record the unknown-entry diagnostic for `ui.image`
+  - [x] 5.11 [Backend] Record the unknown-entry diagnostic for `ui.image`
     - `crates/app/src/update/mod.rs`: `record_runtime_diagnostic` takes the plugin id; while building the wanted list, an `ImageNode.entry` that `resolve_id` does not know records `ui.image: entry <id> is not an entry of this folder` once per view instance and render id.
     - _Requirements: 36.3_
 
-  - [ ] 5.12 [Backend] Generate the games Fixture_Folder
+  - [x] 5.12 [Backend] Generate the games Fixture_Folder
     - `crates/app/examples/demo_fixtures.rs`: at least 6 folders with invented slugs, each with a geometric `poster.png` drawn by the generator, `info.json` `{ title, creator, year, uri = "https://example.org/games/<slug>" }`, and a `README.md` in some; no third-party trademark or artwork. Commit the generated files.
     - _Requirements: 38.2, 38.4, 38.5_
 
@@ -772,18 +772,18 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `crates/app/tests/e2e/`: the games scraper fills `poster` file fields on `games/`; no Vfs call on the Update_Function's thread while a grid of images scrolls (Recording_Vfs).
     - _Requirements: 8.7, 32.1, 32.6, 35.1_
 
-  - [ ] 5.14 [Backend] Write the CP5 documentation
+  - [x] 5.14 [Backend] Write the CP5 documentation
     - `docs/specs/plugin.md` §9.1, §9.2, §10.1, §11, §19: `fs.find`, the `file` field type, the folder cache-key rule and its one-level limit, `ui.image`, Properties 24–26. `docs/specs/view.md` §6.4: the thumbnail pipeline, buckets and bounds, grid thumbnails, `ui.image`. `docs/specs/integration.md` §15: the thumbnail queue and its threads. `.kiro/steering/plugin-boundary.md`: `fs.find`. `README.md`: the games folder and images.
     - _Requirements: 42.2, 42.3, 42.4, 42.5_
 
-  - [ ] 5.15 [Backend] Add the Permission model and the manifest `permissions` key
+  - [x] 5.15 [Backend] Add the Permission model and the manifest `permissions` key
     - New `crates/plugin-host/src/permissions.rs`: `Permission { HiddenEntries }` with `name`, `parse` and `description` (`Read hidden files and folders, such as .git, inside the folders you open`); `GrantSet`, `Grant { source, granted_at_ms }`, `GrantSource { User, Bundled }`, `PermissionSet`; `pub fn effective(declared, grants, plugin) -> BTreeSet<Permission>`; the pure Grant_Store codec `decode_grants(json) -> Result<GrantSet, GrantFileError>` and `encode_grants(&GrantSet) -> String` for `{ "version": 1, "grants": [...] }`, entries sorted by plugin id and Permission name. Nothing in this file names `.git` except the description text.
     - `manifest.rs`: parse `permissions` into `BTreeSet<Permission>`; an unknown name warns `unknown permission "<name>" ignored` and is dropped; a value that is not a list of strings warns and counts as empty.
     - `set_manifest` accepts `permissions` (DD-28, Requirement 3.9 as amended): the argument struct of task 1.2 gains `permissions: Option<Vec<String>>` and keeps `deny_unknown_fields`; the Tool refuses an unknown Permission name with the list of known names; `crates/app/src/assistant/project/manifest.rs` rewrites the key with `toml_edit`, keeping every other key and comment. Extend Property 31 (task 1.30) and Property 5 (task 1.3) with the new key; `id`, `api_version` and `entry` stay excluded (3.11).
     - Unit tests: the codec round trip, an unknown `version` and malformed JSON as `GrantFileError`, `effective` as declared ∩ granted for the plugin id.
     - _Requirements: 3.9, 3.11, 47.1, 47.2, 47.13_
 
-  - [ ] 5.16 [Backend] Enforce the Hidden_Entries_Permission in `plugin-host`
+  - [x] 5.16 [Backend] Enforce the Hidden_Entries_Permission in `plugin-host`
     - `runtime.rs`: `Runtime::set_grants(GrantSet)`; every load and every `set_grants` computes `effective(...)` for each worker, including the draft slot and Preview_Workers, and sends `WorkerRequest::SetPermissions(PermissionSet)` with the worker's generation. `worker.rs` stores it in `SandboxContext::permissions: Cell<PermissionSet>`, which no Lua function reads or writes (DD-27). The draft and the Saved_Plugin of one id share its grants; a fork starts without.
     - `fs_api.rs`: the `include_hidden` option of `fs.list`, `fs.find` and `fs.stat` through `hidden_option` before any Vfs call; a non-boolean value is an argument error; with the Permission in effect `ListOptions.include_hidden = true` and each entry table carries `hidden`; without it, `nil, { code = "NotGranted", message = 'hidden entries need the "hidden_entries" permission, which is not granted' }` and no entries. `NotGranted` joins the error code list.
     - `session.rs`: `IdRecord.hidden`; a hidden record is usable by `fs.stat`, `fs.read`, `fs.list`, `fs.find` and `doc.read` only while the Permission is in effect or the show-hidden toggle is on, else `NotGranted` (DD-30); `IdTable::forget_hidden()`. `Runtime::discard_scrape_cache(plugin)`. `resolve_id` answers `None` for a hidden record while the toggle is off, so `ui.image` draws the empty box.
@@ -793,7 +793,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Tests in `crates/plugin-host/tests/fs_api.rs` and `scrape.rs`: each refusal, the `hidden` flag, the toggle cases and the revoke path.
     - _Requirements: 32.3, 47.2, 47.8, 47.9, 47.10, 47.11, 47.12, 47.13_
 
-  - [ ] 5.17 [Backend] Write the property test for hidden entries
+  - [x] 5.17 [Backend] Write the property test for hidden entries
     - **Property 35: Hidden entries need an effective grant and never reach what the view draws**
     - New `crates/plugin-host/tests/prop_hidden_entries.rs`: a Plugin_Host over the in-memory Vfs with a test plugin whose `update` and `scrape.run` call `fs.list`, `fs.find` and `fs.stat`; generated declared sets, grant states, toggle states and trees with hidden and visible entries, with revocation in the generated event sequence so an id issued before a revoke is checked too; the oracle filters the generated tree directly.
     - **Validates: Requirements 32.3, 47.2, 47.8, 47.9, 47.10, 47.11, 47.12, 47.14**
