@@ -99,6 +99,7 @@ fn write_projects(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     mtimes.insert("gitfile-inside/git-meta/index".to_owned(), INDEX_MS);
     patch_index(&index)?;
     set_mtime(&index, INDEX_MS)?;
+    canonical_config(&repo.join("git-meta"))?;
     fs::write(repo.join(".git"), "gitdir: git-meta\n")?;
     fs::rename(repo.join(".git"), repo.join("dot-git"))?;
 
@@ -269,6 +270,15 @@ fn finish_repo(
     finish_dirty(repo, mtimes, name, dirty)
 }
 
+/// Writes a git config that does not depend on the platform's defaults.
+fn canonical_config(git_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(
+        git_dir.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+    )?;
+    Ok(())
+}
+
 fn finish_dirty(
     repo: &Path,
     mtimes: &mut BTreeMap<String, i64>,
@@ -286,6 +296,7 @@ fn finish_dirty(
     record_index(&index, mtimes, &format!("{name}/.git/index"))?;
     patch_index(&index)?;
     set_mtime(&index, INDEX_MS)?;
+    canonical_config(&repo.join(".git"))?;
     fs::rename(repo.join(".git"), repo.join("dot-git"))?;
     Ok(())
 }
