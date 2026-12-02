@@ -150,6 +150,15 @@ pub enum Reply {
         /// The entry or the engine error.
         result: Result<Entry>,
     },
+    /// One thumbnail decode ended.
+    ThumbDecoded {
+        /// The Thumbnail_Cache generation the decode belongs to.
+        generation: u64,
+        /// The cache key.
+        key: crate::thumbs::ThumbKey,
+        /// The pixels or the failure.
+        result: std::result::Result<crate::thumbs::Rgba, crate::thumbs::ThumbFailure>,
+    },
     /// One page of an expanded folder's child listing (Requirement 13.1).
     ChildListed {
         /// The generation the page belongs to.

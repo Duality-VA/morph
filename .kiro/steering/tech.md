@@ -9,7 +9,7 @@ inclusion: always
 | Layer | Choice | Notes |
 |---|---|---|
 | Language | Rust, edition 2024 | Toolchain 1.100 (2026-11) is installed |
-| UI | `iced` 0.14 | Rendering, input, and the application event loop. Features: default plus `tokio` and `svg`; `image` is deferred to V-019 |
+| UI | `iced` 0.14 | Rendering, input, and the application event loop. Features: default plus `tokio`, `svg` and `image-without-codecs`. MOR-27 pulls the image widget forward from V-019; decoding happens in `app` with `image` 0.25.10, six formats |
 | Plugin scripting | Lua 5.4 via `mlua` 0.12 | Embedded in `plugin-host`; features pinned in its manifest |
 | Async | `tokio` 1.54 | No blocking work on the UI thread |
 | Watching | `rustix` 1.1 inotify on Linux; `notify` 9.0 (RDCW backend) on Windows | Change notifications only after the read path is stable |

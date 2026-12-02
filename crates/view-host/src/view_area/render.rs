@@ -677,6 +677,20 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 None => template_box(cx, definition),
             }
         }
+        ViewNode::Image(node) => {
+            // UI: task 5.25 draws the handle through `image_slot`.
+            let side = f32::from(node.size.px());
+            container("")
+                .width(Length::Fixed(side))
+                .height(Length::Fixed(side))
+                .style(theme::container_tone_rounded(
+                    cx.palette,
+                    SurfaceTone::Surface,
+                    true,
+                    None,
+                ))
+                .into()
+        }
         _ => container(
             text("Unsupported primitive")
                 .size(px(cx, TextSize::Sm))

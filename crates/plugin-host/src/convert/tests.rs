@@ -6,7 +6,9 @@ use proptest::prelude::*;
 use view_model::action::{Action, ActionKey, ActionValue};
 use view_model::field::{ElementId, FieldRef, Fraction};
 use view_model::icon::IconName;
-use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
+use view_model::node::{
+    Align, ButtonStyle, ImageNode, ImageSize, Layout, ScrollDirection, SelectOption, ViewNode,
+};
 use view_model::template::{
     ColumnAlign, ColumnSpec, GridSpec, Group, SortDir, SortSpec, TableSpec, TileSize,
 };
@@ -1126,6 +1128,75 @@ fn cards_read_their_fields_badge_and_image() {
             .iter()
             .any(|warning| warning.reason == super::elements::WarningReason::UnknownComputed)
     );
+}
+
+#[test]
+fn image_reads_entry_size_and_layout_props() {
+    let definition = table("image")
+        .with("entry", string("e1"))
+        .with("size", string("lg"))
+        .with("width", string("fill"))
+        .with("height", string("shrink"));
+    let converted = convert(&definition).expect("image");
+    assert_eq!(
+        converted.node,
+        ViewNode::Image(ImageNode {
+            entry: Some(view_model::action::SessionId::new("e1")),
+            size: ImageSize::Lg,
+            sizing: view_model::layout::Sizing {
+                width: view_model::layout::Length::Fill,
+                height: view_model::layout::Length::Shrink,
+            },
+        })
+    );
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+
+    let min = convert(&table("image")).expect("image");
+    assert_eq!(
+        min.node,
+        ViewNode::Image(ImageNode {
+            entry: None,
+            size: ImageSize::Md,
+            sizing: view_model::layout::Sizing::default(),
+        })
+    );
+}
+
+#[test]
+fn image_warns_for_a_non_string_entry_and_for_path_url_or_bytes() {
+    let definition = table("image")
+        .with("entry", OwnedSource::integer(3))
+        .with("path", string("/tmp/x.png"))
+        .with("url", string("https://example.org/x.png"))
+        .with("bytes", OwnedSource::bytes(vec![1, 2, 3]));
+    let converted = convert(&definition).expect("image");
+    let ViewNode::Image(node) = converted.node else {
+        panic!("image");
+    };
+    assert_eq!(node.entry, None);
+    let keys: Vec<&str> = converted
+        .warnings
+        .iter()
+        .map(|warning| warning.key.as_str())
+        .collect();
+    assert!(keys.contains(&"entry"), "{keys:?}");
+    assert!(keys.contains(&"path"), "{keys:?}");
+    assert!(keys.contains(&"url"), "{keys:?}");
+    assert!(keys.contains(&"bytes"), "{keys:?}");
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.key == "entry"
+                && warning.reason == super::elements::WarningReason::InvalidToken)
+    );
+}
+
+#[test]
+fn an_image_counts_as_one_node() {
+    let definition = table("column").with_index(1, table("image"));
+    let converted = convert(&definition).expect("image in a column");
+    assert_eq!(converted.warnings.len(), 0);
 }
 
 #[test]

@@ -179,6 +179,11 @@ impl ViewArea {
         self.memory.blurred();
     }
 
+    /// The Definition the view area is drawing, when one is ready.
+    pub fn definition(&self) -> Option<&ViewNode> {
+        self.definition.as_ref()
+    }
+
     /// Accepts a new Definition and analyses it exactly once.
     ///
     /// `source` names the plugin and view the Definition came from; it is used

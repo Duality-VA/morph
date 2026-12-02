@@ -4,10 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::str::FromStr;
 
-use view_model::action::Action;
+use view_model::action::{Action, SessionId};
 use view_model::field::{ElementId, FieldRef, Fraction};
 use view_model::icon::IconName;
-use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
+use view_model::node::{
+    Align, ButtonStyle, ImageNode, ImageSize, Layout, ScrollDirection, SelectOption, ViewNode,
+};
 use view_model::template::{
     CardBadge, CardField, CardImage, CardsSpec, ColumnAlign, ColumnSpec, FolderCell, GridSpec,
     Group, SortDir, SortSpec, TableSpec, TileSize,
@@ -129,6 +131,7 @@ enum ElementType {
     Tree,
     Grid,
     Cards,
+    Image,
 }
 
 impl ElementType {
@@ -152,6 +155,7 @@ impl ElementType {
             "tree" => Self::Tree,
             "grid" => Self::Grid,
             "cards" => Self::Cards,
+            "image" => Self::Image,
             _ => return None,
         })
     }
@@ -258,6 +262,7 @@ impl ElementType {
                 "summary",
                 "folders_first",
             ],
+            Self::Image => &["type", "entry", "size", "width", "height"],
         }
     }
 
@@ -281,6 +286,7 @@ impl ElementType {
             Self::Tree => "tree",
             Self::Grid => "grid",
             Self::Cards => "cards",
+            Self::Image => "image",
         }
     }
 }
@@ -644,6 +650,13 @@ impl Walker {
             }
             ElementType::Grid => ViewNode::Grid(self.grid_spec(&table, &path)?),
             ElementType::Cards => ViewNode::Cards(self.cards_spec(&table, &path)?),
+            ElementType::Image => ViewNode::Image(ImageNode {
+                entry: self.image_entry(&table, &path)?,
+                size: self
+                    .token::<ImageSize, _>(&table, &path, "size")?
+                    .unwrap_or_default(),
+                sizing: template_props::sizing(self, &table, &path)?,
+            }),
         };
 
         self.unknown_keys(&keys, element_type, &path, &sequence);
@@ -795,6 +808,32 @@ impl Walker {
     ) -> Result<String, Rejection> {
         self.string(table, path, key)?
             .ok_or_else(|| Rejection::at(path, format!("missing required property `{key}`")))
+    }
+
+    /// Reads `ui.image`'s `entry`: a non-string warns and becomes `None`.
+    fn image_entry<S: Source>(
+        &mut self,
+        table: &S,
+        path: &ElementPath,
+    ) -> Result<Option<SessionId>, Rejection> {
+        let value = table
+            .get("entry")
+            .map_err(|error| Rejection::at(path, error.0))?;
+        match value.shape() {
+            Shape::Nil => Ok(None),
+            Shape::Str(bytes) => Ok(Some(SessionId::new(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ))),
+            _ => {
+                self.warn(
+                    path,
+                    "entry",
+                    WarningReason::InvalidToken,
+                    Some(value_type_name(&value).to_owned()),
+                );
+                Ok(None)
+            }
+        }
     }
 
     fn string<S: Source>(
@@ -1927,6 +1966,7 @@ tokens!(
     ColumnAlign => "ColumnAlign",
     SortDir => "SortDir",
     TileSize => "TileSize",
+    ImageSize => "ImageSize",
 );
 
 /// The sequence part of one table: the integer keys `1..=n`.

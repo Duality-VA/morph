@@ -102,6 +102,8 @@ pub fn leave_location(state: &mut AppState) -> Vec<Command> {
     state.location = None;
     state.watch = WatchLife::Inactive;
     state.listing = ListingProgress::default();
+    state.thumbs.reset();
+    state.thumb_warnings.clear();
 
     let expanded: Vec<plugin_host::SessionId> = state.expanded.iter().cloned().collect();
     for folder in expanded {
@@ -269,6 +271,7 @@ fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
     // 21.2), and the drawer follows any new diagnostic (Requirement 12.5).
     commands.extend(views::refresh_template(state));
     commands.extend(diagnostics::refresh(state));
+    commands.extend(crate::thumbs::refresh(state));
     commands
 }
 
@@ -466,6 +469,11 @@ pub fn watch_event(state: &mut AppState, generation: u64, event: ChangeEvent) ->
         state.assistant.memory.note_change(location.as_path());
     }
 
+    match &event {
+        ChangeEvent::Removed { id, .. } => state.thumbs.forget(id),
+        ChangeEvent::Renamed { old_id, .. } => state.thumbs.forget(old_id),
+        _ => {}
+    }
     let renamed = tree::renamed_expanded(state, &event);
     let selected_rename = selected_rename(state, &event);
     invalidate_counts(state, &event);

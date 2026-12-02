@@ -249,6 +249,7 @@ fn is_supported(node: &ViewNode) -> bool {
             | ViewNode::Tree(_)
             | ViewNode::Grid(_)
             | ViewNode::Cards(_)
+            | ViewNode::Image(_)
     )
 }
 

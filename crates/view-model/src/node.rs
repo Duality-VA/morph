@@ -1,6 +1,6 @@
 //! The `ViewNode` schema of `view.md` §7.
 
-use crate::action::Action;
+use crate::action::{Action, SessionId};
 use crate::field::{ElementId, Fraction};
 use crate::icon::IconName;
 use crate::layout::{CornerRadius, MaxWidth, Sizing};
@@ -148,6 +148,64 @@ pub enum ViewNode {
     Grid(GridSpec),
     /// A cards template.
     Cards(CardsSpec),
+    /// One image slot (`ui.image`).
+    Image(ImageNode),
+}
+
+/// One image slot: the entry to draw, its size and layout props.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageNode {
+    /// The entry to draw. `None` when the Definition gave no string.
+    pub entry: Option<SessionId>,
+    /// The longer side in logical pixels.
+    pub size: ImageSize,
+    /// The Layout_Props of Requirement 26.
+    pub sizing: Sizing,
+}
+
+/// The `sm`, `md` and `lg` image sizes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ImageSize {
+    /// 64 logical pixels.
+    Sm,
+    /// 128 logical pixels.
+    #[default]
+    Md,
+    /// 256 logical pixels.
+    Lg,
+}
+
+impl ImageSize {
+    /// Every image size.
+    pub const ALL: [Self; 3] = [Self::Sm, Self::Md, Self::Lg];
+
+    /// The size's Lua spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sm => "sm",
+            Self::Md => "md",
+            Self::Lg => "lg",
+        }
+    }
+
+    /// Parses the size's Lua spelling.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "sm" => Some(Self::Sm),
+            "md" => Some(Self::Md),
+            "lg" => Some(Self::Lg),
+            _ => None,
+        }
+    }
+
+    /// The longer side in logical pixels.
+    pub const fn px(self) -> u16 {
+        match self {
+            Self::Sm => 64,
+            Self::Md => 128,
+            Self::Lg => 256,
+        }
+    }
 }
 
 /// The layout of a row or column container.

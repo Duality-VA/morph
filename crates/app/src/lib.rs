@@ -15,6 +15,7 @@ pub mod message;
 pub mod opener_impl;
 pub mod settings;
 pub mod state;
+pub mod thumbs;
 pub mod update;
 pub mod visible;
 

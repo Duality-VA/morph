@@ -360,6 +360,11 @@ impl TemplateState {
         self.config.tile_size()
     }
 
+    /// The template's configuration, for the Shell's host-side work.
+    pub fn spec(&self) -> &TemplateSpec {
+        &self.config
+    }
+
     /// Test-only construction with an already-owned configuration.
     #[cfg(test)]
     pub(crate) fn for_test(config: TemplateSpec, metrics: TemplateMetrics) -> Self {

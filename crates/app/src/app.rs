@@ -219,6 +219,7 @@ impl App {
             captures_input: self.state.frame.captures_input(),
             now_ms: crate::command::now_millis(),
             scraping: self.state.frame.scrape.is_some(),
+            thumbs: &self.state,
         };
         let slot = template_slot(
             &self.state.store,

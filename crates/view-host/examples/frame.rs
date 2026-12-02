@@ -1064,6 +1064,7 @@ impl Example {
             captures_input: self.frame.captures_input(),
             now_ms: 0,
             scraping: false,
+            thumbs: &view_host::template::NO_THUMBS,
         };
         let state = self.template_state.as_ref();
         let selection = &self.selection;

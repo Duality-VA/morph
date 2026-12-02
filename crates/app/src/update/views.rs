@@ -309,7 +309,9 @@ pub fn template_message(state: &mut AppState, message: TemplateMessage) -> Vec<C
         };
         template.update(message, &state.store, &state.selection, captures_input)
     };
-    apply_template_outputs(state, outputs)
+    let mut commands = apply_template_outputs(state, outputs);
+    commands.extend(crate::thumbs::refresh(state));
+    commands
 }
 
 /// Rebuilds the template after an Entry_Store change (Requirement 11.8).

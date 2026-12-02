@@ -38,8 +38,12 @@ async-trait = "0.1"
 # `futures` provides the boxed stream and join helpers used by the provider
 # contract in `ai-host`; no other crate consumes it yet.
 futures = "0.3.34"
-iced = { version = "0.14.0", features = ["tokio", "svg"] }
+# `image-without-codecs` (MOR-27, pulled forward from V-019) enables the Iced
+# image widget only. The Shell decodes with `image` and passes RGBA pixels.
+iced = { version = "0.14.0", features = ["tokio", "svg", "image-without-codecs"] }
 iced_test = "0.14.0"
+# `image` 0.25.10 decodes thumbnails in the Shell, six formats only (PD-20).
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 # `keyring` 4.2.0 stores assistant connection keys in the OS keychain: the
 # Windows Credential Manager and the Linux Secret Service through zbus.
 keyring = "4.2.0"

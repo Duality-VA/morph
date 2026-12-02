@@ -9,7 +9,8 @@ use view_model::node::ViewNode;
 use view_model::palette::Palette;
 use view_model::selection::Selection;
 use view_model::template::{
-    CardsSpec, ColumnSpec, FolderCell, GridSpec, Group, GroupBy, SortSpec, SummaryItem, TileSize,
+    CardsSpec, ColumnSpec, FolderCell, GridSpec, Group, GroupBy, SortSpec, SummaryItem,
+    ThumbBucket, TileSize,
 };
 use view_model::tokens::{Density, FontScale, row_height_px};
 
@@ -456,8 +457,37 @@ pub enum TemplateOutput {
     Note(RenderNote),
 }
 
+/// The decoded thumbnails the Shell holds for the open Location.
+///
+/// `view-host` makes no filesystem call and decodes nothing (Requirement 34.3):
+/// it only draws a handle the Shell built.
+pub trait ThumbLookup {
+    /// The decoded thumbnail, or `None` while it is queued, failed or refused.
+    fn get(&self, id: &SessionId, bucket: ThumbBucket) -> Option<&iced::widget::image::Handle>;
+
+    /// Whether `id` resolves in the open session; `false` draws an empty box.
+    fn known(&self, id: &SessionId) -> bool;
+}
+
+/// An empty lookup for tests and code paths that draw no thumbnails.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoThumbs;
+
+impl ThumbLookup for NoThumbs {
+    fn get(&self, _id: &SessionId, _bucket: ThumbBucket) -> Option<&iced::widget::image::Handle> {
+        None
+    }
+
+    fn known(&self, _id: &SessionId) -> bool {
+        false
+    }
+}
+
+/// The shared empty lookup, usable as a `&'static` context field.
+pub const NO_THUMBS: NoThumbs = NoThumbs;
+
 /// The render context shared by a template and its widgets.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct RenderCtx<'a> {
     /// The embedded assets.
     pub assets: &'a Assets,
@@ -477,6 +507,8 @@ pub struct RenderCtx<'a> {
     pub now_ms: i64,
     /// Whether a scrape is still filling fields.
     pub scraping: bool,
+    /// The decoded thumbnails the Shell holds.
+    pub thumbs: &'a dyn ThumbLookup,
 }
 
 /// Borrows the configuration of a Template_Node.

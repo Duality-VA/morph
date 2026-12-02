@@ -426,6 +426,7 @@ fn scroll_frame_median() -> Duration {
 
     let assets = Assets::load().expect("the embedded assets");
     let ctx = RenderCtx {
+        thumbs: &view_host::template::NO_THUMBS,
         assets: &assets,
         palette: assets.light,
         density: Density::Comfortable,

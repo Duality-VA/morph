@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use engine_core::{ListOptions, ProviderId, Vfs, VfsPath, WatchOptions};
+use engine_core::{EntryKind, ListOptions, ProviderId, ReadOptions, Vfs, VfsPath, WatchOptions};
 use plugin_host::{FsAccess, Responses, RuntimeConfig};
 use tokio::sync::mpsc::UnboundedSender;
 use view_host::Effect;
@@ -109,6 +109,15 @@ pub enum Command {
         path: VfsPath,
         /// Why it is examined.
         intent: StatIntent,
+    },
+    /// Decode one thumbnail on the Async_Runtime (Requirement 35).
+    DecodeThumb {
+        /// The Thumbnail_Cache generation the decode belongs to.
+        generation: u64,
+        /// The cache key.
+        key: crate::thumbs::ThumbKey,
+        /// The file to read.
+        path: VfsPath,
     },
     /// One page of an expanded folder's child listing (Requirement 13.1).
     ListChild {
@@ -536,6 +545,40 @@ fn error_text_key(error: &ai_host::KeyStoreError) -> String {
     error.to_string()
 }
 
+/// Reads and decodes one thumbnail off the UI_Thread (Requirement 35).
+async fn decode_thumb(
+    vfs: &Arc<dyn Vfs>,
+    path: &VfsPath,
+    bucket: view_model::template::ThumbBucket,
+) -> std::result::Result<crate::thumbs::Rgba, crate::thumbs::ThumbFailure> {
+    use crate::thumbs::{MAX_INPUT_BYTES, ThumbFailure};
+    let entry = vfs.stat(path).await.map_err(|_| ThumbFailure::Read)?;
+    if entry.kind != EntryKind::File {
+        return Err(ThumbFailure::NotAFile);
+    }
+    if entry.size.is_some_and(|size| size > MAX_INPUT_BYTES) {
+        return Err(ThumbFailure::TooLarge);
+    }
+    let max_bytes = entry.size.unwrap_or(MAX_INPUT_BYTES).min(MAX_INPUT_BYTES);
+    let read = vfs
+        .read(
+            path,
+            ReadOptions {
+                offset: 0,
+                max_bytes,
+            },
+        )
+        .await
+        .map_err(|_| ThumbFailure::Read)?;
+    if !read.eof {
+        return Err(ThumbFailure::TooLarge);
+    }
+    let bytes = read.bytes;
+    tokio::task::spawn_blocking(move || crate::thumbs::decode(bytes, bucket))
+        .await
+        .map_err(|_| ThumbFailure::Decode)?
+}
+
 /// Runs one Command on the Async_Runtime and sends what it produced to `sink`.
 ///
 /// The call itself only spawns: it makes no filesystem call and returns at
@@ -681,6 +724,20 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 let _ = sink.send(Msg::Reply(Reply::Stat {
                     path,
                     intent,
+                    result,
+                }));
+            });
+        }
+        Command::DecodeThumb {
+            generation,
+            key,
+            path,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = decode_thumb(&ctx.vfs, &path, key.bucket).await;
+                let _ = sink.send(Msg::Reply(Reply::ThumbDecoded {
+                    generation,
+                    key,
                     result,
                 }));
             });
@@ -1643,6 +1700,46 @@ mod tests {
             .enable_all()
             .build()
             .expect("a test runtime")
+    }
+
+    /// A thumbnail read over the 20 MiB input cap is refused before decoding.
+    #[test]
+    fn a_thumbnail_over_twenty_mib_is_refused() {
+        let size = crate::thumbs::MAX_INPUT_BYTES as usize + 1;
+        let platform = FakePlatform::builder()
+            .dir("p")
+            .file("p/big.png", vec![0_u8; size])
+            .build();
+        let vfs = provider_from(platform);
+        let result = test_runtime().block_on(decode_thumb(
+            &vfs,
+            &fake_path("p/big.png"),
+            view_model::template::ThumbBucket::Px64,
+        ));
+        assert_eq!(result, Err(crate::thumbs::ThumbFailure::TooLarge));
+    }
+
+    /// A valid PNG decodes off the Async_Runtime into an RGBA thumbnail.
+    #[test]
+    fn a_valid_png_decodes_into_a_bounded_thumbnail() {
+        use image::{ImageFormat, RgbaImage};
+        let image = RgbaImage::from_pixel(300, 100, image::Rgba([1, 2, 3, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, ImageFormat::Png).expect("png");
+        let platform = FakePlatform::builder()
+            .dir("p")
+            .file("p/picture.png", bytes.into_inner())
+            .build();
+        let vfs = provider_from(platform);
+        let rgba = test_runtime()
+            .block_on(decode_thumb(
+                &vfs,
+                &fake_path("p/picture.png"),
+                view_model::template::ThumbBucket::Px64,
+            ))
+            .expect("decode");
+        assert!(rgba.width.max(rgba.height) <= 64, "{rgba:?}");
+        assert_eq!(rgba.pixels.len(), (rgba.width * rgba.height * 4) as usize);
     }
 
     /// A watch task that subscribed before a newer generation replaced it must

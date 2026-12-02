@@ -156,6 +156,10 @@ group with `max-threads = 2` for a different reason: each parses many files and
 holds the reader pool's threads, so running every case at once makes the rest of
 the machine wait. It is a load limit, not a correctness one.
 
+The thumbnail tests under `crates/app/src/thumbs.rs` use a second `max-threads = 2`
+group for the same load reason: each decodes PNG or JPEG pixels in memory, and
+the property test inserts tens of megabytes of RGBA.
+
 ## Environment-gated suites
 
 These are `#[ignore]`d or gated by a variable, so the default run does not touch

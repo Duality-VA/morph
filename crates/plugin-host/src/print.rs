@@ -190,6 +190,16 @@ fn node_source(node: &ViewNode) -> OwnedSource {
         ViewNode::Tree(spec) => table_spec_source("tree", spec),
         ViewNode::Grid(spec) => grid_spec_source(spec),
         ViewNode::Cards(spec) => cards_spec_source(spec),
+        ViewNode::Image(node) => {
+            let table = OwnedSource::table()
+                .with("type", OwnedSource::string("image"))
+                .with("size", OwnedSource::string(node.size.as_str()));
+            let table = match &node.entry {
+                Some(entry) => table.with("entry", OwnedSource::string(entry.as_str())),
+                None => table,
+            };
+            sizing_source(table, node.sizing)
+        }
         _ => OwnedSource::table().with("type", OwnedSource::string("divider")),
     }
 }
@@ -859,6 +869,14 @@ mod tests {
                 folders_first: true,
             }),
             ViewNode::Cards(view_model::template::CardsSpec::default()),
+            ViewNode::Image(view_model::node::ImageNode {
+                entry: Some(view_model::action::SessionId::new("e1")),
+                size: view_model::node::ImageSize::Md,
+                sizing: view_model::layout::Sizing {
+                    width: view_model::layout::Length::Fill,
+                    height: view_model::layout::Length::Shrink,
+                },
+            }),
         ];
 
         for node in nodes {

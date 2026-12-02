@@ -439,6 +439,43 @@ pub enum CardImage {
     Field(FieldRef),
 }
 
+/// The decoded pixel size of a thumbnail (`view.md` §6.4).
+///
+/// The smallest bucket that covers the slot's logical size times the display
+/// scale, capped at 256 pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ThumbBucket {
+    /// 64 pixels on the longer side.
+    Px64,
+    /// 128 pixels.
+    Px128,
+    /// 256 pixels.
+    Px256,
+}
+
+impl ThumbBucket {
+    /// Every bucket, smallest first.
+    pub const ALL: [Self; 3] = [Self::Px64, Self::Px128, Self::Px256];
+
+    /// The bucket's pixel size.
+    pub const fn px(self) -> u16 {
+        match self {
+            Self::Px64 => 64,
+            Self::Px128 => 128,
+            Self::Px256 => 256,
+        }
+    }
+
+    /// The smallest bucket that covers `logical_px` at `scale`.
+    pub fn for_slot(logical_px: u16, scale: f32) -> Self {
+        let wanted = (f32::from(logical_px) * scale).ceil() as u16;
+        Self::ALL
+            .into_iter()
+            .find(|bucket| bucket.px() >= wanted)
+            .unwrap_or(Self::Px256)
+    }
+}
+
 /// A grid tile template (`view.md` §6.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GridSpec {

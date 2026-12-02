@@ -29,3 +29,12 @@ test-group = 'recycle-bin'
 [[profile.default.overrides]]
 filter = 'binary(reader_props) or binary(readers)'
 test-group = 'readers'
+
+# The thumbnail unit tests decode and hash real images; two at a time keeps
+# the machine responsive without serialising them all.
+[test-groups.thumbnails]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'package(morph) and test(/thumbs::/)'
+test-group = 'thumbnails'

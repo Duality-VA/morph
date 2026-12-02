@@ -408,6 +408,10 @@ pub struct AppState {
     pub fields: FieldValues,
     /// Child_Counts of the open Location's folders.
     pub child_counts: crate::child_count::ChildCounts,
+    /// Decoded thumbnails of the open Location (Requirement 35).
+    pub thumbs: crate::thumbs::Thumbnails,
+    /// `ui.image` ids already reported for one view instance and render.
+    pub thumb_warnings: std::collections::HashSet<(ViewInstanceId, u64, String)>,
     /// The Places and the paths they navigate to.
     pub places: Vec<(Place, VfsPath)>,
     /// Whether `roots()` has answered, so the Places exist (Requirement 6.1).
@@ -475,6 +479,8 @@ impl AppState {
             filters: Filters::default(),
             fields: HashMap::new(),
             child_counts: crate::child_count::ChildCounts::default(),
+            thumbs: crate::thumbs::Thumbnails::default(),
+            thumb_warnings: std::collections::HashSet::new(),
             places: Vec::new(),
             roots_ready: false,
             startup: None,

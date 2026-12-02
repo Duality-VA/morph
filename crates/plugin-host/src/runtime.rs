@@ -1203,6 +1203,24 @@ impl Runtime {
             .record_runtime(Diagnostic::runtime(severity, message));
     }
 
+    /// Records one diagnostic in `plugin`'s buffer.
+    ///
+    /// The Shell uses it for a fact only it can see, such as a `ui.image`
+    /// entry that the open session does not know (Requirement 36.3).
+    pub fn record_plugin_diagnostic(
+        &self,
+        plugin: &PluginId,
+        severity: Severity,
+        message: impl Into<String>,
+    ) {
+        let diagnostic = Diagnostic::for_plugin(plugin, None, severity, message);
+        self.shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(plugin, diagnostic);
+    }
+
     /// An owned snapshot of diagnostics that cannot be attributed to a plugin.
     pub fn runtime_diagnostics(&self) -> Vec<Diagnostic> {
         self.shared
