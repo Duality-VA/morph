@@ -102,7 +102,6 @@ fn frame_content<'a, M: Clone + 'a>(
     let divider = divider_view(state.sidebar_dragging, palette).map(map.clone());
     let status_bar = status_view(state, assets, palette).map(map.clone());
 
-    let reg = f32::from(metrics::FOCUS_RING);
     let area: Element<'a, M> = if state.diagnostics.open {
         let drawer =
             crate::frame::overlay_ui::drawer_layer(state, palette, assets).map(map.clone());
@@ -114,16 +113,97 @@ fn frame_content<'a, M: Clone + 'a>(
         view_area
     };
 
-    let view_region = container(
+    // The view area is a rounded card on the frame's surface. Iced clips only
+    // to rectangles, so content that paints into a corner (the list header)
+    // would square it off; a mask on top covers the corners instead. The
+    // mask is a border in the surface colour whose inner edge is the card's
+    // rounded outline, and it takes no input.
+    let inset = f32::from(metrics::VIEW_INSET);
+    let bottom = f32::from(metrics::VIEW_INSET_BOTTOM);
+    // The card's gap to the bars and sidebar: the same on three sides, and
+    // smaller at the bottom so the card reaches down towards the status bar.
+    let card_inset = Padding {
+        top: inset,
+        right: inset,
+        bottom,
+        left: inset,
+    };
+    let radius = f32::from(metrics::VIEW_RADIUS);
+    let surface = col(palette, ColorToken::Surface);
+    // The list sits a few pixels inside the card, so a row's rounded
+    // selection and hover never meet the outline or its curved corners.
+    let content = container(
         mouse_area(area).on_press(map(FrameMessage::RegionPressed(FocusRegion::ViewArea))),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(Padding::from(reg))
-    // No focus ring: clicking a file already shows a selection, and a blue
-    // frame around the whole area is noise. The padding stays so the layout
-    // does not shift.
-    .style(panel(palette, ColorToken::Background));
+    .padding(Padding::from(f32::from(metrics::VIEW_CONTENT_INSET)))
+    .style(move |_| ContainerStyle {
+        background: Some(Background::Color(col(palette, ColorToken::Background))),
+        border: Border {
+            radius: radius.into(),
+            ..Border::default()
+        },
+        ..ContainerStyle::default()
+    });
+    // A border is one width all round, so the mask is as wide as the
+    // smallest gap and set in from the other three sides by the difference;
+    // its inner edge then lies exactly on the card's rounded outline.
+    let mask = bottom.min(inset);
+    let corners = container(
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| ContainerStyle {
+                background: None,
+                border: Border {
+                    color: surface,
+                    width: mask,
+                    radius: (radius + mask).into(),
+                },
+                ..ContainerStyle::default()
+            }),
+    )
+    .padding(Padding {
+        top: inset - mask,
+        right: inset - mask,
+        bottom: bottom - mask,
+        left: inset - mask,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+    // A 1 px outline over the content's edge, following the same rounded
+    // shape. It is the one line that separates the view from the bars and the
+    // sidebar, and drawing it on top keeps it crisp over any content.
+    let edge = col(palette, ColorToken::Border);
+    let outline = container(
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| ContainerStyle {
+                background: None,
+                border: Border {
+                    color: edge,
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..ContainerStyle::default()
+            }),
+    )
+    .padding(card_inset)
+    .width(Length::Fill)
+    .height(Length::Fill);
+    let view_region = container(stack![
+        container(content)
+            .padding(card_inset)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        corners,
+        outline,
+    ])
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(panel(palette, ColorToken::Surface));
 
     let notifications: Option<Element<'a, M>> = if state.notifications.is_empty() {
         None
@@ -140,10 +220,21 @@ fn frame_content<'a, M: Clone + 'a>(
         palette,
         map.clone(),
     );
-    let body: Element<'a, M> = row![sidebar, divider, body]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+    // The drag handle is laid over the view card's left outline, centred on
+    // it, so the line the user sees is the line they grab. In the row it sat
+    // to the left of the card's inset and missed the visible edge.
+    let edge_x = f32::from(state.sidebar_px()) + f32::from(metrics::VIEW_INSET)
+        - f32::from(metrics::DIVIDER_HIT) / 2.0;
+    let handle = container(divider)
+        .padding(Padding::default().left(edge_x.max(0.0)))
+        .height(Length::Fill);
+    let body: Element<'a, M> = stack![
+        row![sidebar, body].width(Length::Fill).height(Length::Fill),
+        handle,
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into();
 
     let title_bar = title_bar_view(state, assets, palette).map(map.clone());
 
@@ -1556,7 +1647,7 @@ fn divider_view<'a>(dragging: bool, palette: Palette) -> Element<'a, FrameMessag
         container(Space::new())
             .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
             .height(Length::Fill)
-            .style(theme::divider(palette, dragging, true)),
+            .style(theme::divider(palette, dragging)),
     )
     .on_press(FrameMessage::DividerPressed)
     .interaction(mouse::Interaction::ResizingHorizontally)
@@ -1685,8 +1776,11 @@ fn status_view<'a>(
         });
     }
 
-    // The view switcher at the far right, wearing the icon of the view on
-    // screen.
+    // The right corner holds the view switcher and the assistant toggle as
+    // one tight cluster: they sit the corner gap apart, like they sit from
+    // the edges, rather than the wide gap between status items.
+    let mut corner: Vec<Element<'a, FrameMessage>> = Vec::new();
+    // The view switcher, wearing the icon of the view on screen.
     if !state.pane.views.is_empty() {
         let current = state
             .pane
@@ -1694,7 +1788,7 @@ fn status_view<'a>(
             .iter()
             .find(|view| view.active)
             .map_or(IconName::Views, |view| view.icon);
-        bar.push(status_menu_button(
+        corner.push(status_menu_button(
             state,
             assets,
             palette,
@@ -1705,7 +1799,7 @@ fn status_view<'a>(
     }
     // The assistant toggle in the bottom-right corner, drawn like its
     // neighbours and filled while the panel is open.
-    bar.push(status_icon_button(
+    corner.push(status_icon_button(
         state,
         assets,
         palette,
@@ -1714,14 +1808,20 @@ fn status_view<'a>(
         toolbar::assistant_active(state),
         FrameMessage::Assistant(crate::frame::assistant::message::PanelMessage::Toggle),
     ));
+    bar.push(
+        row(corner)
+            .spacing(metrics::status_corner_gap())
+            .align_y(Alignment::Center)
+            .into(),
+    );
 
     container(
         row(bar)
             .spacing(space(SpaceToken::Md))
-            // Both ends are square buttons, so the bar keeps only a 4 px
-            // inset and they sit in the corners: centred on the 32 px bar,
-            // 4 px from the bottom and from the side.
-            .padding(Padding::from([0.0, space(SpaceToken::Xs)]))
+            // The side inset equals the gap above and below the corner
+            // buttons, so each sits the same distance from both edges and is
+            // symmetric about the corner's diagonal.
+            .padding(Padding::from([0.0, metrics::status_corner_gap()]))
             .height(Length::Fixed(f32::from(metrics::STATUS_BAR_HEIGHT)))
             .align_y(Alignment::Center),
     )
@@ -1750,7 +1850,7 @@ fn status_icon_button<'a>(
         container(icon_element(
             assets,
             icon,
-            f32::from(metrics::POPOVER_ICON),
+            f32::from(metrics::STATUS_BUTTON_ICON),
             tint,
         ))
         .center(Length::Fill),
@@ -2038,9 +2138,11 @@ fn mouse_event(
     _window: iced::window::Id,
 ) -> Option<FrameMessage> {
     match event {
-        Event::Mouse(mouse::Event::CursorMoved { position }) => {
-            Some(FrameMessage::CursorMoved { x: position.x })
-        }
+        // The handle is the card's outline, VIEW_INSET to the right of the
+        // sidebar's end, so the sidebar width is the pointer's x minus that.
+        Event::Mouse(mouse::Event::CursorMoved { position }) => Some(FrameMessage::CursorMoved {
+            x: position.x - f32::from(metrics::VIEW_INSET),
+        }),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
         | Event::Mouse(mouse::Event::CursorLeft) => Some(FrameMessage::DragEnded),
         _ => None,

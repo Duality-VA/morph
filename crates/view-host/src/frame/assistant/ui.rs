@@ -94,7 +94,7 @@ fn panel_element<'a>(
         container(iced::widget::Space::new())
             .width(Length::Fixed(f32::from(metrics::DIVIDER_HIT)))
             .height(Length::Fill)
-            .style(theme::divider(palette, state.assistant.dragging, false)),
+            .style(theme::divider(palette, state.assistant.dragging)),
     )
     .on_press(FrameMessage::Assistant(PanelMessage::DividerPressed))
     .interaction(mouse::Interaction::ResizingHorizontally);

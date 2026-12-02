@@ -9,9 +9,22 @@ pub const CAPTION_BUTTON_WIDTH: u16 = 46;
 /// Path-bar height in logical pixels.
 pub const PATH_BAR_HEIGHT: u16 = 42;
 /// Size of the square buttons in the status bar.
-pub const STATUS_BUTTON: u16 = 24;
+pub const STATUS_BUTTON: u16 = 20;
+/// Icon size inside a status-bar button, leaving 2 px of highlight round it.
+pub const STATUS_BUTTON_ICON: u16 = 16;
+
+/// The gap between a corner button and the window's bottom edge, which is
+/// also used at the side and between the corner buttons, so the corner is
+/// symmetric. 3 px also keeps the button's corner inside the window's
+/// rounded corner.
+pub const fn status_corner_gap() -> f32 {
+    // The view card's own gap to the window edge, so a corner button's
+    // highlight lines up with the card's right edge above it.
+    VIEW_INSET as f32
+}
 /// Status-bar height in logical pixels.
-pub const STATUS_BAR_HEIGHT: u16 = 32;
+/// The bar fits a corner button with the view card's gap above and below it.
+pub const STATUS_BAR_HEIGHT: u16 = STATUS_BUTTON + 2 * VIEW_INSET;
 /// Minimum window size in logical pixels.
 pub const MIN_WINDOW: (f32, f32) = (900.0, 560.0);
 /// Default window size in logical pixels.
@@ -66,6 +79,16 @@ pub const TOOLBAR_SEPARATOR_MARGIN: u16 = 6;
 /// Long enough that tooltips stay out of the way while moving around and
 /// only appear when someone stops to wonder what a control does.
 pub const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+/// Space between the view area's rounded card and the bars and sidebar
+/// around it.
+pub const VIEW_INSET: u16 = 4;
+/// Space between the view card and the status bar; smaller than
+/// `VIEW_INSET`, which the other three sides use.
+pub const VIEW_INSET_BOTTOM: u16 = 1;
+/// Space between the view card's outline and the list inside it.
+pub const VIEW_CONTENT_INSET: u16 = 4;
+/// Corner radius of the view area's card.
+pub const VIEW_RADIUS: u16 = 8;
 /// Focus ring width.
 pub const FOCUS_RING: u16 = 2;
 /// Minimum sidebar width.

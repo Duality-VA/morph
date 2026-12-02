@@ -520,44 +520,34 @@ pub fn drawer(palette: Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The style of the sidebar divider, highlighted while dragging.
+/// The style of a panel edge (the sidebar's, the assistant panel's).
 ///
-/// `panel_on_left` is true for the sidebar edge (sidebar, then the view) and
-/// false for the assistant panel's edge (the view, then the panel).
-pub fn divider(
-    palette: Palette,
-    dragging: bool,
-    panel_on_left: bool,
-) -> impl Fn(&Theme) -> container::Style {
+/// At rest it is plain surface: the view card's own outline already marks
+/// the boundary, so a second line beside it only adds noise. While it is
+/// dragged, a soft accent stripe down its middle shows the handle under the
+/// pointer.
+pub fn divider(palette: Palette, dragging: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
-        let sidebar = color(palette.get(ColorToken::Surface));
-        let view = color(palette.get(ColorToken::Background));
-        // The middle of the blend is a faint shade of the border tone, so the
-        // edge reads as depth rather than as a drawn line; while dragging it
-        // turns to the accent so the handle is visible under the pointer.
-        let middle = if dragging {
-            let mut accent = color(palette.get(ColorToken::Accent));
-            accent.a = 0.55;
-            accent
-        } else {
-            mix(sidebar, color(palette.get(ColorToken::Border)), 0.45)
-        };
-        let (left, right) = if panel_on_left {
-            (sidebar, view)
-        } else {
-            (view, sidebar)
-        };
-        let blend = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-            .add_stop(0.0, left)
-            .add_stop(0.5, middle)
-            .add_stop(1.0, right);
+        let surface = color(palette.get(ColorToken::Surface));
+        // At rest it paints nothing: the handle lies over the view card's
+        // outline, and any fill here would hide that edge.
+        if !dragging {
+            return container::Style::default();
+        }
+        let mut accent = color(palette.get(ColorToken::Accent));
+        accent.a = 0.7;
+        let stripe = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+            .add_stop(0.0, surface)
+            .add_stop(0.3, surface)
+            .add_stop(0.5, accent)
+            .add_stop(0.7, surface)
+            .add_stop(1.0, surface);
         container::Style {
-            background: Some(Background::Gradient(iced::Gradient::Linear(blend))),
+            background: Some(Background::Gradient(iced::Gradient::Linear(stripe))),
             ..container::Style::default()
         }
     }
 }
-
 /// The style of a slider: an accent rail up to the handle and the border
 /// tone after it, with a round handle on the surface colour ringed in the
 /// accent. Hover and drag thicken the ring, so the handle responds without a
@@ -588,17 +578,6 @@ pub fn slider(
                 border_color: accent,
             },
         }
-    }
-}
-
-/// `from` moved `amount` (0 to 1) of the way towards `to`.
-fn mix(from: Color, to: Color, amount: f32) -> Color {
-    let amount = amount.clamp(0.0, 1.0);
-    Color {
-        r: from.r + (to.r - from.r) * amount,
-        g: from.g + (to.g - from.g) * amount,
-        b: from.b + (to.b - from.b) * amount,
-        a: from.a + (to.a - from.a) * amount,
     }
 }
 

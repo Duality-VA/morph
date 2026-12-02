@@ -66,6 +66,14 @@ pub fn render<'a, M: Clone + 'a>(
     ))
 }
 
+/// Side padding inside every cell, header cells included, so a column's
+/// heading starts exactly where its values do.
+const CELL_PAD: f32 = 10.0;
+/// Corner radius of a selected or hovered row.
+const ROW_RADIUS: f32 = 6.0;
+
+/// The column headings: quiet muted labels on the card, a hairline below,
+/// and the sorted column in full text with its direction.
 fn header<'a, M: Clone + 'a>(
     state: &'a TemplateState,
     ctx: &RenderCtx<'a>,
@@ -79,9 +87,21 @@ fn header<'a, M: Clone + 'a>(
             .label
             .clone()
             .unwrap_or_else(|| field_label(&column.field));
-        let mut content = row![text(label).size(px(ctx, TextSize::Md))].spacing(4);
-        if state.sort.by == column.field {
-            content = content.push(icon_svg(
+        let sorted = state.sort.by == column.field;
+        let ink = if sorted {
+            col(ctx, ColorToken::Text)
+        } else {
+            col(ctx, ColorToken::TextMuted)
+        };
+        let label: Element<'a, M> = text(label)
+            .size(px(ctx, TextSize::Sm))
+            .color(ink)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .into();
+        // The label lines up with the column's values; the sort arrow goes
+        // on the side away from that edge, so it never pushes the label off.
+        let arrow = sorted.then(|| {
+            icon_svg(
                 ctx,
                 match state.sort.dir {
                     view_model::template::SortDir::Asc => IconName::ChevronUp,
@@ -89,36 +109,46 @@ fn header<'a, M: Clone + 'a>(
                 },
                 12.0,
                 col(ctx, ColorToken::TextMuted),
-            ));
-        }
+            )
+        });
+        let end_aligned = column.align == view_model::template::ColumnAlign::End;
+        let parts: Vec<Element<'a, M>> = match (arrow, end_aligned) {
+            (Some(arrow), true) => vec![arrow, label],
+            (Some(arrow), false) => vec![label, arrow],
+            (None, _) => vec![label],
+        };
+        let content = row(parts).spacing(4).align_y(Alignment::Center);
         let field = column.field.clone();
-        let button = button(content)
-            .padding(Padding::from([4.0, 6.0]))
-            .style(crate::theme::toolbar_button(ctx.palette, false))
-            .on_press((map)(TemplateMessage::HeaderClicked(field)));
+        let button = button(
+            container(content)
+                .align_x(alignment(column.align))
+                .center_y(Length::Fill)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([0.0, CELL_PAD]))
+        .style(crate::theme::toolbar_button(ctx.palette, false))
+        .on_press((map)(TemplateMessage::HeaderClicked(field)));
         cells.push(
             container(button)
                 .width(Length::Fixed(width))
-                .align_x(alignment(column.align))
+                .height(Length::Fill)
+                .padding(Padding::from([3.0, 0.0]))
                 .into(),
         );
     }
-
-    let surface = col(ctx, ColorToken::SurfaceAlt);
-    let border = col(ctx, ColorToken::Border);
-    container(row(cells).height(Length::Fixed(row_height)).spacing(0))
-        .width(Length::Fill)
-        .height(Length::Fixed(row_height))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            border: Border {
-                color: border,
-                width: 0.0,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    // The hairline is part of the header's fixed height, so the body below
+    // still starts exactly one row down.
+    column![
+        row(cells)
+            .height(Length::Fixed((row_height - 1.0).max(0.0)))
+            .spacing(0),
+        iced::widget::rule::horizontal(1.0).style(crate::theme::separator(ctx.palette)),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fixed(row_height))
+    .into()
 }
 
 fn body<'a, M: Clone + 'a>(
@@ -147,7 +177,16 @@ fn body<'a, M: Clone + 'a>(
                 Some(Row::Entry { id, depth, chevron }) => {
                     if let Some(entry) = store.get(id) {
                         children.push(entry_row(
-                            entry, *depth, *chevron, selection, ctx, order, store, map, &widths,
+                            entry,
+                            *depth,
+                            *chevron,
+                            selection,
+                            ctx,
+                            order,
+                            store,
+                            map,
+                            &widths,
+                            node.kind == TemplateKind::Tree,
                         ));
                     }
                 }
@@ -173,9 +212,12 @@ fn body<'a, M: Clone + 'a>(
                 }
                 if let Some(grid) = node.grid {
                     let (_, tile_height) = tile_px(grid.tile, ctx.density);
+                    // No spacing: each tile cell is exactly `tile_width`
+                    // wide, so the hit test's column maths matches what is
+                    // drawn; the visible gap is inside each cell.
                     children.push(
                         row(tiles)
-                            .spacing(4)
+                            .spacing(0)
                             .width(Length::Fill)
                             .height(Length::Fixed(tile_height as f32))
                             .into(),
@@ -198,6 +240,7 @@ fn body<'a, M: Clone + 'a>(
             .unwrap_or(1),
         col(ctx, ColorToken::Accent),
         row_extent,
+        col(ctx, ColorToken::SurfaceAlt),
     ));
     let epoch = state.scroll_request().0;
     scrollable(body)
@@ -229,35 +272,45 @@ fn entry_row<'a, M: Clone + 'a>(
     store: &'a EntryStore,
     map: &'a dyn Fn(TemplateMessage) -> M,
     widths: &[f32],
+    tree: bool,
 ) -> Element<'a, M> {
     let selected = selection.contains(&entry.id);
     let focused = selection.focus() == Some(&entry.id);
     let cut = store.is_cut(&entry.id);
-    let text_color = if cut {
-        col(ctx, ColorToken::TextMuted)
+    // The name is the row's subject in full text; the other columns are
+    // detail in the muted tone. A cut entry is muted throughout, and a
+    // selected row uses the colour drawn on the selection.
+    let (name_color, detail_color) = if cut {
+        (
+            col(ctx, ColorToken::TextMuted),
+            col(ctx, ColorToken::TextMuted),
+        )
     } else if selected {
-        col(ctx, ColorToken::OnSelection)
+        (
+            col(ctx, ColorToken::OnSelection),
+            col(ctx, ColorToken::OnSelection),
+        )
     } else {
-        col(ctx, ColorToken::Text)
+        (col(ctx, ColorToken::Text), col(ctx, ColorToken::TextMuted))
     };
     let mut cells: Vec<Element<'a, M>> = Vec::new();
 
     for (column, width) in order.columns.iter().zip(widths.iter().copied()) {
-        if column.field == FieldRef::Name {
-            cells.push(
-                container(name_cell(entry, depth, chevron, ctx, text_color, map))
-                    .width(Length::Fixed(width))
-                    .align_x(alignment(column.align))
-                    .into(),
-            );
+        let content = if column.field == FieldRef::Name {
+            name_cell(entry, depth, chevron, ctx, name_color, selected, tree, map)
         } else {
-            cells.push(
-                container(cell(entry, &column.field, ctx, text_color))
-                    .width(Length::Fixed(width))
-                    .align_x(alignment(column.align))
-                    .into(),
-            );
-        }
+            cell(entry, &column.field, ctx, detail_color)
+        };
+        cells.push(
+            container(content)
+                .width(Length::Fixed(width))
+                .height(Length::Fill)
+                .padding(Padding::from([0.0, CELL_PAD]))
+                .align_x(alignment(column.align))
+                .center_y(Length::Fill)
+                .clip(true)
+                .into(),
+        );
     }
 
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
@@ -275,24 +328,29 @@ fn entry_row<'a, M: Clone + 'a>(
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn name_cell<'a, M: Clone + 'a>(
     entry: &'a StoreEntry,
     depth: u8,
     chevron: Chevron,
     ctx: &RenderCtx<'a>,
     text_color: Color,
+    selected: bool,
+    tree: bool,
     map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
     let mut parts: Vec<Element<'a, M>> = Vec::new();
     if depth > 1 {
         parts.push(
             Space::new()
-                .width(Length::Fixed(f32::from(depth - 1) * 12.0))
+                .width(Length::Fixed(f32::from(depth - 1) * 16.0))
                 .into(),
         );
     }
-    let icon = icon_for(entry.kind, &entry.ext, chevron != Chevron::None);
-    parts.push(icon_element(icon, ctx, text_color));
+    // The tree's chevron comes first, before the icon, as in Explorer; a
+    // tree row without one keeps the column so names line up. A table has
+    // no chevrons, so it keeps no column: its icons start at the cell's
+    // padding, exactly under the heading.
     if chevron != Chevron::None {
         let id = entry.id.clone();
         let chevron_icon = if chevron == Chevron::Expanded {
@@ -301,27 +359,56 @@ fn name_cell<'a, M: Clone + 'a>(
             IconName::ChevronRight
         };
         parts.push(
-            button(icon_svg(ctx, chevron_icon, 12.0, text_color))
-                .padding(0)
-                .width(Length::Fixed(16.0))
-                .style(button::text)
-                .on_press((map)(TemplateMessage::ChevronToggled(id)))
-                .into(),
+            button(
+                container(icon_svg(
+                    ctx,
+                    chevron_icon,
+                    12.0,
+                    col(ctx, ColorToken::TextMuted),
+                ))
+                .center(Length::Fill),
+            )
+            .padding(0)
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .style(crate::theme::toolbar_button(ctx.palette, false))
+            .on_press((map)(TemplateMessage::ChevronToggled(id)))
+            .into(),
         );
-    } else {
+    } else if tree {
         parts.push(Space::new().width(Length::Fixed(16.0)).into());
     }
+    let icon = icon_for(entry.kind, &entry.ext, chevron == Chevron::Expanded);
+    parts.push(icon_element(
+        icon,
+        ctx,
+        entry_icon_color(entry, ctx, selected),
+    ));
     parts.push(
         text(entry.name.clone())
             .size(px(ctx, TextSize::Md))
             .color(text_color)
+            .wrapping(iced::widget::text::Wrapping::None)
             .into(),
     );
     row(parts)
-        .spacing(4)
+        .spacing(6)
         .align_y(Alignment::Center)
         .height(Length::Fill)
         .into()
+}
+
+/// An entry's icon colour: folders in the accent so they stand out from
+/// files, files in the muted tone, and the selection's own colour on a
+/// selected row.
+fn entry_icon_color(entry: &StoreEntry, ctx: &RenderCtx<'_>, selected: bool) -> Color {
+    if selected {
+        col(ctx, ColorToken::OnSelection)
+    } else if entry.kind == engine_core::EntryKind::Directory {
+        col(ctx, ColorToken::Accent)
+    } else {
+        col(ctx, ColorToken::TextMuted)
+    }
 }
 
 fn cell<'a, M: Clone + 'a>(
@@ -333,36 +420,54 @@ fn cell<'a, M: Clone + 'a>(
     match cell_text(entry, field, &ctx.zone) {
         CellContent::Empty => Space::new().into(),
         CellContent::Text(value) => text(value)
-            .size(px(ctx, TextSize::Md))
+            .size(px(ctx, TextSize::Sm))
             .color(text_color)
+            .wrapping(iced::widget::text::Wrapping::None)
             .into(),
         CellContent::Check => icon_svg(ctx, IconName::Check, 14.0, text_color),
         CellContent::Badges(items) => text(items.join(", "))
-            .size(px(ctx, TextSize::Md))
+            .size(px(ctx, TextSize::Sm))
             .color(text_color)
+            .wrapping(iced::widget::text::Wrapping::None)
             .into(),
     }
 }
 
+/// A group heading: its name in bold and its count muted, followed by a
+/// hairline that runs to the edge, on the card itself rather than a band.
 fn group_row<'a, M: Clone + 'a>(title: &str, count: u64, ctx: &RenderCtx<'a>) -> Element<'a, M> {
-    let label = format!("{} ({})", title, view_model::format::group_digits(count));
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
-    let surface = col(ctx, ColorToken::SurfaceAlt);
     container(
-        text(label)
-            .size(px(ctx, TextSize::Sm))
-            .color(col(ctx, ColorToken::TextMuted)),
+        row![
+            text(title.to_owned())
+                .size(px(ctx, TextSize::Sm))
+                .font(crate::frame::ui::BOLD)
+                .color(col(ctx, ColorToken::Text))
+                .wrapping(iced::widget::text::Wrapping::None),
+            text(view_model::format::group_digits(count))
+                .size(px(ctx, TextSize::Xs))
+                .color(col(ctx, ColorToken::TextMuted)),
+            container(
+                iced::widget::rule::horizontal(1.0).style(crate::theme::separator(ctx.palette))
+            )
+            .width(Length::Fill)
+            .center_y(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .height(Length::Fixed(row_height))
-    .padding(Padding::from([0.0, 8.0]))
-    .style(move |_| container::Style {
-        background: Some(Background::Color(surface)),
-        ..container::Style::default()
-    })
+    .padding(Padding::from([0.0, CELL_PAD]))
+    .center_y(Length::Fixed(row_height))
     .into()
 }
 
+/// Gap kept around each tile inside its cell, so selected tiles never touch.
+const TILE_GAP: f32 = 3.0;
+
+/// One tile: a large icon centred over the name, then the optional
+/// subtitle and badges, all centred; a rounded fill when selected.
 fn grid_tile<'a, M: Clone + 'a>(
     entry: &'a StoreEntry,
     grid: &'a view_model::template::GridSpec,
@@ -380,6 +485,14 @@ fn grid_tile<'a, M: Clone + 'a>(
     } else {
         col(ctx, ColorToken::Text)
     };
+    let muted = if selected {
+        col(ctx, ColorToken::OnSelection)
+    } else {
+        col(ctx, ColorToken::TextMuted)
+    };
+    let (width, height) = tile_px(grid.tile, ctx.density);
+    // The icon takes about a third of the tile's height.
+    let icon_size = ((height as f32) * 0.36).clamp(28.0, 64.0).round();
     let icon = icon_for(entry.kind, &entry.ext, false);
     let title = match cell_text(entry, &grid.title, &ctx.zone) {
         CellContent::Empty | CellContent::Check => entry.name.clone(),
@@ -387,10 +500,19 @@ fn grid_tile<'a, M: Clone + 'a>(
         CellContent::Badges(items) => items.join(", "),
     };
     let mut parts: Vec<Element<'a, M>> = vec![
-        icon_element(icon, ctx, text_color),
+        container(icon_svg(
+            ctx,
+            icon.base,
+            icon_size,
+            entry_icon_color(entry, ctx, selected),
+        ))
+        .center_x(Length::Fill)
+        .into(),
         text(title)
             .size(px(ctx, TextSize::Sm))
             .color(text_color)
+            .align_x(iced::alignment::Horizontal::Center)
+            .width(Length::Fill)
             .into(),
     ];
     if let Some(subtitle) = grid.subtitle.as_ref()
@@ -399,7 +521,9 @@ fn grid_tile<'a, M: Clone + 'a>(
         parts.push(
             text(value)
                 .size(px(ctx, TextSize::Xs))
-                .color(col(ctx, ColorToken::TextMuted))
+                .color(muted)
+                .align_x(iced::alignment::Horizontal::Center)
+                .width(Length::Fill)
                 .into(),
         );
     }
@@ -407,35 +531,52 @@ fn grid_tile<'a, M: Clone + 'a>(
         match cell_text(entry, badges, &ctx.zone) {
             CellContent::Badges(items) => {
                 parts.push(
-                    row(items
-                        .into_iter()
-                        .map(|item| text(item).size(px(ctx, TextSize::Xs)).into())
-                        .collect::<Vec<Element<'a, M>>>())
-                    .spacing(4)
+                    container(
+                        row(items
+                            .into_iter()
+                            .map(|item| text(item).size(px(ctx, TextSize::Xs)).color(muted).into())
+                            .collect::<Vec<Element<'a, M>>>())
+                        .spacing(4),
+                    )
+                    .center_x(Length::Fill)
                     .into(),
                 );
             }
             CellContent::Text(value) => parts.push(
                 text(value)
                     .size(px(ctx, TextSize::Xs))
-                    .color(text_color)
+                    .color(muted)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .width(Length::Fill)
                     .into(),
             ),
             CellContent::Check | CellContent::Empty => {}
         }
     }
-
-    let (width, height) = tile_px(grid.tile, ctx.density);
-    container(column(parts).spacing(2).padding(Padding::from(6.0)))
-        .width(Length::Fixed(width as f32))
-        .height(Length::Fixed(height as f32))
+    // The outer cell is exactly the tile's width, so a tile's position
+    // matches the grid hit test; the gap is inside it.
+    container(
+        container(
+            column(parts)
+                .spacing(6)
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([10.0, 6.0]))
+        .clip(true)
         .style(row_style(
             selected,
             focused,
             col(ctx, ColorToken::Selection),
             col(ctx, ColorToken::Accent),
-        ))
-        .into()
+        )),
+    )
+    .width(Length::Fixed(width as f32))
+    .height(Length::Fixed(height as f32))
+    .padding(Padding::from(TILE_GAP))
+    .into()
 }
 
 fn icon_element<'a, M: Clone + 'a>(
@@ -443,11 +584,21 @@ fn icon_element<'a, M: Clone + 'a>(
     ctx: &RenderCtx<'a>,
     color: Color,
 ) -> Element<'a, M> {
-    let mut parts: Vec<Element<'a, M>> = vec![icon_svg(ctx, icon.base, 16.0, color)];
-    if icon.link_overlay {
-        parts.push(icon_svg(ctx, IconName::Link, 8.0, color));
+    // Always one 16 px box: a link's badge is drawn on the icon's corner, so
+    // a link's name starts where every other name does.
+    let base = icon_svg(ctx, icon.base, 16.0, color);
+    if !icon.link_overlay {
+        return base;
     }
-    row(parts).spacing(0).into()
+    iced::widget::stack![
+        base,
+        container(icon_svg(ctx, IconName::Link, 8.0, color))
+            .align_right(Length::Fixed(16.0))
+            .align_bottom(Length::Fixed(16.0)),
+    ]
+    .width(Length::Fixed(16.0))
+    .height(Length::Fixed(16.0))
+    .into()
 }
 
 fn icon_svg<'a, M: Clone + 'a>(
@@ -463,20 +614,26 @@ fn icon_svg<'a, M: Clone + 'a>(
         .into()
 }
 
+/// A row's or tile's highlight: the selection as a rounded fill, and the
+/// keyboard focus as a thin accent edge on the same rounded shape.
 fn row_style<'a>(
     selected: bool,
     focused: bool,
     selection: Color,
     accent: Color,
 ) -> impl Fn(&iced::Theme) -> container::Style + 'a {
-    move |_| container::Style {
-        background: selected.then_some(Background::Color(selection)),
-        border: Border {
-            color: if focused { accent } else { Color::TRANSPARENT },
-            width: if focused { 1.0 } else { 0.0 },
-            radius: 0.0.into(),
-        },
-        ..container::Style::default()
+    move |_| {
+        let mut edge = accent;
+        edge.a = 0.6;
+        container::Style {
+            background: selected.then_some(Background::Color(selection)),
+            border: Border {
+                color: if focused { edge } else { Color::TRANSPARENT },
+                width: if focused { 1.0 } else { 0.0 },
+                radius: ROW_RADIUS.into(),
+            },
+            ..container::Style::default()
+        }
     }
 }
 
@@ -778,6 +935,9 @@ struct BodyState {
     mods: keyboard::Modifiers,
     previous_click: Option<mouse::Click>,
     drag: Option<Drag>,
+    /// The highlight last drawn, so a repaint is asked for only when the
+    /// pointer moves onto another row or tile.
+    hovered: Option<Rectangle>,
 }
 
 /// A left-button press that may become a drag selection.
@@ -822,9 +982,12 @@ struct BandBody<'a, M> {
     accent: Color,
     /// Where a table row ends, in body coordinates; infinite in a grid.
     row_extent: f32,
+    /// The fill under the hovered row or tile.
+    hover: Color,
 }
 
 impl<'a, M> BandBody<'a, M> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         content: Element<'a, M>,
         order: &'a DisplayOrder,
@@ -833,6 +996,7 @@ impl<'a, M> BandBody<'a, M> {
         tile_width: u32,
         accent: Color,
         row_extent: f32,
+        hover: Color,
     ) -> Self {
         Self {
             content,
@@ -842,11 +1006,43 @@ impl<'a, M> BandBody<'a, M> {
             tile_width,
             accent,
             row_extent,
+            hover,
         }
     }
 }
 
 impl<M> BandBody<'_, M> {
+    /// The bounds of the entry row or tile under the pointer, if any.
+    ///
+    /// Only entries highlight: a group heading or the space past the last
+    /// column does not. A tile's highlight is inset by its gap, matching its
+    /// selection fill.
+    fn hovered(&self, layout: Layout<'_>, cursor: mouse::Cursor) -> Option<Rectangle> {
+        let point = cursor.position()?;
+        let local = cursor.position_in(layout.bounds())?;
+        if !matches!(self.target(local), crate::template::RowHit::Entry(_)) {
+            return None;
+        }
+        let line = layout
+            .children()
+            .find(|child| child.bounds().contains(point))?;
+        if self.row_extent.is_finite() {
+            return Some(line.bounds());
+        }
+        // A tile row: its one child is the row of tiles, whose children are
+        // the tile cells.
+        line.children()
+            .flat_map(|tiles| tiles.children())
+            .map(|tile| tile.bounds())
+            .find(|bounds| bounds.contains(point))
+            .map(|bounds| Rectangle {
+                x: bounds.x + TILE_GAP,
+                y: bounds.y + TILE_GAP,
+                width: (bounds.width - 2.0 * TILE_GAP).max(0.0),
+                height: (bounds.height - 2.0 * TILE_GAP).max(0.0),
+            })
+    }
+
     /// What a press at `position` (body coordinates) hits. Past the last
     /// column a table row is empty space, so the press clears the
     /// selection, starts a drag rectangle and opens the folder menu.
@@ -916,6 +1112,22 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        // The hover highlight goes under the content, so text and icons sit
+        // on top of it; a selected row's own fill covers it.
+        if let Some(bounds) = self.hovered(layout, cursor) {
+            use iced::advanced::Renderer as _;
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border: Border {
+                        radius: ROW_RADIUS.into(),
+                        ..Border::default()
+                    },
+                    ..renderer::Quad::default()
+                },
+                Background::Color(self.hover),
+            );
+        }
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -980,6 +1192,16 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
     ) {
         if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
             tree.state.downcast_mut::<BodyState>().mods = *modifiers;
+        }
+        // Iced repaints only on request, and the hover highlight is drawn by
+        // this body, so it asks for one whenever the hovered entry changes.
+        if let Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) = event {
+            let now = self.hovered(layout, cursor);
+            let body = tree.state.downcast_mut::<BodyState>();
+            if body.hovered != now {
+                body.hovered = now;
+                shell.request_redraw();
+            }
         }
 
         self.content.as_widget_mut().update(
