@@ -268,12 +268,26 @@ fn dependency_rules_hold() {
     assert_eq!(
         plugin_host_direct,
         BTreeSet::from([
+            "calamine".to_owned(),
+            "cfb".to_owned(),
+            "csv".to_owned(),
             "engine-core".to_owned(),
+            "flate2".to_owned(),
+            "imagesize".to_owned(),
+            "kamadak-exif".to_owned(),
+            "lopdf".to_owned(),
+            "md-5".to_owned(),
             "mlua".to_owned(),
+            "quick-xml".to_owned(),
+            "serde_json".to_owned(),
+            "sha1".to_owned(),
+            "sha2".to_owned(),
+            "tar".to_owned(),
             "thiserror".to_owned(),
-            "toml".to_owned(),
             "tokio".to_owned(),
+            "toml".to_owned(),
             "view-model".to_owned(),
+            "zip".to_owned(),
         ])
     );
 

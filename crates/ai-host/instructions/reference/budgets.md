@@ -17,8 +17,8 @@ Every phase is bounded; a breach is a diagnostic, never a crash.
 | `zlib.*` | `max_out` 1 to 16 MiB, `max_ratio` 1 to 1,032 |
 
 A measured 4 MiB `hash.sha1` call takes about 1.6 ms and `hash.sha256` about
-1.8 ms on the Linux release build (2026-12-02). The Windows figure is recorded
-with the same example.
+1.8 ms on the Linux release build, and 1.7 ms and 1.9 ms on the Windows release
+build (2026-12-02, `cargo run -p plugin-host --release --example hash_time`).
 
 <!-- limit: memory.bytes -->67108864
 <!-- limit: definition.max_nodes -->5000
