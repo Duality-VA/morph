@@ -2,7 +2,6 @@
 //! tagged example loads (Requirements 8.4, 8.6, 8.7).
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use plugin_host::limits;
 
@@ -72,41 +71,75 @@ fn every_documented_limit_matches_the_enforced_constant() {
 #[test]
 fn every_tagged_example_loads() {
     let section = ai_host::reference::topic("examples").expect("the examples topic");
-    assert!(section.contains("example: folder-item-count"));
-    let code = lua_block(section);
-    let temp = tempfile::tempdir().expect("a temporary directory");
-    let root = temp.path().to_path_buf();
-    let directory = root.join("example");
-    std::fs::create_dir_all(&directory).expect("create the example plugin");
-    std::fs::write(
-        directory.join("plugin.toml"),
-        "id = \"example\"\nname = \"Example\"\nversion = \"0.1.0\"\napi_version = \"1\"\nentry = \"init.lua\"\n",
-    )
-    .expect("manifest");
-    std::fs::write(directory.join("init.lua"), code).expect("entry");
-    let (runtime, _responses) = plugin_host::Runtime::start(plugin_host::RuntimeConfig {
-        plugin_roots: vec![root],
-        ..plugin_host::RuntimeConfig::default()
-    });
-    let info = runtime
-        .plugins()
-        .into_iter()
-        .find(|info| info.id.as_str() == "example")
-        .expect("the example loaded");
-    assert_eq!(info.status, plugin_host::LoadStatus::Loaded);
-    let diagnostics = runtime.diagnostics(&info.id).expect("diagnostics");
+    let examples = tagged_examples(section);
+    for (name, _) in &examples {
+        assert!(
+            matches!(*name, "folder-item-count" | "computed-status-cards"),
+            "unexpected example {name}"
+        );
+    }
     assert!(
-        diagnostics
+        examples
             .iter()
-            .all(|diagnostic| !matches!(diagnostic.severity, plugin_host::Severity::Error)),
-        "{diagnostics:?}"
+            .any(|(name, _)| *name == "folder-item-count"),
+        "the item-count example is missing"
     );
-    assert_eq!(runtime.views().len(), 1);
-    let _ = Path::new("unused");
+    assert!(
+        examples
+            .iter()
+            .any(|(name, _)| *name == "computed-status-cards"),
+        "the computed-status and cards example is missing"
+    );
+
+    for (name, code) in examples {
+        let temp = tempfile::tempdir().expect("a temporary directory");
+        let root = temp.path().to_path_buf();
+        let directory = root.join("example");
+        std::fs::create_dir_all(&directory).expect("create the example plugin");
+        std::fs::write(
+            directory.join("plugin.toml"),
+            "id = \"example\"\nname = \"Example\"\nversion = \"0.1.0\"\napi_version = \"1\"\nentry = \"init.lua\"\n",
+        )
+        .expect("manifest");
+        std::fs::write(directory.join("init.lua"), code).expect("entry");
+        let (runtime, _responses) = plugin_host::Runtime::start(plugin_host::RuntimeConfig {
+            plugin_roots: vec![root],
+            ..plugin_host::RuntimeConfig::default()
+        });
+        let info = runtime
+            .plugins()
+            .into_iter()
+            .find(|info| info.id.as_str() == "example")
+            .expect("the example loaded");
+        assert_eq!(
+            info.status,
+            plugin_host::LoadStatus::Loaded,
+            "`{name}` did not load"
+        );
+        let diagnostics = runtime.diagnostics(&info.id).expect("diagnostics");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| !matches!(diagnostic.severity, plugin_host::Severity::Error)),
+            "`{name}`: {diagnostics:?}"
+        );
+        assert!(!runtime.views().is_empty(), "`{name}` offers no view");
+    }
 }
 
-fn lua_block(section: &str) -> &str {
-    let start = section.find("```lua").expect("a lua block") + "```lua".len();
-    let end = section[start..].find("```").expect("the block ends") + start;
-    &section[start..end]
+/// Every `` `example: name` `` tag paired with the Lua block that follows it.
+fn tagged_examples(section: &str) -> Vec<(&str, &str)> {
+    const TAG: &str = "`example: ";
+    let mut examples = Vec::new();
+    let mut rest = section;
+    while let Some(tag) = rest.find(TAG) {
+        let after = &rest[tag + TAG.len()..];
+        let name_end = after.find('`').expect("the tag closes");
+        let name = &after[..name_end];
+        let code_start = after.find("```lua").expect("a lua block") + "```lua".len();
+        let code_end = after[code_start..].find("```").expect("the block ends") + code_start;
+        examples.push((name, &after[code_start..code_end]));
+        rest = &after[code_end..];
+    }
+    examples
 }
