@@ -317,6 +317,66 @@ pub fn tile_px(size: TileSize, density: Density) -> (u32, u32) {
     }
 }
 
+/// The lines a card draws below its image slot (Requirement 24.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardLines {
+    /// Whether the card has an image slot.
+    pub image: bool,
+    /// Whether the card has a subtitle line.
+    pub subtitle: bool,
+    /// How many card field lines it has, at most 6.
+    pub fields: u8,
+}
+
+/// The image slot's height for a tile size.
+pub const fn card_image_px(size: TileSize) -> u32 {
+    match size {
+        TileSize::Sm => 64,
+        TileSize::Md => 96,
+        TileSize::Lg => 128,
+    }
+}
+
+/// The height of one subtitle or field line.
+pub const fn card_line_px(density: Density) -> u32 {
+    match density {
+        Density::Compact => 16,
+        Density::Comfortable => 18,
+    }
+}
+
+/// The height of the title line.
+pub const CARD_TITLE_PX: u32 = 20;
+
+/// The padding on each side of a card.
+pub const CARD_PADDING_PX: u32 = 8;
+
+/// Card width and height for a tile size, a density and the card's content.
+///
+/// Every card of one template has this size, so the grid's band layout
+/// virtualises cards unchanged.
+pub fn card_px(size: TileSize, density: Density, lines: CardLines) -> (u32, u32) {
+    let compact = density == Density::Compact;
+    let width = match size {
+        TileSize::Sm if compact => 184,
+        TileSize::Sm => 200,
+        TileSize::Md if compact => 240,
+        TileSize::Md => 260,
+        TileSize::Lg if compact => 296,
+        TileSize::Lg => 320,
+    };
+    let line = card_line_px(density);
+    let mut height = 2 * CARD_PADDING_PX + 8 + CARD_TITLE_PX;
+    if lines.image {
+        height += card_image_px(size);
+    }
+    if lines.subtitle {
+        height += line;
+    }
+    height += line * u32::from(lines.fields);
+    (width, height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +394,38 @@ mod tests {
             summary: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn card_sizes_follow_the_design_table() {
+        let bare = CardLines {
+            image: false,
+            subtitle: false,
+            fields: 0,
+        };
+        for (size, comfortable, compact) in [
+            (TileSize::Sm, 200, 184),
+            (TileSize::Md, 260, 240),
+            (TileSize::Lg, 320, 296),
+        ] {
+            assert_eq!(card_px(size, Density::Comfortable, bare).0, comfortable);
+            assert_eq!(card_px(size, Density::Compact, bare).0, compact);
+        }
+        // 2 x 8 padding + 8 gap + 20 title.
+        assert_eq!(card_px(TileSize::Md, Density::Comfortable, bare).1, 44);
+        let full = CardLines {
+            image: true,
+            subtitle: true,
+            fields: 3,
+        };
+        assert_eq!(
+            card_px(TileSize::Md, Density::Comfortable, full).1,
+            44 + 96 + 18 + 3 * 18
+        );
+        assert_eq!(
+            card_px(TileSize::Lg, Density::Compact, full).1,
+            44 + 128 + 16 + 3 * 16
+        );
     }
 
     #[test]

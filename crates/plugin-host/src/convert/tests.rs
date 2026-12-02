@@ -1239,6 +1239,94 @@ fn bad_layout_props_warn_and_keep_the_default() {
     );
 }
 
+// Feature: plugin-mode, Property 19: Layout props never panic and map within bounds
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// The converter accepts exactly the token values of Requirement 26 and
+    /// warns about, then ignores, every other one.
+    #[test]
+    fn layout_tokens_are_accepted_exactly_and_the_rest_warn(
+        word in prop_oneof![
+            Just("fill".to_owned()), Just("shrink".to_owned()), Just("sm".to_owned()),
+            Just("md".to_owned()), Just("lg".to_owned()), Just("xl".to_owned()),
+            Just("none".to_owned()), Just("start".to_owned()), Just("center".to_owned()),
+            Just("end".to_owned()), "[a-z]{0,8}",
+        ],
+        portion in -3_i64..20,
+    ) {
+        use view_model::layout::{CornerRadius, Length, MaxWidth};
+        let invalid_count = |warnings: &[super::elements::Warning]| {
+            warnings
+                .iter()
+                .filter(|warning| warning.reason == super::elements::WarningReason::InvalidToken)
+                .count()
+        };
+
+        // width: `fill`, `shrink`, or a portion of 1 to 12.
+        let expected = match word.as_str() {
+            "fill" => Some(Length::Fill),
+            "shrink" => Some(Length::Shrink),
+            _ => None,
+        };
+        let converted = convert(&table("column").with("width", string(&word))).expect("column");
+        let ViewNode::Column(layout) = converted.node else { panic!("a column") };
+        prop_assert_eq!(layout.size.width, expected.unwrap_or(Length::Shrink));
+        prop_assert_eq!(invalid_count(&converted.warnings), usize::from(expected.is_none()));
+
+        let by_portion = table("column").with(
+            "height",
+            OwnedSource::table().with("portion", OwnedSource::integer(portion)),
+        );
+        let converted = convert(&by_portion).expect("column");
+        let ViewNode::Column(layout) = converted.node else { panic!("a column") };
+        if (1..=12).contains(&portion) {
+            prop_assert_eq!(
+                layout.size.height,
+                Length::Portion(std::num::NonZeroU8::new(portion as u8).expect("nonzero"))
+            );
+            prop_assert_eq!(invalid_count(&converted.warnings), 0);
+        } else {
+            prop_assert_eq!(layout.size.height, Length::Shrink);
+            prop_assert_eq!(invalid_count(&converted.warnings), 1);
+        }
+
+        // max_width: sm, md, lg, xl.
+        let width = MaxWidth::from_name(&word);
+        let converted = convert(&table("column").with("max_width", string(&word))).expect("column");
+        let ViewNode::Column(layout) = converted.node else { panic!("a column") };
+        prop_assert_eq!(layout.max_width, width);
+        prop_assert_eq!(invalid_count(&converted.warnings), usize::from(width.is_none()));
+
+        // radius: none, sm, md.
+        let radius = match word.as_str() {
+            "none" => Some(CornerRadius::None),
+            "sm" => Some(CornerRadius::Sm),
+            "md" => Some(CornerRadius::Md),
+            _ => None,
+        };
+        let container = table("container")
+            .with_index(1, table("divider"))
+            .with("radius", string(&word));
+        let converted = convert(&container).expect("container");
+        let ViewNode::Container { radius: got, .. } = converted.node else { panic!("a container") };
+        prop_assert_eq!(got, radius);
+        prop_assert_eq!(invalid_count(&converted.warnings), usize::from(radius.is_none()));
+
+        // align_x: start, center, end.
+        let align = match word.as_str() {
+            "start" => Some(Align::Start),
+            "center" => Some(Align::Center),
+            "end" => Some(Align::End),
+            _ => None,
+        };
+        let converted = convert(&table("column").with("align_x", string(&word))).expect("column");
+        let ViewNode::Column(layout) = converted.node else { panic!("a column") };
+        prop_assert_eq!(layout.align_x, align);
+        prop_assert_eq!(invalid_count(&converted.warnings), usize::from(align.is_none()));
+    }
+}
+
 // --- Rejections -----------------------------------------------------------
 
 #[test]

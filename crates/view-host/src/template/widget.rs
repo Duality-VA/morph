@@ -22,9 +22,10 @@ use crate::frame::keymap::Mods;
 use crate::frame::state::FocusRegion;
 use crate::frame::ui::chord_from_iced;
 use crate::template::band::{Band, BandLayout, hit, tile_px, visible_range};
+use crate::template::cards;
 use crate::template::display::{Chevron, DisplayOrder, Row};
 use crate::template::icons::{EntryIcon, icon_for};
-use crate::template::kind::{CellContent, cell_text};
+use crate::template::kind::{Cell, CellContent, cell, cell_text};
 use crate::template::state::TemplateState;
 use crate::template::store::{EntryStore, StoreEntry};
 use crate::template::{
@@ -46,24 +47,78 @@ pub fn render<'a, M: Clone + 'a>(
     } else {
         Some(header(state, &ctx, map, row_height))
     };
+    // The Summary_Strip sits above the entries and the header, outside the
+    // scrollable body, so the band layout and the offset do not change.
+    let strip = (!state.display().summary.is_empty())
+        .then(|| summary_strip(&state.display().summary, &ctx));
     let body = body(store, state, selection, node, &ctx, map);
-    let inner = if let Some(header) = header {
-        column![header, body].spacing(0).into()
-    } else {
+    let mut parts: Vec<Element<'a, M>> = Vec::new();
+    let mut chrome = 0.0;
+    if let Some(strip) = strip {
+        parts.push(strip);
+        chrome += row_height;
+    }
+    if let Some(header) = header {
+        parts.push(header);
+        chrome += row_height;
+    }
+    let inner = if parts.is_empty() {
         body
+    } else {
+        parts.push(body);
+        column(parts).spacing(0).into()
     };
 
-    Element::new(TemplateView::new(
-        inner,
-        state,
-        ctx,
-        map,
-        if node.kind.is_tiles() {
-            0.0
-        } else {
-            row_height
-        },
-    ))
+    Element::new(TemplateView::new(inner, state, ctx, map, chrome))
+}
+
+/// The Summary_Strip: one row of `<label> <value>` items (Requirement 25.3).
+///
+/// A pending value ends in `…` while a scrape still fills fields, and a strip
+/// wider than the view is clipped on its last item.
+fn summary_strip<'a, M: Clone + 'a>(
+    values: &'a [view_model::template::SummaryValue],
+    ctx: &RenderCtx<'a>,
+) -> Element<'a, M> {
+    let row_height = u32::from(row_height_px(ctx.density)) as f32;
+    let items: Vec<Element<'a, M>> = values
+        .iter()
+        .map(|value| {
+            let shown = if value.pending {
+                format!("{}\u{2026}", value.text)
+            } else {
+                value.text.clone()
+            };
+            row![
+                text(value.label.clone())
+                    .size(px(ctx, TextSize::Sm))
+                    .color(col(ctx, ColorToken::TextMuted))
+                    .wrapping(text::Wrapping::None),
+                text(shown)
+                    .size(px(ctx, TextSize::Sm))
+                    .color(col(ctx, ColorToken::Text))
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(4)
+            .into()
+        })
+        .collect();
+    let surface = col(ctx, ColorToken::SurfaceAlt);
+    container(
+        row(items)
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(row_height))
+    .padding(Padding::from([0.0, 8.0]))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(surface)),
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn header<'a, M: Clone + 'a>(
@@ -132,20 +187,8 @@ fn body<'a, M: Clone + 'a>(
     let layout = state.bands();
     let range = visible_range(state.scroll_request().1, state.viewport(), layout);
     let (top, bottom) = layout.spacers(range.clone());
-    // UI: task 3.27 draws the cards tile shape. Until then a cards template
-    // draws its entries with the existing grid tile.
-    let cards_grid = node.cards.map(|cards| view_model::template::GridSpec {
-        title: cards.title.clone(),
-        subtitle: cards.subtitle.clone(),
-        badges: cards.badge.as_ref().map(|badge| badge.field.clone()),
-        tile: cards.tile,
-        sort: None,
-        groups: None,
-        group_by: None,
-        summary: Vec::new(),
-        folders_first: cards.folders_first,
-    });
-    let grid = node.grid.or(cards_grid.as_ref());
+    let grid = node.grid;
+    let tile_height = state.tile_px().map_or(0, |(_, height)| height);
     let mut children: Vec<Element<'a, M>> = vec![spacer(top)];
     for index in range {
         match layout.band(index) {
@@ -170,23 +213,29 @@ fn body<'a, M: Clone + 'a>(
             Some(Band::Tiles { first, len }) => {
                 let mut tiles: Vec<Element<'a, M>> = Vec::new();
                 for at in first..first + len {
-                    if let Some(id) = order.entry_ids.get(at)
-                        && let Some(entry) = store.get(id)
-                        && let Some(grid) = grid
-                    {
+                    let Some(entry) = order.entry_ids.get(at).and_then(|id| store.get(id)) else {
+                        continue;
+                    };
+                    if let Some(cards) = node.cards {
+                        tiles.push(cards::card(
+                            entry,
+                            cards,
+                            ctx,
+                            selection.contains(&entry.id),
+                            selection.focus() == Some(&entry.id),
+                            store.is_cut(&entry.id),
+                        ));
+                    } else if let Some(grid) = grid {
                         tiles.push(grid_tile(entry, grid, selection, ctx, store));
                     }
                 }
-                if let Some(grid) = grid {
-                    let (_, tile_height) = tile_px(grid.tile, ctx.density);
-                    children.push(
-                        row(tiles)
-                            .spacing(4)
-                            .width(Length::Fill)
-                            .height(Length::Fixed(tile_height as f32))
-                            .into(),
-                    );
-                }
+                children.push(
+                    row(tiles)
+                        .spacing(if node.cards.is_some() { 0 } else { 4 })
+                        .width(Length::Fill)
+                        .height(Length::Fixed(tile_height as f32))
+                        .into(),
+                );
             }
             None => {}
         }
@@ -199,9 +248,7 @@ fn body<'a, M: Clone + 'a>(
         order,
         layout,
         map,
-        node.tile_size()
-            .map(|tile| tile_px(tile, ctx.density).0)
-            .unwrap_or(1),
+        state.tile_px().map_or(1, |(width, _)| width),
     ));
     let epoch = state.scroll_request().0;
     scrollable(body)
@@ -245,17 +292,28 @@ fn entry_row<'a, M: Clone + 'a>(
     };
     let mut cells: Vec<Element<'a, M>> = Vec::new();
 
+    let at = format_time(ctx);
     for column in &order.columns {
+        let drawn = cell(entry, column, at);
+        // A rule's tone colours the text, but a selected or cut row keeps its
+        // own colour so the text stays readable.
+        let color = if cut || selected {
+            text_color
+        } else {
+            drawn
+                .tone
+                .map_or(text_color, |tone| tone_color(ctx.palette, tone))
+        };
         if column.field == FieldRef::Name {
             cells.push(
-                container(name_cell(entry, depth, chevron, ctx, text_color, map))
+                container(name_cell(entry, depth, chevron, ctx, color, map))
                     .width(Length::FillPortion(column.width.get()))
                     .align_x(alignment(column.align))
                     .into(),
             );
         } else {
             cells.push(
-                container(cell(entry, &column.field, ctx, text_color))
+                container(cell_view(drawn, ctx, color, cut || selected))
                     .width(Length::FillPortion(column.width.get()))
                     .align_x(alignment(column.align))
                     .into(),
@@ -325,14 +383,31 @@ fn name_cell<'a, M: Clone + 'a>(
         .into()
 }
 
-fn cell<'a, M: Clone + 'a>(
-    entry: &StoreEntry,
-    field: &FieldRef,
+/// The time and zone a cell formats with.
+fn format_time<'a>(ctx: &'a RenderCtx<'_>) -> view_model::format::FormatTime<'a> {
+    view_model::format::FormatTime {
+        zone: &ctx.zone,
+        now_ms: ctx.now_ms,
+    }
+}
+
+/// The palette colour of a rule's tone.
+pub fn tone_color(palette: view_model::palette::Palette, tone: view_model::tokens::Tone) -> Color {
+    crate::theme::color(palette.get(tone.color()))
+}
+
+/// Draws one formatted cell: text in the rule's tone, in a badge when the rule
+/// asks for one (Requirement 21.3).
+fn cell_view<'a, M: Clone + 'a>(
+    drawn: Cell,
     ctx: &RenderCtx<'a>,
     text_color: Color,
+    plain: bool,
 ) -> Element<'a, M> {
-    match cell_text(entry, field, &ctx.zone) {
-        CellContent::Empty => Space::new().into(),
+    let badge = drawn.badge && !plain;
+    let tone = drawn.tone;
+    let content: Element<'a, M> = match drawn.content {
+        CellContent::Empty => return Space::new().into(),
         CellContent::Text(value) => text(value)
             .size(px(ctx, TextSize::Md))
             .color(text_color)
@@ -342,7 +417,23 @@ fn cell<'a, M: Clone + 'a>(
             .size(px(ctx, TextSize::Md))
             .color(text_color)
             .into(),
+    };
+    if !badge {
+        return content;
     }
+    let tint = tone.map_or(text_color, |tone| tone_color(ctx.palette, tone));
+    container(content)
+        .padding(Padding::from([1.0, 6.0]))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: 0.14, ..tint })),
+            border: Border {
+                color: Color { a: 0.5, ..tint },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn group_row<'a, M: Clone + 'a>(title: &str, count: u64, ctx: &RenderCtx<'a>) -> Element<'a, M> {

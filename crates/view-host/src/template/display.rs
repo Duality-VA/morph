@@ -192,7 +192,36 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
         .filter_map(|id| store.get(id))
         .collect();
     order.summary = summary::compute(&config.summary, entries.into_iter(), at, config.scraping);
+    let misfits = misfit_notes(store, &order, at);
+    order.notes.extend(misfits);
     order
+}
+
+/// One Substitution note per column whose format did not fit a shown value
+/// (Requirement 20.5). The cell draws the plain text instead.
+fn misfit_notes(store: &EntryStore, order: &DisplayOrder, at: FormatTime<'_>) -> Vec<RenderNote> {
+    order
+        .columns
+        .iter()
+        .filter(|column| column.format.is_some() && column.computed.is_none())
+        .filter(|column| {
+            order
+                .entry_ids
+                .iter()
+                .filter_map(|id| store.get(id))
+                .any(|entry| crate::template::kind::cell(entry, column, at).misfit)
+        })
+        .map(|column| RenderNote {
+            kind: RenderNoteKind::Substitution,
+            message: format!(
+                "column \"{}\" has a format that does not fit some values; they are drawn as plain text",
+                column
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| column.field.to_string())
+            ),
+        })
+        .collect()
 }
 
 fn dedup_ids(ids: Vec<SessionId>, seen: &mut HashSet<SessionId>) -> Vec<SessionId> {

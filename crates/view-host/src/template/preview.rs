@@ -43,7 +43,7 @@ pub fn summarize(node: &ViewNode, rows: &[StoreEntry], now_ms: i64) -> PreviewDa
         store.set_entries(rows.to_vec());
         store
     };
-    let metrics = TemplateMetrics::new(Density::Comfortable, config.tile_size());
+    let metrics = TemplateMetrics::for_config(Density::Comfortable, &config);
     let (mut state, _notes) = TemplateState::create(&config, &store, metrics);
     state.set_now(now_ms, false);
     let order = display::build(&store, &state);

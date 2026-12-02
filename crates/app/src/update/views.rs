@@ -279,7 +279,7 @@ fn template_definition(
     };
     config.now_ms = crate::command::now_millis();
     config.scraping = state.frame.scrape.is_some();
-    let metrics = TemplateMetrics::new(state.frame.settings.density, config.tile_size());
+    let metrics = TemplateMetrics::for_config(state.frame.settings.density, &config);
 
     if same_instance && state.template.is_some() {
         let outputs = {

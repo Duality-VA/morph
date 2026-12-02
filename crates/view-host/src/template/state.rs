@@ -350,7 +350,12 @@ impl TemplateState {
         self.width
     }
 
-    /// The current Definition's grid tile size.
+    /// The tile width and height in logical pixels, for a grid or cards.
+    pub fn tile_px(&self) -> Option<(u32, u32)> {
+        self.metrics.tile_px
+    }
+
+    /// The grid's or cards' tile size, or `None` for a table or tree.
     pub fn tile_size(&self) -> Option<TileSize> {
         self.config.tile_size()
     }

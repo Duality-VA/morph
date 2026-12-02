@@ -526,35 +526,35 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `.kiro/steering/plugin-boundary.md`: `fs.count` and its phases. `docs/specs/integration.md` §15: the Child_Count queue and its runtime. `README.md`: the CP3 view features, and that item counts refresh when a folder's own modified time changes.
     - _Requirements: 42.2, 42.3, 42.4, 42.5_
 
-  - [ ] 3.26 [UI] Draw cell tones, badges, rule text and hidden columns
+  - [x] 3.26 [UI] Draw cell tones, badges, rule text and hidden columns
     - Consumes: `kind::cell` and `Cell` (3.13), `DisplayOrder::columns` and `computed` (3.15), `ColumnSpec` (3.5).
     - `crates/view-host/src/template/widget.rs` `cell` calls `kind::cell`: `tone` sets the text colour, `badge` draws the text in a `Badge` of that tone, rule `text` replaces the text (not on `name`); a misfit files one `Substitution` Render_Note per column and Definition through `emitted_notes`. The header shows only visible columns; a click on a computed header sorts by `FieldRef::Computed(key)`.
     - Tests in `crates/view-host/tests/templates.rs`: an Overdue rule turns a cell red, a hidden column has no header, a misfit note appears once.
     - _Requirements: 20.5, 21.3, 21.4, 22.4_
 
-  - [ ] 3.27 [UI] Draw the cards template with grid parity
+  - [x] 3.27 [UI] Draw the cards template with grid parity
     - Consumes: `CardsSpec` and `TemplateKind::Cards` (3.5), `kind::cell` and rule effects (3.13, 3.15).
     - New `crates/view-host/src/template/cards.rs`: `card(entry, spec, ctx, selected, focused)` drawing the image slot (entry icon until group 5) with the badge top right, the title (display name when missing), the subtitle, and one `<label>  <value>` line per card field with empty lines kept.
     - `template/band.rs`: `card_px(size, density, CardLines) -> (u32, u32)` with the design's size table; `TemplateMetrics::tile_px` uses it for cards. Every `TemplateKind::Grid` branch for layout and input (`update`, `geometry::move_target`, `band::hit`, type-ahead, `host.open`, group headers) also takes `Cards`. Replace the `// UI: task 3.27` placeholders.
     - Run the existing grid selection and keyboard tests in `crates/view-host/tests/templates.rs` a second time with a cards spec.
     - _Requirements: 24.2, 24.3, 24.4, 24.5, 24.6, 24.7_
 
-  - [ ] 3.28 [UI] Draw the Summary_Strip
+  - [x] 3.28 [UI] Draw the Summary_Strip
     - Consumes: `DisplayOrder::summary` and `SummaryValue` (3.17).
     - `widget.rs`: `summary_strip(values, ctx)` as one `row_height` row above the entries and the table header, outside the scrollable body, `<label> <value>` items with muted labels and `md` gaps, `…` after pending values, ellipsis on overflow; no strip and no height when `summary` is empty. Test: the strip appears above the header and recomputes when the store changes.
     - _Requirements: 25.3, 25.4, 25.5_
 
-  - [ ] 3.29 [UI] Map the Layout_Props to Iced
+  - [x] 3.29 [UI] Map the Layout_Props to Iced
     - Consumes: `Sizing`, `Length`, `MaxWidth`, `CornerRadius` and the node fields (3.5, 3.10).
     - `crates/view-host/src/view_area/render.rs`: `apply_sizing(element, sizing, align, max_width)` with the design's mapping table (main-axis wrappers in a `Container`); `theme::container_tone` gains the radius (`none` 0, `sm` 4, `md` 6). `analysis.rs` `Substitution` gains the six rows of the design's substitution table, filed once per Definition, reusing `matches_scroll_axis`. Add a test hook that exposes the produced lengths.
     - _Requirements: 26.1, 26.2, 26.3, 26.4, 26.6_
 
-  - [ ] 3.30 [UI] Write the property test for layout props
+  - [x] 3.30 [UI] Write the property test for layout props
     - **Property 19: Layout props never panic and map within bounds**
     - The converter half in `crates/plugin-host/src/convert/tests.rs` (exactly the token values accepted, the rest warned and ignored) and the mapping half in `crates/view-host/src/view_area/render.rs` through the test hook (portions only `FillPortion(1..=12)`, `max_width` only 320, 480, 640 or 960, a substitution note exactly for the table's combinations).
     - **Validates: Requirements 26.1, 26.2, 26.3, 26.4, 26.5, 26.6**
 
-  - [ ] 3.31 Checkpoint CP3: view API upgrades
+  - [x] 3.31 Checkpoint CP3: view API upgrades
     - Exit test (design, CP3): `plugin_project_add_column_count_save` in its exact form with `folders = "count"`; Properties 13, 15 and 17 (21.8, 20.7, 25.6); the extended converter property (Property 20); the unchanged shipped goldens; the API_Reference `examples` test for the item-count, computed-status and cards examples.
     - Run the quality gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `make test`, then `node tests/windows/windows-test.mjs test` and `node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings` after pushing. Report the observed results.
     - Check that the README claims only what works at CP3.

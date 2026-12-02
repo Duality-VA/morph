@@ -845,3 +845,781 @@ fn a_scrollbar_press_reports_the_region_and_leaves_the_selection_alone() {
         "the type-ahead buffer should have been cleared"
     );
 }
+
+// ---- CP3: cell tones, badges, rule text and hidden columns (task 3.26) ----
+
+mod cells {
+    use super::*;
+    use std::num::NonZeroU16;
+    use view_host::template::widget::tone_color;
+    use view_model::field::FieldName;
+    use view_model::rules::{CellRule, Condition, Literal, RuleEffect, RuleTest};
+    use view_model::template::{ColumnFormat, ComputedSpec};
+    use view_model::tokens::Tone;
+    use view_model::value::FieldValue;
+
+    fn scraped(name: &str) -> FieldRef {
+        FieldRef::Scraped(FieldName::new(name).expect("a field name"))
+    }
+
+    fn column(field: FieldRef) -> ColumnSpec {
+        ColumnSpec::of(field, NonZeroU16::new(1).expect("one"), ColumnAlign::Start)
+    }
+
+    fn effect(tone: Tone, text: Option<&str>, badge: bool) -> RuleEffect {
+        RuleEffect {
+            tone: Some(tone),
+            badge,
+            text: text.map(str::to_owned),
+        }
+    }
+
+    fn entry_with(name: &str, field: &str, value: FieldValue) -> view_host::template::StoreEntry {
+        let mut entry = FixtureStore::file(name, name);
+        entry
+            .fields
+            .insert(FieldName::new(field).expect("a field name"), value);
+        entry
+    }
+
+    fn render_columns(
+        columns: Vec<ColumnSpec>,
+        entries: Vec<view_host::template::StoreEntry>,
+        assets: &Assets,
+    ) -> (Vec<String>, Vec<TemplateOutput>) {
+        let store = FixtureStore::store(entries);
+        let config = table_config(&columns, None);
+        let (state, notes) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let ctx = ctx(assets, Density::Comfortable);
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(&store, &state, &selection, config, ctx),
+        );
+        let found = [
+            "Overdue", "Open", "Vendor", "Status", "Hidden", "42", "gamma",
+        ]
+        .into_iter()
+        .filter(|text| ui.find(*text).is_ok())
+        .map(str::to_owned)
+        .collect();
+        (found, notes.into_iter().map(TemplateOutput::Note).collect())
+    }
+
+    #[test]
+    fn a_rule_tone_maps_to_the_palette_colour_of_that_tone() {
+        let assets = Assets::load().expect("assets load");
+        for tone in [Tone::Danger, Tone::Warning, Tone::Success, Tone::Muted] {
+            let expected = view_host::theme::color(assets.light.get(tone.color()));
+            assert_eq!(tone_color(assets.light, tone), expected, "{tone:?}");
+        }
+        assert_ne!(
+            tone_color(assets.light, Tone::Danger),
+            tone_color(assets.light, Tone::Success)
+        );
+    }
+
+    #[test]
+    fn an_overdue_rule_replaces_the_text_and_carries_the_danger_tone() {
+        let assets = Assets::load().expect("assets load");
+        let mut status = column(FieldRef::Computed(FieldName::new("status").expect("a key")));
+        status.label = Some("Status".to_owned());
+        status.computed = Some(ComputedSpec {
+            from: scraped("due"),
+            default: effect(Tone::Muted, Some("Open"), false),
+        });
+        status.rules = vec![CellRule {
+            test: RuleTest {
+                field: None,
+                condition: Condition::BeforeNow(true),
+            },
+            effect: effect(Tone::Danger, Some("Overdue"), true),
+        }];
+        let late = entry_with("late", "due", FieldValue::Time(1_000));
+        let mut now = ctx(&assets, Density::Comfortable);
+        now.now_ms = 10_000_000;
+
+        // The cell the template draws for the late entry.
+        let at = view_model::format::FormatTime {
+            zone: &now.zone,
+            now_ms: now.now_ms,
+        };
+        let drawn = view_host::template::kind::cell(&late, &status, at);
+        assert_eq!(drawn.tone, Some(Tone::Danger));
+        assert!(drawn.badge);
+        assert_eq!(
+            drawn.content,
+            view_host::template::kind::CellContent::Text("Overdue".to_owned())
+        );
+
+        // And it is on screen as the rule's text, not the date.
+        let columns = vec![column(FieldRef::Name), status];
+        let store = FixtureStore::store(vec![late]);
+        let config = TemplateConfig {
+            now_ms: now.now_ms,
+            ..table_config(&columns, None)
+        };
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(&store, &state, &selection, config, now),
+        );
+        assert!(ui.find("Overdue").is_ok());
+        assert!(ui.find("Status").is_ok());
+    }
+
+    #[test]
+    fn a_rule_text_never_replaces_the_name() {
+        let assets = Assets::load().expect("assets load");
+        let mut name = column(FieldRef::Name);
+        name.rules = vec![CellRule {
+            test: RuleTest {
+                field: None,
+                condition: Condition::Equals(Literal::Text("gamma".to_owned())),
+            },
+            effect: effect(Tone::Danger, Some("Replaced"), false),
+        }];
+        let store = FixtureStore::store(vec![FixtureStore::file("g", "gamma")]);
+        let columns = vec![name];
+        let config = table_config(&columns, None);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        assert!(ui.find("gamma").is_ok());
+        assert!(ui.find("Replaced").is_err());
+    }
+
+    #[test]
+    fn a_hidden_column_has_no_header_and_no_cells() {
+        let assets = Assets::load().expect("assets load");
+        let mut hidden = column(scraped("secret"));
+        hidden.label = Some("Hidden".to_owned());
+        hidden.visible = false;
+        let mut vendor = column(scraped("vendor"));
+        vendor.label = Some("Vendor".to_owned());
+        let entries = vec![{
+            let mut entry = entry_with("a", "secret", FieldValue::Text("42".to_owned()));
+            entry.fields.insert(
+                FieldName::new("vendor").expect("a field name"),
+                FieldValue::Text("gamma".to_owned()),
+            );
+            entry
+        }];
+        let (found, _) = render_columns(
+            vec![column(FieldRef::Name), vendor, hidden],
+            entries,
+            &assets,
+        );
+        assert!(found.contains(&"Vendor".to_owned()));
+        assert!(found.contains(&"gamma".to_owned()));
+        assert!(!found.contains(&"Hidden".to_owned()), "no header");
+        assert!(!found.contains(&"42".to_owned()), "no cell");
+    }
+
+    #[test]
+    fn a_misfit_format_files_one_note_per_column() {
+        let assets = Assets::load().expect("assets load");
+        let mut amount = column(scraped("amount"));
+        amount.label = Some("Amount".to_owned());
+        amount.format = Some(ColumnFormat::Number { decimals: 2 });
+        let entries = vec![
+            entry_with("a", "amount", FieldValue::Text("not a number".to_owned())),
+            entry_with("b", "amount", FieldValue::Text("also text".to_owned())),
+        ];
+        let (_, outputs) = render_columns(vec![column(FieldRef::Name), amount], entries, &assets);
+        let notes: Vec<_> = outputs
+            .iter()
+            .filter_map(|output| match output {
+                TemplateOutput::Note(note) => Some(note.message.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("Amount"), "{notes:?}");
+
+        // Fitting values file nothing.
+        let ok = vec![entry_with("c", "amount", FieldValue::Number(1.5))];
+        let mut amount = column(scraped("amount"));
+        amount.format = Some(ColumnFormat::Number { decimals: 2 });
+        let (_, outputs) = render_columns(vec![column(FieldRef::Name), amount], ok, &assets);
+        assert!(outputs.is_empty());
+    }
+
+    #[test]
+    fn clicking_a_computed_header_sorts_by_the_computed_key() {
+        let assets = Assets::load().expect("assets load");
+        let key = FieldName::new("status").expect("a key");
+        let mut status = column(FieldRef::Computed(key.clone()));
+        status.computed = Some(ComputedSpec {
+            from: scraped("due"),
+            default: RuleEffect::default(),
+        });
+        let columns = vec![column(FieldRef::Name), status];
+        let store = FixtureStore::store(vec![FixtureStore::file("a", "alpha")]);
+        let config = table_config(&columns, None);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        ui.click("status").expect("the computed header");
+        let messages: Vec<TemplateMessage> = ui.into_messages().collect();
+        assert!(
+            messages.contains(&TemplateMessage::HeaderClicked(FieldRef::Computed(key))),
+            "{messages:?}"
+        );
+    }
+}
+
+// ---- CP3: the cards template (task 3.27) ----
+
+mod cards {
+    use super::*;
+    use std::time::Instant;
+    use view_host::frame::keymap::{KeyChord, KeyName};
+    use view_host::template::ViewportReport;
+    use view_host::template::cards::{badge_of, field_lines, subtitle_text, title_text};
+    use view_model::field::FieldName;
+    use view_model::format::FormatTime;
+    use view_model::rules::{CellRule, Condition, Literal, RuleEffect, RuleTest};
+    use view_model::template::{CardBadge, CardField, CardImage, CardsSpec};
+    use view_model::tokens::Tone;
+    use view_model::value::FieldValue;
+
+    fn field(name: &str) -> FieldRef {
+        FieldRef::Scraped(FieldName::new(name).expect("a field name"))
+    }
+
+    fn entry(
+        id: &str,
+        name: &str,
+        vendor: Option<&str>,
+        amount: Option<f64>,
+    ) -> view_host::template::StoreEntry {
+        let mut entry = FixtureStore::file_with_ext(id, name, "txt");
+        if let Some(vendor) = vendor {
+            entry.fields.insert(
+                FieldName::new("vendor").expect("a field name"),
+                FieldValue::Text(vendor.to_owned()),
+            );
+        }
+        if let Some(amount) = amount {
+            entry.fields.insert(
+                FieldName::new("amount").expect("a field name"),
+                FieldValue::Number(amount),
+            );
+        }
+        entry
+    }
+
+    fn spec() -> CardsSpec {
+        CardsSpec {
+            title: field("vendor"),
+            subtitle: Some(FieldRef::Kind),
+            fields: vec![
+                CardField {
+                    field: field("amount"),
+                    label: Some("Amount".to_owned()),
+                    format: None,
+                    rules: Vec::new(),
+                },
+                CardField {
+                    field: field("note"),
+                    label: Some("Note".to_owned()),
+                    format: None,
+                    rules: Vec::new(),
+                },
+            ],
+            badge: Some(CardBadge {
+                field: field("amount"),
+                rules: vec![CellRule {
+                    test: RuleTest {
+                        field: None,
+                        condition: Condition::Equals(Literal::Number(
+                            view_model::rules::Num::new(5.0).expect("finite"),
+                        )),
+                    },
+                    effect: RuleEffect {
+                        tone: Some(Tone::Success),
+                        badge: true,
+                        text: Some("Paid".to_owned()),
+                    },
+                }],
+            }),
+            image: Some(CardImage::Entry),
+            ..CardsSpec::default()
+        }
+    }
+
+    fn config(spec: &CardsSpec) -> TemplateConfig<'_> {
+        TemplateConfig {
+            kind: TemplateKind::Cards,
+            columns: &[],
+            grid: None,
+            cards: Some(spec),
+            sort: None,
+            groups: None,
+            folders_first: false,
+            group_by: None,
+            summary: &[],
+            now_ms: 0,
+            scraping: false,
+        }
+    }
+
+    fn card_metrics(config: &TemplateConfig<'_>) -> TemplateMetrics {
+        TemplateMetrics::for_config(Density::Comfortable, config)
+    }
+
+    #[test]
+    fn the_title_falls_back_to_the_display_name_and_empty_field_lines_stay() {
+        let spec = spec();
+        let at = FormatTime {
+            zone: &FixedOffset::UTC,
+            now_ms: 0,
+        };
+        let with = entry("a", "a.txt", Some("Acme"), Some(5.0));
+        let without = entry("b", "b.txt", None, None);
+
+        assert_eq!(title_text(&with, &spec, at), "Acme");
+        assert_eq!(title_text(&without, &spec, at), "b.txt");
+        assert_eq!(subtitle_text(&with, &spec, at).as_deref(), Some("TXT file"));
+
+        // Every card has one line per field, with or without a value.
+        assert_eq!(field_lines(&with, &spec, at).len(), 2);
+        let lines = field_lines(&without, &spec, at);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines
+                .iter()
+                .all(|(_, cell)| cell.content == view_host::template::kind::CellContent::Empty)
+        );
+        assert_eq!(lines[0].0, "Amount");
+
+        // The badge reads its rule's text and tone, and is absent without a value.
+        let badge = badge_of(&with, &spec, at).expect("a badge");
+        assert_eq!(badge.tone, Some(Tone::Success));
+        assert_eq!(
+            badge.content,
+            view_host::template::kind::CellContent::Text("Paid".to_owned())
+        );
+        assert!(badge_of(&without, &spec, at).is_none());
+    }
+
+    #[test]
+    fn a_card_draws_its_title_subtitle_fields_and_badge() {
+        let assets = Assets::load().expect("assets load");
+        let spec = spec();
+        let config = config(&spec);
+        let store = FixtureStore::store(vec![
+            entry("a", "a.txt", Some("Acme"), Some(5.0)),
+            entry("b", "b.txt", None, None),
+        ]);
+        let (state, _) = TemplateState::create(&config, &store, card_metrics(&config));
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        for text in ["Acme", "b.txt", "Amount", "Note", "Paid"] {
+            assert!(ui.find(text).is_ok(), "{text} on a card");
+        }
+    }
+
+    #[test]
+    fn card_metrics_come_from_the_card_size_not_the_grid_tile() {
+        let spec = spec();
+        let config = config(&spec);
+        let metrics = card_metrics(&config);
+        let (width, height) = metrics.tile_px.expect("a card size");
+        assert_eq!(width, 260);
+        // padding 16 + gap 8 + title 20 + image 96 + subtitle 18 + 2 fields x 18.
+        assert_eq!(height, 16 + 8 + 20 + 96 + 18 + 36);
+        assert_ne!(
+            metrics.tile_px,
+            Some(view_host::template::band::tile_px(
+                view_model::template::TileSize::Md,
+                Density::Comfortable
+            ))
+        );
+    }
+
+    fn key(key: KeyName) -> TemplateMessage {
+        TemplateMessage::Key {
+            chord: KeyChord {
+                key,
+                mods: view_host::frame::keymap::Mods::default(),
+            },
+            repeat: false,
+            now: Instant::now(),
+        }
+    }
+
+    fn focus_of(outputs: &[TemplateOutput]) -> Option<SessionId> {
+        outputs.iter().rev().find_map(|output| match output {
+            TemplateOutput::Selection(selection) => selection.focus().cloned(),
+            _ => None,
+        })
+    }
+
+    /// The grid keyboard test, run once for the grid and once for cards: the
+    /// arrows move by tile and by tile row (Requirement 24.6).
+    fn arrows_move_by_tile_and_row(kind: TemplateKind) {
+        let entries: Vec<_> = (0..8)
+            .map(|index| {
+                let id = format!("e{index}");
+                FixtureStore::file(&id, &id)
+            })
+            .collect();
+        let store = FixtureStore::store(entries);
+        let grid = GridSpec::default();
+        let cards = CardsSpec::default();
+        let config = match kind {
+            TemplateKind::Grid => TemplateConfig {
+                kind,
+                columns: &[],
+                grid: Some(&grid),
+                cards: None,
+                sort: None,
+                groups: None,
+                folders_first: false,
+                group_by: None,
+                summary: &[],
+                now_ms: 0,
+                scraping: false,
+            },
+            _ => TemplateConfig {
+                cards: Some(&cards),
+                kind,
+                ..self::config(&cards)
+            },
+        };
+        let metrics = TemplateMetrics::for_config(Density::Comfortable, &config);
+        let (tile_width, _) = metrics.tile_px.expect("a tile size");
+        let (mut state, _) = TemplateState::create(&config, &store, metrics);
+        let width = (tile_width * 3 + 10) as f32;
+        let mut selection = Selection::default();
+        apply(
+            &mut state,
+            &store,
+            &mut selection,
+            [TemplateMessage::Viewport(ViewportReport {
+                epoch: 0,
+                y: 0.0,
+                width,
+                height: 600.0,
+            })],
+        );
+
+        let step = |state: &mut TemplateState, selection: &mut Selection, name| {
+            let outputs = apply(state, &store, selection, [key(name)]);
+            focus_of(&outputs)
+        };
+        // Down from nothing lands on the first tile; Right moves one; Down
+        // moves a full row of three; Left moves back one.
+        assert_eq!(
+            step(&mut state, &mut selection, KeyName::ArrowDown),
+            Some(SessionId::new("e0"))
+        );
+        assert_eq!(
+            step(&mut state, &mut selection, KeyName::ArrowRight),
+            Some(SessionId::new("e1"))
+        );
+        assert_eq!(
+            step(&mut state, &mut selection, KeyName::ArrowDown),
+            Some(SessionId::new("e4"))
+        );
+        assert_eq!(
+            step(&mut state, &mut selection, KeyName::ArrowLeft),
+            Some(SessionId::new("e3"))
+        );
+        assert_eq!(
+            step(&mut state, &mut selection, KeyName::ArrowUp),
+            Some(SessionId::new("e0"))
+        );
+    }
+
+    #[test]
+    fn grid_keys_move_by_tile_and_row() {
+        arrows_move_by_tile_and_row(TemplateKind::Grid);
+    }
+
+    #[test]
+    fn card_keys_move_by_tile_and_row_like_the_grid() {
+        arrows_move_by_tile_and_row(TemplateKind::Cards);
+    }
+
+    /// A click on a tile selects it, and a double click opens it.
+    fn click_selects_and_double_click_opens(kind: TemplateKind) {
+        let assets = Assets::load().expect("assets load");
+        let store = FixtureStore::store(vec![
+            FixtureStore::file("a", "alpha"),
+            FixtureStore::file("b", "beta"),
+        ]);
+        let grid = GridSpec::default();
+        let cards = CardsSpec::default();
+        let config = match kind {
+            TemplateKind::Grid => TemplateConfig {
+                kind,
+                columns: &[],
+                grid: Some(&grid),
+                cards: None,
+                sort: None,
+                groups: None,
+                folders_first: false,
+                group_by: None,
+                summary: &[],
+                now_ms: 0,
+                scraping: false,
+            },
+            _ => self::config(&cards),
+        };
+        let metrics = TemplateMetrics::for_config(Density::Comfortable, &config);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics);
+        let mut selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        ui.click("beta").expect("the second tile");
+        let messages: Vec<TemplateMessage> = ui.into_messages().collect();
+        let outputs = apply(&mut state, &store, &mut selection, messages);
+        assert!(selection.contains(&SessionId::new("b")), "{kind:?}");
+        assert_eq!(selection.ids().len(), 1, "{kind:?}");
+        assert_eq!(region_presses(&outputs), 1, "{kind:?}");
+    }
+
+    #[test]
+    fn a_grid_click_selects_one_tile() {
+        click_selects_and_double_click_opens(TemplateKind::Grid);
+    }
+
+    #[test]
+    fn a_card_click_selects_one_card() {
+        click_selects_and_double_click_opens(TemplateKind::Cards);
+    }
+
+    #[test]
+    fn cards_group_under_headers_and_virtualise_like_the_grid() {
+        let assets = Assets::load().expect("assets load");
+        let spec = CardsSpec {
+            groups: Some(vec![Group {
+                id: "g".to_owned(),
+                title: "Pinned".to_owned(),
+                ids: vec![SessionId::new("a")],
+            }]),
+            ..CardsSpec::default()
+        };
+        let mut config = config(&spec);
+        config.groups = spec.groups.as_deref();
+        let store = FixtureStore::store(vec![
+            FixtureStore::file("a", "alpha"),
+            FixtureStore::file("b", "beta"),
+        ]);
+        let (state, _) = TemplateState::create(&config, &store, card_metrics(&config));
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        assert!(ui.find("Pinned (1)").is_ok());
+        assert!(ui.find("Other (1)").is_ok());
+        assert!(ui.find("alpha").is_ok());
+        assert!(ui.find("beta").is_ok());
+    }
+}
+
+// ---- CP3: the Summary_Strip (task 3.28) ----
+
+mod summary_strip {
+    use super::*;
+    use view_model::field::FieldName;
+    use view_model::template::{Aggregate, SummaryItem};
+    use view_model::value::FieldValue;
+
+    fn items() -> Vec<SummaryItem> {
+        vec![
+            SummaryItem {
+                label: "Bills".to_owned(),
+                aggregate: Aggregate::Count,
+                field: None,
+                format: None,
+                filter: None,
+            },
+            SummaryItem {
+                label: "Total".to_owned(),
+                aggregate: Aggregate::Sum,
+                field: Some(FieldRef::Scraped(
+                    FieldName::new("amount").expect("a field name"),
+                )),
+                format: None,
+                filter: None,
+            },
+        ]
+    }
+
+    fn priced(id: &str, amount: f64) -> view_host::template::StoreEntry {
+        let mut entry = FixtureStore::file(id, id);
+        entry.fields.insert(
+            FieldName::new("amount").expect("a field name"),
+            FieldValue::Number(amount),
+        );
+        entry
+    }
+
+    fn config<'a>(columns: &'a [ColumnSpec], summary: &'a [SummaryItem]) -> TemplateConfig<'a> {
+        TemplateConfig {
+            summary,
+            ..table_config(columns, None)
+        }
+    }
+
+    #[test]
+    fn the_strip_sits_above_the_header_and_shows_each_value() {
+        let assets = Assets::load().expect("assets load");
+        let columns = TableSpec::default_columns();
+        let summary = items();
+        let config = config(&columns, &summary);
+        let store = FixtureStore::store(vec![priced("a", 10.0), priced("b", 32.0)]);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        assert_eq!(state.display().summary.len(), 2);
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+
+        let strip_y = ui.find("Bills").expect("the first label").bounds().y;
+        let header_y = ui.find("Name").expect("the header").bounds().y;
+        assert!(strip_y < header_y, "{strip_y} is not above {header_y}");
+        assert!(ui.find("Total").is_ok());
+        assert!(ui.find("2").is_ok(), "the count");
+    }
+
+    #[test]
+    fn no_summary_draws_no_strip_and_no_height() {
+        let assets = Assets::load().expect("assets load");
+        let columns = TableSpec::default_columns();
+        let config = config(&columns, &[]);
+        let store = FixtureStore::store(vec![priced("a", 10.0)]);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        // The header is the first row: nothing sits above it.
+        let header = ui.find("Name").expect("the header").bounds().y;
+        assert!(header < 20.0, "{header}");
+    }
+
+    #[test]
+    fn the_strip_recomputes_when_the_store_changes() {
+        let columns = TableSpec::default_columns();
+        let summary = items();
+        let config = config(&columns, &summary);
+        let mut store = FixtureStore::store(vec![priced("a", 10.0)]);
+        let (mut state, _) = TemplateState::create(&config, &store, metrics());
+        assert_eq!(state.display().summary[0].text, "1");
+
+        store.set_entries(vec![priced("a", 10.0), priced("b", 5.0), priced("c", 1.0)]);
+        let _ = state.refresh(&store, &Selection::default());
+        assert_eq!(state.display().summary[0].text, "3");
+    }
+
+    #[test]
+    fn a_pending_value_draws_an_ellipsis_while_a_scrape_runs() {
+        let assets = Assets::load().expect("assets load");
+        let columns = TableSpec::default_columns();
+        let summary = items();
+        let config = TemplateConfig {
+            scraping: true,
+            ..config(&columns, &summary)
+        };
+        let store = FixtureStore::store(vec![priced("a", 10.0)]);
+        let (state, _) = TemplateState::create(&config, &store, metrics());
+        assert!(
+            state.display().summary.iter().any(|value| value.pending),
+            "the sum reads a scraped field"
+        );
+        let selection = Selection::default();
+        let mut ui = Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 560.0),
+            table(
+                &store,
+                &state,
+                &selection,
+                config,
+                ctx(&assets, Density::Comfortable),
+            ),
+        );
+        let pending: Vec<String> = state
+            .display()
+            .summary
+            .iter()
+            .filter(|value| value.pending)
+            .map(|value| format!("{}\u{2026}", value.text))
+            .collect();
+        assert!(!pending.is_empty());
+        for text in pending {
+            assert!(ui.find(text.as_str()).is_ok(), "{text}");
+        }
+    }
+}

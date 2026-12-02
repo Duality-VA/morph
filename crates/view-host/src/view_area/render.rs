@@ -10,6 +10,7 @@ use iced::widget::{
     svg, text, text_input, toggler,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
+use view_model::layout::{Length as SizeLength, MaxWidth, Sizing};
 use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
 use view_model::palette::Palette;
 use view_model::tokens::{
@@ -125,6 +126,62 @@ fn template_box<'a, M: Clone + 'a>(cx: &Cx<'a, '_, M>, definition: &ViewNode) ->
     .into()
 }
 
+/// The Iced length a layout token maps to (Requirement 26.1): `fill`,
+/// `shrink`, or `FillPortion(1..=12)`.
+#[must_use]
+pub fn iced_length(length: SizeLength) -> Length {
+    match length {
+        SizeLength::Fill => Length::Fill,
+        SizeLength::Shrink => Length::Shrink,
+        SizeLength::Portion(share) => Length::FillPortion(u16::from(share.get())),
+    }
+}
+
+/// The width and height a node is drawn with once the substitutions of
+/// `fixes` are applied (Requirement 26.6).
+///
+/// A `fill` or portion inside a scrollable on that axis becomes `shrink`, and
+/// a portion whose parent does not share the axis becomes `fill`.
+#[must_use]
+pub fn resolved_lengths(size: Sizing, fixes: &[Substitution]) -> (Length, Length) {
+    let width = if fixes.contains(&Substitution::FillInHorizontalScroll) {
+        Length::Shrink
+    } else if fixes.contains(&Substitution::PortionOffAxis(Axis::Row)) {
+        Length::Fill
+    } else {
+        iced_length(size.width)
+    };
+    let height = if fixes.contains(&Substitution::FillInVerticalScroll) {
+        Length::Shrink
+    } else if fixes.contains(&Substitution::PortionOffAxis(Axis::Column)) {
+        Length::Fill
+    } else {
+        iced_length(size.height)
+    };
+    (width, height)
+}
+
+/// The largest width a `max_width` token allows, in logical pixels. It does
+/// not scale with the font-scale setting.
+#[must_use]
+pub fn max_width_px(token: MaxWidth) -> f32 {
+    token.px() as f32
+}
+
+/// The widget's own width and height, or `None` where the Definition set
+/// nothing and the widget keeps the size it has today.
+fn lengths_if_set(size: Sizing, fixes: &[Substitution]) -> (Option<Length>, Option<Length>) {
+    let (width, height) = resolved_lengths(size, fixes);
+    let set = |requested: SizeLength, resolved: Length| {
+        (requested != SizeLength::Shrink || resolved != Length::Shrink).then_some(resolved)
+    };
+    (set(size.width, width), set(size.height, height))
+}
+
+fn spread(align: Option<Align>) -> bool {
+    matches!(align, Some(Align::Center | Align::End))
+}
+
 fn padding_of(value: Option<SpaceToken>) -> Padding {
     Padding::from(value.map_or(0.0, gap))
 }
@@ -157,6 +214,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
     let widget_id = info.and_then(|info| info.widget_id.clone());
     let draft = info.is_some_and(|info| info.draft);
     let substitution = info.and_then(|info| info.substitution);
+    let fixes: &[Substitution] = info.map_or(&[], |info| info.layout.as_slice());
     let axis = info.map_or(Axis::Free, |info| info.axis);
     let node_index = *index;
     *index += 1;
@@ -164,35 +222,117 @@ pub(crate) fn node<'a, M: Clone + 'a>(
     match definition {
         ViewNode::Column(layout) => {
             let children = layout_children(cx, layout, index);
-            column(children)
+            let (width, height) = lengths_if_set(layout.size, fixes);
+            let main_aligned =
+                spread(layout.align_y) && !fixes.contains(&Substitution::AlignYInShrinkingColumn);
+            let mut widget = column(children)
                 .spacing(layout.gap.map_or(0.0, gap))
                 .padding(padding_of(layout.padding))
-                .align_x(alignment(layout.align))
-                .into()
+                .align_x(alignment(layout.align_x.unwrap_or(layout.align)));
+            // An unset size keeps the one the children give the column.
+            if let Some(width) = width {
+                widget = widget.width(width);
+            }
+            if main_aligned {
+                widget = widget.height(Length::Shrink);
+            } else if let Some(height) = height {
+                widget = widget.height(height);
+            }
+            if let Some(token) = layout.max_width
+                && !fixes.contains(&Substitution::MaxWidthInHorizontalScroll)
+            {
+                widget = widget.max_width(max_width_px(token));
+            }
+            if main_aligned {
+                // The column keeps its own size; the wrapper takes the space
+                // the Definition asked for and places the column in it.
+                container(widget)
+                    .height(height.unwrap_or(Length::Fill))
+                    .align_y(iced::alignment::Vertical::from(alignment(
+                        layout.align_y.unwrap_or(Align::Start),
+                    )))
+                    .into()
+            } else {
+                widget.into()
+            }
         }
         ViewNode::Row(layout) => {
             let children = layout_children(cx, layout, index);
-            row(children)
+            let (width, height) = lengths_if_set(layout.size, fixes);
+            let main_aligned =
+                spread(layout.align_x) && !fixes.contains(&Substitution::AlignXInShrinkingRow);
+            let max_width = layout
+                .max_width
+                .filter(|_| !fixes.contains(&Substitution::MaxWidthInHorizontalScroll));
+            let wrapped = main_aligned || max_width.is_some();
+            let mut widget = row(children)
                 .spacing(layout.gap.map_or(0.0, gap))
                 .padding(padding_of(layout.padding))
-                .align_y(alignment(layout.align))
-                .into()
+                .align_y(alignment(layout.align_y.unwrap_or(layout.align)));
+            if wrapped {
+                widget = widget.width(Length::Shrink);
+            } else if let Some(width) = width {
+                widget = widget.width(width);
+            }
+            if let Some(height) = height {
+                widget = widget.height(height);
+            }
+            if wrapped {
+                // A row has no maximum width or main-axis alignment of its
+                // own, so a container around it supplies both.
+                let mut wrapper = container(widget).width(width.unwrap_or(Length::Fill));
+                if let Some(token) = max_width {
+                    wrapper = wrapper.max_width(max_width_px(token));
+                }
+                if main_aligned {
+                    wrapper = wrapper.align_x(iced::alignment::Horizontal::from(alignment(
+                        layout.align_x.unwrap_or(Align::Start),
+                    )));
+                }
+                wrapper.into()
+            } else {
+                widget.into()
+            }
         }
         ViewNode::Container {
             padding,
             tone,
             border,
             child,
-            ..
-        } => container(node(cx, child, index))
-            .padding(padding_of(*padding))
-            .style(theme::container_tone(cx.palette, *tone, *border))
-            .into(),
+            size,
+            align_x,
+            align_y,
+            max_width,
+            radius,
+        } => {
+            let (width, height) = lengths_if_set(*size, fixes);
+            let mut widget = container(node(cx, child, index))
+                .padding(padding_of(*padding))
+                .style(theme::container_tone_rounded(
+                    cx.palette, *tone, *border, *radius,
+                ));
+            if let Some(width) = width {
+                widget = widget.width(width);
+            }
+            if let Some(height) = height {
+                widget = widget.height(height);
+            }
+            if let Some(token) = max_width {
+                widget = widget.max_width(max_width_px(*token));
+            }
+            if let Some(align) = align_x {
+                widget = widget.align_x(iced::alignment::Horizontal::from(alignment(*align)));
+            }
+            if let Some(align) = align_y {
+                widget = widget.align_y(iced::alignment::Vertical::from(alignment(*align)));
+            }
+            widget.into()
+        }
         ViewNode::Scrollable {
             id: _,
             direction,
             child,
-            ..
+            size,
         } => {
             let scroll_direction = match direction {
                 ScrollDirection::Vertical => Direction::Vertical(scrollable::Scrollbar::default()),
@@ -200,10 +340,12 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                     Direction::Horizontal(scrollable::Scrollbar::default())
                 }
             };
+            // A scrollable fills its parent unless the Definition sizes it.
+            let (width, height) = lengths_if_set(*size, fixes);
             let mut widget = scrollable(node(cx, child, index))
                 .direction(scroll_direction)
-                .width(Length::Fill)
-                .height(Length::Fill);
+                .width(width.unwrap_or(Length::Fill))
+                .height(height.unwrap_or(Length::Fill));
 
             if let Some(id) = widget_id {
                 widget = widget.id(id);
@@ -272,8 +414,9 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             tone,
             weight,
             wrap,
-            ..
+            sizing,
         } => {
+            let (width, height) = lengths_if_set(*sizing, fixes);
             let mut widget = text(value.as_str())
                 .size(px(cx, *size))
                 .color(col(cx, tone.color()))
@@ -286,6 +429,12 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 );
             if *weight == Weight::Bold {
                 widget = widget.font(BOLD);
+            }
+            if let Some(width) = width {
+                widget = widget.width(width);
+            }
+            if let Some(height) = height {
+                widget = widget.height(height);
             }
             widget.into()
         }
@@ -309,8 +458,9 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             icon: icon_name,
             style,
             on_press,
-            ..
+            size,
         } => {
+            let (width, height) = lengths_if_set(*size, fixes);
             let icon_slot: Element<'a, M> = match icon_name {
                 Some(name) => {
                     let color = if *style == ButtonStyle::Primary {
@@ -337,6 +487,12 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             let mut widget = button(content)
                 .padding(Padding::from([gap(SpaceToken::Xs), gap(SpaceToken::Sm)]))
                 .style(theme::primitive_button(cx.palette, *style));
+            if let Some(width) = width {
+                widget = widget.width(width);
+            }
+            if let Some(height) = height {
+                widget = widget.height(height);
+            }
 
             if on_press.is_some() {
                 let map = cx.map;
@@ -528,5 +684,106 @@ pub(crate) fn node<'a, M: Clone + 'a>(
         )
         .padding(Padding::from(gap(SpaceToken::Sm)))
         .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU8;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn length() -> impl Strategy<Value = SizeLength> {
+        prop_oneof![
+            Just(SizeLength::Fill),
+            Just(SizeLength::Shrink),
+            (1_u8..=12).prop_map(|share| SizeLength::Portion(
+                NonZeroU8::new(share).expect("a share of 1 to 12")
+            )),
+        ]
+    }
+
+    fn fixes() -> impl Strategy<Value = Vec<Substitution>> {
+        proptest::collection::vec(
+            prop_oneof![
+                Just(Substitution::FillInHorizontalScroll),
+                Just(Substitution::FillInVerticalScroll),
+                Just(Substitution::PortionOffAxis(Axis::Row)),
+                Just(Substitution::PortionOffAxis(Axis::Column)),
+                Just(Substitution::AlignYInShrinkingColumn),
+                Just(Substitution::MaxWidthInHorizontalScroll),
+            ],
+            0..6,
+        )
+    }
+
+    // Feature: plugin-mode, Property 19: Layout props never panic and map within bounds
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Portions map to `FillPortion(1..=12)` and nothing else, and every
+        /// substitution lands on a length the axis can take.
+        #[test]
+        fn lengths_map_within_bounds(width in length(), height in length(), fixes in fixes()) {
+            for requested in [width, height] {
+                match iced_length(requested) {
+                    Length::FillPortion(share) => prop_assert!((1..=12).contains(&share)),
+                    Length::Fill | Length::Shrink => {}
+                    other => prop_assert!(false, "{other:?} is not a layout token"),
+                }
+            }
+            let (resolved_width, resolved_height) =
+                resolved_lengths(Sizing { width, height }, &fixes);
+            for resolved in [resolved_width, resolved_height] {
+                prop_assert!(matches!(
+                    resolved,
+                    Length::Fill | Length::Shrink | Length::FillPortion(1..=12)
+                ));
+            }
+            if fixes.contains(&Substitution::FillInHorizontalScroll) {
+                prop_assert_eq!(resolved_width, Length::Shrink);
+            }
+            if fixes.contains(&Substitution::FillInVerticalScroll) {
+                prop_assert_eq!(resolved_height, Length::Shrink);
+            }
+            if !fixes.contains(&Substitution::FillInHorizontalScroll)
+                && fixes.contains(&Substitution::PortionOffAxis(Axis::Row))
+            {
+                prop_assert_eq!(resolved_width, Length::Fill);
+            }
+            if fixes.is_empty() {
+                prop_assert_eq!(resolved_width, iced_length(width));
+                prop_assert_eq!(resolved_height, iced_length(height));
+            }
+        }
+    }
+
+    #[test]
+    fn max_width_tokens_are_exactly_the_four_pixel_widths() {
+        let widths: Vec<f32> = [MaxWidth::Sm, MaxWidth::Md, MaxWidth::Lg, MaxWidth::Xl]
+            .into_iter()
+            .map(max_width_px)
+            .collect();
+        assert_eq!(widths, [320.0, 480.0, 640.0, 960.0]);
+    }
+
+    #[test]
+    fn an_unset_size_changes_nothing_and_an_explicit_one_applies() {
+        assert_eq!(lengths_if_set(Sizing::default(), &[]), (None, None));
+        let sized = Sizing {
+            width: SizeLength::Fill,
+            height: SizeLength::Portion(NonZeroU8::new(2).expect("two")),
+        };
+        assert_eq!(
+            lengths_if_set(sized, &[]),
+            (Some(Length::Fill), Some(Length::FillPortion(2)))
+        );
+        // A fill the host has to shrink is still applied, as `shrink`.
+        assert_eq!(
+            lengths_if_set(sized, &[Substitution::FillInHorizontalScroll]).0,
+            Some(Length::Shrink)
+        );
     }
 }

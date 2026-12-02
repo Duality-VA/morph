@@ -345,6 +345,17 @@ pub fn container_tone(
     tone: SurfaceTone,
     border: bool,
 ) -> impl Fn(&Theme) -> container::Style {
+    container_tone_rounded(palette, tone, border, None)
+}
+
+/// The style of a primitive container with an optional corner radius token
+/// (Requirement 26.4). An absent radius keeps [`container_tone`]'s style.
+pub fn container_tone_rounded(
+    palette: Palette,
+    tone: SurfaceTone,
+    border: bool,
+    radius: Option<view_model::layout::CornerRadius>,
+) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let fill = match tone {
             SurfaceTone::Surface => Some(ColorToken::Surface),
@@ -352,14 +363,18 @@ pub fn container_tone(
             SurfaceTone::None => None,
         };
 
+        let mut edge = if border {
+            rounded(color(palette.get(ColorToken::Border)), 1.0, Radius::Md)
+        } else {
+            Border::default()
+        };
+        if let Some(radius) = radius {
+            edge.radius = f32::from(radius.px()).into();
+        }
         container::Style {
             text_color: Some(color(palette.get(ColorToken::Text))),
             background: fill.map(|token| background(color(palette.get(token)))),
-            border: if border {
-                rounded(color(palette.get(ColorToken::Border)), 1.0, Radius::Md)
-            } else {
-                Border::default()
-            },
+            border: edge,
             shadow: Shadow::default(),
             snap: true,
         }

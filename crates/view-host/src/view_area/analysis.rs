@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use iced::widget::Id as WidgetId;
 use view_model::field::ElementId;
-use view_model::node::{ScrollDirection, ViewNode};
+use view_model::layout::{Length, Sizing};
+use view_model::node::{Align, ScrollDirection, ViewNode};
 
 /// The most nodes a Definition may have.
 pub const MAX_NODES: usize = 5_000;
@@ -38,6 +39,8 @@ pub struct NodeInfo {
     pub draft: bool,
     /// The substitution the renderer must apply, if any.
     pub substitution: Option<Substitution>,
+    /// The layout props the renderer must draw differently than requested.
+    pub layout: Vec<Substitution>,
     /// The parent's main axis.
     pub axis: Axis,
     /// The owner id, when this node owns one.
@@ -97,6 +100,22 @@ pub enum Substitution {
     TemplateInHorizontalScroll,
     /// A second or later Template_Node is drawn as a placeholder.
     LaterTemplate,
+    /// `align_y` on a column whose height has no spare space is drawn as start.
+    AlignYInShrinkingColumn,
+    /// `align_x` on a row whose width has no spare space is drawn as start.
+    AlignXInShrinkingRow,
+    /// A `fill` or portion width inside a horizontal scrollable is drawn as
+    /// `shrink`.
+    FillInHorizontalScroll,
+    /// A `fill` or portion height inside a vertical scrollable is drawn as
+    /// `shrink`.
+    FillInVerticalScroll,
+    /// A portion whose parent does not share that axis is drawn as `fill`; the
+    /// payload is the axis of the portion (`Row` for a width, `Column` for a
+    /// height).
+    PortionOffAxis(Axis),
+    /// `max_width` on a row or column inside a horizontal scrollable is ignored.
+    MaxWidthInHorizontalScroll,
 }
 
 /// One note about a Definition.
@@ -297,7 +316,131 @@ fn substitution_message(path: &str, substitution: Substitution) -> String {
         Substitution::LaterTemplate => {
             format!("{path}: only the first template is drawn; later templates show a placeholder")
         }
+        Substitution::AlignYInShrinkingColumn => format!(
+            "{path}: align_y needs spare height, and this column's height is not fill, so it is drawn at the start"
+        ),
+        Substitution::AlignXInShrinkingRow => format!(
+            "{path}: align_x needs spare width, and this row's width is not fill, so it is drawn at the start"
+        ),
+        Substitution::FillInHorizontalScroll => format!(
+            "{path}: a fill or portion width inside a horizontal scrollable is drawn as shrink"
+        ),
+        Substitution::FillInVerticalScroll => format!(
+            "{path}: a fill or portion height inside a vertical scrollable is drawn as shrink"
+        ),
+        Substitution::PortionOffAxis(Axis::Row) => format!(
+            "{path}: a portion width only shares space inside a row, so it is drawn as fill"
+        ),
+        Substitution::PortionOffAxis(_) => format!(
+            "{path}: a portion height only shares space inside a column, so it is drawn as fill"
+        ),
+        Substitution::MaxWidthInHorizontalScroll => format!(
+            "{path}: max_width inside a horizontal scrollable has no width to refer to and is ignored"
+        ),
     }
+}
+
+/// The layout props a node carries, when it has any.
+struct LayoutProps {
+    size: Sizing,
+    align_x: Option<Align>,
+    align_y: Option<Align>,
+    max_width: Option<view_model::layout::MaxWidth>,
+    is_column: bool,
+    is_row: bool,
+}
+
+fn layout_props(node: &ViewNode) -> Option<LayoutProps> {
+    let of = |layout: &view_model::node::Layout, is_column, is_row| LayoutProps {
+        size: layout.size,
+        align_x: layout.align_x,
+        align_y: layout.align_y,
+        max_width: layout.max_width,
+        is_column,
+        is_row,
+    };
+    match node {
+        ViewNode::Column(layout) => Some(of(layout, true, false)),
+        ViewNode::Row(layout) => Some(of(layout, false, true)),
+        ViewNode::Container {
+            size,
+            align_x,
+            align_y,
+            max_width,
+            ..
+        } => Some(LayoutProps {
+            size: *size,
+            align_x: *align_x,
+            align_y: *align_y,
+            max_width: *max_width,
+            is_column: false,
+            is_row: false,
+        }),
+        ViewNode::Scrollable { size, .. } | ViewNode::Button { size, .. } => Some(LayoutProps {
+            size: *size,
+            align_x: None,
+            align_y: None,
+            max_width: None,
+            is_column: false,
+            is_row: false,
+        }),
+        ViewNode::Text { sizing, .. } => Some(LayoutProps {
+            size: *sizing,
+            align_x: None,
+            align_y: None,
+            max_width: None,
+            is_column: false,
+            is_row: false,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether a length takes spare space.
+fn takes_space(length: Length) -> bool {
+    matches!(length, Length::Fill | Length::Portion(_))
+}
+
+/// The layout props of one node the host cannot draw as requested
+/// (Requirement 26.6). Each entry is filed once per Definition.
+pub(crate) fn layout_substitutions(
+    node: &ViewNode,
+    parent: Axis,
+    scroll_directions: &[ScrollDirection],
+) -> Vec<Substitution> {
+    let Some(props) = layout_props(node) else {
+        return Vec::new();
+    };
+    let horizontal = scroll_directions.contains(&ScrollDirection::Horizontal);
+    let vertical = scroll_directions.contains(&ScrollDirection::Vertical);
+    let spread = |align: Option<Align>| matches!(align, Some(Align::Center | Align::End));
+    let mut found = Vec::new();
+
+    if props.is_column && spread(props.align_y) && !takes_space(props.size.height) {
+        found.push(Substitution::AlignYInShrinkingColumn);
+    }
+    if props.is_row && spread(props.align_x) && !takes_space(props.size.width) {
+        found.push(Substitution::AlignXInShrinkingRow);
+    }
+
+    let width_shrunk = takes_space(props.size.width) && horizontal;
+    let height_shrunk = takes_space(props.size.height) && vertical;
+    if width_shrunk {
+        found.push(Substitution::FillInHorizontalScroll);
+    }
+    if height_shrunk {
+        found.push(Substitution::FillInVerticalScroll);
+    }
+    if matches!(props.size.width, Length::Portion(_)) && !width_shrunk && parent != Axis::Row {
+        found.push(Substitution::PortionOffAxis(Axis::Row));
+    }
+    if matches!(props.size.height, Length::Portion(_)) && !height_shrunk && parent != Axis::Column {
+        found.push(Substitution::PortionOffAxis(Axis::Column));
+    }
+    if (props.is_column || props.is_row) && props.max_width.is_some() && horizontal {
+        found.push(Substitution::MaxWidthInHorizontalScroll);
+    }
+    found
 }
 
 fn format_path(path: &[u16]) -> String {
@@ -366,6 +509,10 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
         if let Some(substitution) = substitution {
             substitutions.push((format_path(&frame.path), substitution));
         }
+        let layout = layout_substitutions(frame.node, frame.axis, &frame.scroll);
+        for fix in &layout {
+            substitutions.push((format_path(&frame.path), *fix));
+        }
 
         if !is_supported(frame.node) {
             unsupported.push(format_path(&frame.path));
@@ -393,6 +540,7 @@ pub fn analyze(definition: &ViewNode, generation: u64) -> Result<Analysis, Limit
             widget_id,
             draft,
             substitution,
+            layout,
             axis: frame.axis,
             id: owner,
         });
@@ -492,6 +640,7 @@ mod tests {
     use std::collections::BTreeMap;
     use view_model::action::{Action, ActionKey, ActionValue};
     use view_model::field::ElementId;
+    use view_model::layout::{Length, Sizing};
     use view_model::node::{Align, Layout};
     use view_model::tokens::{TextSize, Tone, Weight};
 
@@ -883,6 +1032,277 @@ mod tests {
                 Err(LimitBreach::Depth(d)) => proptest::prop_assert!(d > MAX_DEPTH),
                 Err(LimitBreach::Nodes(n)) => proptest::prop_assert!(n > MAX_NODES),
             }
+        }
+    }
+
+    // ---- Layout substitutions (Requirement 26.6) ----
+
+    fn sized(width: Length, height: Length) -> Sizing {
+        Sizing { width, height }
+    }
+
+    fn portion(share: u8) -> Length {
+        Length::Portion(std::num::NonZeroU8::new(share).expect("a share"))
+    }
+
+    fn layout_node(layout: Layout, row: bool) -> ViewNode {
+        if row {
+            ViewNode::Row(layout)
+        } else {
+            ViewNode::Column(layout)
+        }
+    }
+
+    fn notes_of(definition: &ViewNode) -> Vec<String> {
+        analyze(definition, 1)
+            .expect("analyzed")
+            .notes
+            .into_iter()
+            .map(|note| note.message)
+            .collect()
+    }
+
+    fn layout_fixes_of(definition: &ViewNode, node: usize) -> Vec<Substitution> {
+        analyze(definition, 1).expect("analyzed").nodes[node]
+            .layout
+            .clone()
+    }
+
+    fn scrolled(direction: ScrollDirection, child: ViewNode) -> ViewNode {
+        ViewNode::Scrollable {
+            id: None,
+            direction,
+            child: Box::new(child),
+            size: Sizing::default(),
+        }
+    }
+
+    #[test]
+    fn main_axis_alignment_needs_spare_space() {
+        let shrinking = Layout {
+            align_y: Some(Align::Center),
+            ..Layout::default()
+        };
+        assert_eq!(
+            layout_fixes_of(&layout_node(shrinking.clone(), false), 0),
+            vec![Substitution::AlignYInShrinkingColumn]
+        );
+        let filling = Layout {
+            size: sized(Length::Shrink, Length::Fill),
+            ..shrinking
+        };
+        assert!(layout_fixes_of(&layout_node(filling, false), 0).is_empty());
+
+        let row = Layout {
+            align_x: Some(Align::End),
+            ..Layout::default()
+        };
+        assert_eq!(
+            layout_fixes_of(&layout_node(row.clone(), true), 0),
+            vec![Substitution::AlignXInShrinkingRow]
+        );
+        let wide = Layout {
+            size: sized(Length::Fill, Length::Shrink),
+            ..row
+        };
+        assert!(layout_fixes_of(&layout_node(wide, true), 0).is_empty());
+
+        // `start` is the default and never needs space.
+        let start = Layout {
+            align_y: Some(Align::Start),
+            ..Layout::default()
+        };
+        assert!(layout_fixes_of(&layout_node(start, false), 0).is_empty());
+    }
+
+    #[test]
+    fn fill_inside_a_scrollable_on_its_axis_is_shrunk() {
+        let wide = ViewNode::Text {
+            value: "x".to_owned(),
+            size: TextSize::Md,
+            tone: Tone::Default,
+            weight: Weight::Regular,
+            wrap: false,
+            sizing: sized(Length::Fill, Length::Shrink),
+        };
+        let horizontal = scrolled(ScrollDirection::Horizontal, wide.clone());
+        assert_eq!(
+            layout_fixes_of(&horizontal, 1),
+            vec![Substitution::FillInHorizontalScroll]
+        );
+        // A width `fill` inside a vertical scrollable is fine.
+        let vertical = scrolled(ScrollDirection::Vertical, wide);
+        assert!(layout_fixes_of(&vertical, 1).is_empty());
+
+        let tall = ViewNode::Button {
+            label: Some("Go".to_owned()),
+            icon: None,
+            style: view_model::node::ButtonStyle::Primary,
+            on_press: None,
+            size: sized(Length::Shrink, portion(3)),
+        };
+        let vertical = scrolled(ScrollDirection::Vertical, tall);
+        let fixes = layout_fixes_of(&vertical, 1);
+        assert_eq!(fixes, vec![Substitution::FillInVerticalScroll]);
+        assert!(
+            notes_of(&vertical)
+                .iter()
+                .any(|note| note.contains("shrink"))
+        );
+    }
+
+    #[test]
+    fn a_portion_needs_a_parent_that_shares_that_axis() {
+        let in_column = column(vec![ViewNode::Row(Layout {
+            size: sized(portion(2), portion(1)),
+            ..Layout::default()
+        })]);
+        // The row's width portion has no row parent; its height portion has a
+        // column parent.
+        assert_eq!(
+            layout_fixes_of(&in_column, 1),
+            vec![Substitution::PortionOffAxis(Axis::Row)]
+        );
+
+        let in_row = ViewNode::Row(Layout {
+            children: vec![ViewNode::Column(Layout {
+                size: sized(portion(2), portion(1)),
+                ..Layout::default()
+            })],
+            ..Layout::default()
+        });
+        assert_eq!(
+            layout_fixes_of(&in_row, 1),
+            vec![Substitution::PortionOffAxis(Axis::Column)]
+        );
+
+        let in_row_width = ViewNode::Row(Layout {
+            children: vec![ViewNode::Column(Layout {
+                size: sized(portion(2), Length::Shrink),
+                ..Layout::default()
+            })],
+            ..Layout::default()
+        });
+        assert!(layout_fixes_of(&in_row_width, 1).is_empty());
+    }
+
+    #[test]
+    fn max_width_has_no_reference_inside_a_horizontal_scrollable() {
+        let capped = ViewNode::Row(Layout {
+            max_width: Some(view_model::layout::MaxWidth::Md),
+            ..Layout::default()
+        });
+        let horizontal = scrolled(ScrollDirection::Horizontal, capped.clone());
+        assert_eq!(
+            layout_fixes_of(&horizontal, 1),
+            vec![Substitution::MaxWidthInHorizontalScroll]
+        );
+        let vertical = scrolled(ScrollDirection::Vertical, capped);
+        assert!(layout_fixes_of(&vertical, 1).is_empty());
+    }
+
+    #[test]
+    fn each_layout_substitution_is_filed_once_per_node() {
+        let both = ViewNode::Column(Layout {
+            align_y: Some(Align::End),
+            max_width: Some(view_model::layout::MaxWidth::Sm),
+            size: sized(Length::Fill, Length::Shrink),
+            ..Layout::default()
+        });
+        let definition = scrolled(ScrollDirection::Horizontal, both);
+        let notes = notes_of(&definition);
+        assert_eq!(
+            notes.len(),
+            3,
+            "align_y, the fill width and the max width: {notes:?}"
+        );
+        assert!(notes.iter().all(|note| note.starts_with("root/0")));
+    }
+
+    #[test]
+    fn a_definition_without_layout_props_gets_no_layout_notes() {
+        let plain = column(vec![text("a"), text("b"), button()]);
+        let analysis = analyze(&plain, 1).expect("analyzed");
+        assert!(analysis.nodes.iter().all(|node| node.layout.is_empty()));
+        assert!(analysis.notes.is_empty());
+    }
+
+    // Feature: plugin-mode, Property 19: Layout props never panic and map within bounds
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+        /// A substitution is filed exactly for the combinations of the
+        /// design's table, checked against a plain restatement of it.
+        #[test]
+        fn substitutions_match_the_table(
+            width in 0_u8..14,
+            height in 0_u8..14,
+            align_y in 0_u8..4,
+            max_width in proptest::prelude::any::<bool>(),
+            is_row in proptest::prelude::any::<bool>(),
+            parent in 0_u8..3,
+            horizontal in proptest::prelude::any::<bool>(),
+            vertical in proptest::prelude::any::<bool>(),
+        ) {
+            let length = |value: u8| match value {
+                0 => Length::Shrink,
+                1 => Length::Fill,
+                share => portion(share - 1),
+            };
+            let align = |value: u8| match value {
+                1 => Some(Align::Start),
+                2 => Some(Align::Center),
+                3 => Some(Align::End),
+                _ => None,
+            };
+            let layout = Layout {
+                size: sized(length(width), length(height)),
+                align_x: align(align_y),
+                align_y: align(align_y),
+                max_width: max_width.then_some(view_model::layout::MaxWidth::Lg),
+                ..Layout::default()
+            };
+            let parent_axis = match parent {
+                0 => Axis::Row,
+                1 => Axis::Column,
+                _ => Axis::Free,
+            };
+            let mut directions = Vec::new();
+            if horizontal {
+                directions.push(ScrollDirection::Horizontal);
+            }
+            if vertical {
+                directions.push(ScrollDirection::Vertical);
+            }
+            let found = layout_substitutions(&layout_node(layout.clone(), is_row), parent_axis, &directions);
+
+            let fills = |value: u8| value >= 1;
+            let spread = matches!(align(align_y), Some(Align::Center | Align::End));
+            let mut expected = Vec::new();
+            if !is_row && spread && !fills(height) {
+                expected.push(Substitution::AlignYInShrinkingColumn);
+            }
+            if is_row && spread && !fills(width) {
+                expected.push(Substitution::AlignXInShrinkingRow);
+            }
+            let width_shrunk = fills(width) && horizontal;
+            let height_shrunk = fills(height) && vertical;
+            if width_shrunk {
+                expected.push(Substitution::FillInHorizontalScroll);
+            }
+            if height_shrunk {
+                expected.push(Substitution::FillInVerticalScroll);
+            }
+            if width >= 2 && !width_shrunk && parent_axis != Axis::Row {
+                expected.push(Substitution::PortionOffAxis(Axis::Row));
+            }
+            if height >= 2 && !height_shrunk && parent_axis != Axis::Column {
+                expected.push(Substitution::PortionOffAxis(Axis::Column));
+            }
+            if max_width && horizontal {
+                expected.push(Substitution::MaxWidthInHorizontalScroll);
+            }
+            proptest::prop_assert_eq!(found, expected);
         }
     }
 }

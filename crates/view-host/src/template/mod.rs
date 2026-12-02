@@ -20,6 +20,7 @@ use crate::frame::state::FocusRegion;
 use crate::view_area::analysis::RenderNote;
 
 pub mod band;
+pub mod cards;
 pub mod display;
 pub mod geometry;
 pub mod group_by;
@@ -355,6 +356,16 @@ pub struct TemplateMetrics {
 }
 
 impl TemplateMetrics {
+    /// Builds the metrics a configuration needs: grid tiles from the tile
+    /// table, and cards from the card size of their content.
+    pub fn for_config(density: Density, config: &TemplateConfig<'_>) -> Self {
+        let mut metrics = Self::new(density, config.tile_size());
+        if let Some(size) = cards::size_of(config, density) {
+            metrics.tile_px = Some(size);
+        }
+        metrics
+    }
+
     /// Builds the metrics for a density and an optional tile size.
     pub fn new(density: Density, tile_size: Option<TileSize>) -> Self {
         Self {
