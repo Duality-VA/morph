@@ -440,7 +440,14 @@ fn one_repo(entries: &[IndexEntry], files: &[(&str, &str)], racy: bool) -> tempf
 }
 
 fn fields_for(root: tempfile::TempDir) -> view_model::value::FieldSet {
-    let mut harness = Harness::at(root, true);
+    fields_for_scaled(root, 1)
+}
+
+fn fields_for_scaled(
+    root: tempfile::TempDir,
+    wall_clock_scale: u32,
+) -> view_model::value::FieldSet {
+    let mut harness = Harness::at_path_scaled(root.path(), true, wall_clock_scale);
     let seen = harness.scrape();
     seen.fields.get("variant").cloned().unwrap_or_default()
 }
@@ -505,7 +512,9 @@ fn the_confirmation_cap_is_unknown() {
         })
         .collect();
     let working: Vec<(&str, &str)> = files.iter().map(|name| (name.as_str(), content)).collect();
-    let fields = fields_for(one_repo(&entries, &working, true));
+    // Hashing 64 tiny files is the behaviour under test; lift the Phase
+    // budget so a slow debug host cannot turn the row into no fields.
+    let fields = fields_for_scaled(one_repo(&entries, &working, true), 20);
     assert_eq!(text(&fields, "dirty").as_deref(), Some("?"));
 }
 
