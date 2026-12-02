@@ -100,6 +100,7 @@ fn write_projects(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     patch_index(&index)?;
     set_mtime(&index, INDEX_MS)?;
     canonical_config(&repo.join("git-meta"))?;
+    trim_git_dir(&repo.join("git-meta"))?;
     fs::write(repo.join(".git"), "gitdir: git-meta\n")?;
     fs::rename(repo.join(".git"), repo.join("dot-git"))?;
 
@@ -271,6 +272,18 @@ fn finish_repo(
 }
 
 /// Writes a git config that does not depend on the platform's defaults.
+/// Removes the parts the Projects_Example never reads and whose zlib bytes can
+/// differ between the git builds on Linux and Windows.
+fn trim_git_dir(git_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    for name in ["objects", "hooks"] {
+        let path = git_dir.join(name);
+        if path.exists() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(())
+}
+
 fn canonical_config(git_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         git_dir.join("config"),
@@ -297,6 +310,7 @@ fn finish_dirty(
     patch_index(&index)?;
     set_mtime(&index, INDEX_MS)?;
     canonical_config(&repo.join(".git"))?;
+    trim_git_dir(&repo.join(".git"))?;
     fs::rename(repo.join(".git"), repo.join("dot-git"))?;
     Ok(())
 }
