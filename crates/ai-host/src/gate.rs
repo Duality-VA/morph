@@ -509,6 +509,25 @@ pub fn write_card(summary: &crate::project::WriteSummary) -> ApprovalCard {
             ..Default::default()
         });
     }
+    // Until task 5.26 draws the dedicated section, the plain-text rows carry
+    // the Permission lines the Save card lists (Requirement 47.3).
+    for line in &summary.permissions {
+        if line.granted {
+            rows.push(ApprovalRow {
+                description: format!("allowed: {}", line.description),
+                verb: Some("Allowed".to_owned()),
+                subject: Some(line.permission.clone()),
+                ..Default::default()
+            });
+        } else {
+            rows.push(ApprovalRow {
+                description: format!("asks to {}", line.description),
+                verb: Some("Allow".to_owned()),
+                subject: Some(line.permission.clone()),
+                ..Default::default()
+            });
+        }
+    }
     ApprovalCard {
         id: crate::permission::fresh_decision_id(),
         title,

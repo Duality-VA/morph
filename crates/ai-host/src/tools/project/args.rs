@@ -39,6 +39,8 @@ pub enum StarterArg {
     Cards,
     /// A `ui.column` with one `ui.text`.
     Blank,
+    /// The Projects_Example: branch, commit, last commit and dirty state.
+    Projects,
 }
 
 impl StarterArg {
@@ -50,6 +52,7 @@ impl StarterArg {
             Self::Grid => "grid",
             Self::Cards => "cards",
             Self::Blank => "blank",
+            Self::Projects => "projects",
         }
     }
 }

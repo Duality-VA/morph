@@ -1,0 +1,7 @@
+id = "starter-projects"
+name = "Projects"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "Git projects with their branch, last commit and dirty state."
+permissions = ["hidden_entries"]

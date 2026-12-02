@@ -51,6 +51,20 @@ pub fn scraper_root() -> PathBuf {
     fixture("scraper")
 }
 
+/// The root of the `permissions` Fixture_Plugin, which declares and uses
+/// `hidden_entries` (Requirement 47).
+#[must_use]
+pub fn permissions_root() -> PathBuf {
+    fixture("permissions")
+}
+
+/// The root of the `games` Fixture_Plugin, whose cards show a poster `file`
+/// field (Requirement 32.6).
+#[must_use]
+pub fn games_root() -> PathBuf {
+    fixture("games")
+}
+
 /// The root of the `raising-render` Fixture_Plugin, whose `render` always
 /// raises (Requirement 26.12).
 #[must_use]

@@ -57,12 +57,17 @@ pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) 
                 plugin,
                 result,
                 diagnostics,
-            } => commands.extend(crate::assistant::update::draft_loaded(
-                state,
-                plugin.as_str(),
-                &result,
-                &diagnostics,
-            )),
+            } => {
+                commands.extend(crate::assistant::update::draft_loaded(
+                    state,
+                    plugin.as_str(),
+                    &result,
+                    &diagnostics,
+                ));
+                commands.extend(crate::assistant::project::open_draft_permission_cards(
+                    state,
+                ));
+            }
             LocationEvent::PreviewDone { ticket, outcome } => {
                 commands.extend(crate::assistant::update::preview_done(
                     state, ticket, outcome,

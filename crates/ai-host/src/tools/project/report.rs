@@ -77,6 +77,8 @@ pub struct EditReport {
     pub scraper_note: Option<String>,
     /// The repeated-error instruction after the third identical failure.
     pub repeat_note: Option<String>,
+    /// The Permissions the Draft declares that still wait for the user.
+    pub permission_note: Option<String>,
 }
 
 impl EditReport {
@@ -93,10 +95,14 @@ impl EditReport {
             .take(REPORT_DIAGNOSTICS)
             .map(diagnostic_line)
             .collect();
-        let trailing: Vec<String> = [self.scraper_note.clone(), self.repeat_note.clone()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let trailing: Vec<String> = [
+            self.scraper_note.clone(),
+            self.repeat_note.clone(),
+            self.permission_note.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
         let full = assemble(&essential, preview.as_deref(), &diagnostics, &trailing);
         if full.len() <= limit {
@@ -479,6 +485,7 @@ mod tests {
             preview: Some(preview(2)),
             scraper_note: None,
             repeat_note: None,
+            permission_note: None,
         };
         let text = report.render(RESULT_CAP);
         assert!(text.starts_with(&report.change));
@@ -495,6 +502,7 @@ mod tests {
             preview: Some(preview(5)),
             scraper_note: None,
             repeat_note: None,
+            permission_note: None,
         };
         let essential = format!("{}\n{}", report.change, report.outcome);
         let diagnostics = diagnostic_line(&diagnostic(1));
@@ -512,6 +520,7 @@ mod tests {
             preview: None,
             scraper_note: None,
             repeat_note: None,
+            permission_note: None,
         };
         let text = report.render(usize::MAX);
         assert_eq!(text.lines().count(), 2 + REPORT_DIAGNOSTICS);
@@ -636,6 +645,7 @@ mod tests {
                 preview: Some(preview(rows)),
                 scraper_note: None,
                 repeat_note: None,
+            permission_note: None,
             };
             let text = report.render(limit);
             prop_assert!(text.starts_with(&report.change));

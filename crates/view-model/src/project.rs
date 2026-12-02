@@ -84,6 +84,8 @@ pub enum Starter {
     Cards,
     /// A `ui.column` with one `ui.text`.
     Blank,
+    /// The Projects_Example: branch, commit, last commit and dirty state.
+    Projects,
 }
 
 impl Starter {
@@ -95,6 +97,7 @@ impl Starter {
             Self::Grid => "grid",
             Self::Cards => "cards",
             Self::Blank => "blank",
+            Self::Projects => "projects",
         }
     }
 }
@@ -200,13 +203,14 @@ pub struct ProjectHeader {
 }
 
 /// The fixed Starter_Prompts of Requirement 14.1, in display order.
-pub const STARTER_PROMPTS: [&str; 6] = [
+pub const STARTER_PROMPTS: [&str; 7] = [
     "Group files by type",
     "Show images as a grid",
     "Extract data from these spreadsheets",
     "Show folder item counts",
     "Show documents with their titles and page counts",
     "Make cards for each subfolder",
+    "Show my projects with branch, last commit and dirty state",
 ];
 
 /// Derives a plugin id from a display name (Requirement 13.6).

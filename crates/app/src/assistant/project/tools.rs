@@ -970,6 +970,17 @@ async fn save_summary(vfs: &Arc<dyn Vfs>, session: &ProjectSession) -> Result<Io
             removed.push(path.clone());
         }
     }
+    let prepared = prepare_root(vfs, &root).await?;
+    let permissions = prepared
+        .manifest
+        .permissions()
+        .iter()
+        .map(|permission| ai_host::PermissionLine {
+            permission: permission.name().to_owned(),
+            description: permission.description().to_owned(),
+            granted: false,
+        })
+        .collect();
     let summary = WriteSummary {
         plugin: open.plugin.clone(),
         target: saved_root,
@@ -977,12 +988,12 @@ async fn save_summary(vfs: &Arc<dyn Vfs>, session: &ProjectSession) -> Result<Io
         changed,
         removed,
         delete: false,
+        permissions,
     };
     let token = WriteToken {
         plugin: open.plugin.clone(),
         draft_hash: Some(hash::content_hash(&draft)),
     };
-    let prepared = prepare_root(vfs, &root).await?;
     Ok(IoOutcome::SaveSummary {
         summary,
         token,
@@ -1003,6 +1014,7 @@ fn delete_summary(session: &ProjectSession, args: &DeletePluginArgs) -> Result<I
             changed: Vec::new(),
             removed: Vec::new(),
             delete: true,
+            permissions: Vec::new(),
         },
         token: WriteToken {
             plugin: args.id.clone(),

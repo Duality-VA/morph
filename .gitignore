@@ -1,5 +1,8 @@
 /target
 
+# Materialised from tests/fixtures/demo/projects-src by make demo-fixtures
+tests/fixtures/demo/projects/
+
 # Local Jira story drafts — working notes, not part of the deliverable
 docs/jira_stories/
 

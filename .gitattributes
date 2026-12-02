@@ -5,6 +5,8 @@ crates/plugin-host/tests/golden/shipped/*.json text eol=lf
 # Demo fixtures: text normalised to LF, binaries exempted (binary rules come
 # after the text rule so they win for the extensions they name).
 tests/fixtures/demo/** text eol=lf
+# A line-ending conversion would corrupt the index and the git objects.
+tests/fixtures/demo/projects-src/** binary
 tests/fixtures/demo/**/*.png binary
 tests/fixtures/demo/**/*.pdf binary
 tests/fixtures/demo/**/*.zip binary

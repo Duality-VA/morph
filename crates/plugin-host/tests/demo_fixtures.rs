@@ -38,6 +38,15 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     collected
 }
 
+/// The committed demo files, without the generated `projects/` copy.
+fn demo_files() -> Vec<PathBuf> {
+    let generated = demo_root().join("projects");
+    files(&demo_root())
+        .into_iter()
+        .filter(|path| !path.starts_with(&generated))
+        .collect()
+}
+
 /// A minimal front-matter reader for the fixture check: the `title` value and
 /// the `tags` list, or `None` when the file has no closed front matter.
 fn front_matter(text: &str) -> Option<(String, Vec<String>)> {
@@ -89,13 +98,29 @@ fn is_text(path: &Path) -> bool {
 
 #[test]
 fn demo_fixtures_total_under_256_kib() {
-    let total: u64 = files(&demo_root())
+    // `projects-src` is committed test data for the Projects_Example, not a
+    // demo payload a person browses. Its own bound is separate.
+    let projects = demo_root().join("projects-src");
+    let total: u64 = demo_files()
         .iter()
+        .filter(|path| !path.starts_with(&projects))
         .map(|path| std::fs::metadata(path).expect("fixture metadata").len())
         .sum();
     assert!(
         total < 256 * 1024,
         "the demo fixtures total {total} bytes, over 256 KiB"
+    );
+}
+
+#[test]
+fn projects_src_stays_small() {
+    let total: u64 = files(&demo_root().join("projects-src"))
+        .iter()
+        .map(|path| std::fs::metadata(path).expect("fixture metadata").len())
+        .sum();
+    assert!(
+        total < 2 * 1024 * 1024,
+        "projects-src totals {total} bytes, over 2 MiB"
     );
 }
 
@@ -185,7 +210,7 @@ fn notes_fixture_holds_only_markdown_with_the_required_front_matter() {
 
 #[test]
 fn demo_fixtures_contain_no_native_absolute_path() {
-    for path in files(&demo_root()) {
+    for path in demo_files() {
         if !is_text(&path) {
             continue;
         }
@@ -210,7 +235,7 @@ fn no_ignore_rule_excludes_a_demo_fixture() {
         eprintln!("skipping: no .git entry, so ignore rules cannot be checked");
         return;
     }
-    for path in files(&demo_root()) {
+    for path in demo_files() {
         let relative = path.strip_prefix(repo_root()).expect("under the root");
         let status = Command::new("git")
             .current_dir(repo_root())

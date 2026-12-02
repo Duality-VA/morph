@@ -319,6 +319,50 @@ fn card_decision(
     decision: view_model::assistant::ApprovalDecision,
 ) -> Vec<Command> {
     use view_model::assistant::ApprovalDecision;
+    // A draft Permission card answers the 5.19 entry points and blocks no
+    // Turn (DD-29).
+    if state.assistant.project.permission_cards.contains_key(&id) {
+        return match decision {
+            ApprovalDecision::Deny => crate::assistant::project::deny_draft_permission(state, id),
+            _ => crate::assistant::project::approve_draft_permission(state, id),
+        };
+    }
+    // Approving a Save card grants every Permission line it listed as pending
+    // (Requirement 47.3). The card's rows carry the names until task 5.26
+    // draws the dedicated section.
+    let save_permissions = state
+        .frame
+        .assistant
+        .chat
+        .conversation
+        .timeline
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            view_model::assistant::TimelineItem::Approval(card) if card.id == id => {
+                let plugin = card.title.strip_prefix("Save plugin ")?.to_owned();
+                let permissions: Vec<plugin_host::Permission> = card
+                    .rows
+                    .iter()
+                    .filter(|row| row.verb.as_deref() == Some("Allow"))
+                    .filter_map(|row| row.subject.as_deref())
+                    .filter_map(plugin_host::Permission::parse)
+                    .collect();
+                Some((plugin, permissions))
+            }
+            _ => None,
+        });
+    let mut permission_commands = Vec::new();
+    if matches!(
+        decision,
+        ApprovalDecision::Approve
+            | ApprovalDecision::ApproveForSession
+            | ApprovalDecision::ApproveForFolder
+    ) && let Some((plugin, permissions)) = save_permissions
+        && !permissions.is_empty()
+    {
+        permission_commands = crate::grants::grant_many(state, &plugin, &permissions);
+    }
     // A Save started from the project header has no Turn waiting: Approve
     // commits the Draft the card listed, and Deny writes nothing.
     if state
@@ -334,16 +378,18 @@ fn card_decision(
             .panel_commit
             .take()
             .map(|(_, token)| token);
-        return match (decision, token) {
-            (ApprovalDecision::Deny, _) | (_, None) => Vec::new(),
+        let mut commands = permission_commands;
+        match (decision, token) {
+            (ApprovalDecision::Deny, _) | (_, None) => {}
             (_, Some(token)) => match panel_request(state, ProjectRequest::Commit(token), None) {
-                Ok(commands) => commands,
-                Err(message) => panel(
+                Ok(more) => commands.extend(more),
+                Err(message) => commands.extend(panel(
                     state,
                     PanelMessage::Project(assistant::ProjectMessage::ProjectRefused(message)),
-                ),
+                )),
             },
-        };
+        }
+        return commands;
     }
     // A session or folder approval is recorded before the Plan runs, so a
     // later call in the same Turn reuses it (Requirement 18.1, 18.2).
@@ -374,7 +420,7 @@ fn card_decision(
             _ => {}
         }
     }
-    let mut commands = Vec::new();
+    let mut commands = permission_commands;
     if let Some(reply) = state.assistant.cards.remove(&id) {
         let _ = reply.send(decision);
     }
@@ -2036,7 +2082,10 @@ fn start_validate(
         Some(reply),
         prepared,
         job,
-        crate::assistant::project::PendingKind::Save { summary, token },
+        crate::assistant::project::PendingKind::Save {
+            summary: Box::new(summary),
+            token,
+        },
     )
 }
 
@@ -2244,6 +2293,34 @@ fn show_draft_failure(state: &mut AppState, plugin: &str, diagnostics: &[plugin_
         ));
 }
 
+/// The note an Edit_Report adds for a Permission that still waits for the
+/// user (Requirement 47.3).
+fn draft_permission_note(state: &AppState) -> Option<String> {
+    let open = state.assistant.project.session.open.as_ref()?;
+    let id = plugin_host::manifest::PluginId::parse(open.plugin.as_str())?;
+    let lines: Vec<String> = state
+        .assistant
+        .project
+        .declared_permissions
+        .iter()
+        .filter(|permission| {
+            state.grants.get(&id, **permission).is_none()
+                && !state
+                    .assistant
+                    .project
+                    .denied_permissions
+                    .contains(*permission)
+        })
+        .map(|permission| {
+            format!(
+                "permission {}: waiting for the user's approval",
+                permission.name()
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// Handles `DraftLoaded` from the Plugin_Runtime.
 pub fn draft_loaded(
     state: &mut AppState,
@@ -2299,6 +2376,12 @@ pub fn draft_loaded(
     };
     let prepared = report.prepared.clone();
     state.assistant.project.name = Some(prepared.manifest.name().to_owned());
+    state.assistant.project.declared_permissions = prepared.manifest.permissions().clone();
+    state
+        .assistant
+        .project
+        .denied_permissions
+        .retain(|permission| prepared.manifest.permissions().contains(permission));
     let revision = report.revision;
     // The live draft becomes the active view. The first load remembers the
     // previous view; later reloads keep the address when the draft still has
@@ -2389,6 +2472,7 @@ pub fn preview_done(
                     crate::assistant::project::tools::diagnostics_text(std::slice::from_ref(dto))
                 })
                 .collect();
+            let permission_note = draft_permission_note(state);
             let reports: Vec<_> = state
                 .assistant
                 .project
@@ -2413,6 +2497,7 @@ pub fn preview_done(
                         preview: preview.clone(),
                         scraper_note: None,
                         repeat_note: None,
+                        permission_note: permission_note.clone(),
                     },
                 );
                 let _ = report.reply.send(ProjectOutcome::Result(ToolResult {
@@ -2425,10 +2510,16 @@ pub fn preview_done(
             }
             Vec::new()
         }
-        PendingKind::Save { summary, token } => {
+        PendingKind::Save { mut summary, token } => {
             let Some(reply) = pending.reply else {
                 return Vec::new();
             };
+            if let Some(id) = plugin_host::manifest::PluginId::parse(summary.plugin.as_str()) {
+                for line in &mut summary.permissions {
+                    line.granted = plugin_host::Permission::parse(&line.permission)
+                        .is_some_and(|permission| state.grants.get(&id, permission).is_some());
+                }
+            }
             let diagnostics = diagnostics_of(&outcome);
             let errors: Vec<String> = diagnostics
                 .iter()
@@ -2437,7 +2528,10 @@ pub fn preview_done(
                 .map(|dto| crate::assistant::project::tools::diagnostics_text(&[dto]))
                 .collect();
             if errors.is_empty() {
-                let _ = reply.send(ProjectOutcome::NeedsApproval { summary, token });
+                let _ = reply.send(ProjectOutcome::NeedsApproval {
+                    summary: *summary,
+                    token,
+                });
             } else {
                 let _ = reply.send(failed_outcome(
                     view_model::assistant::StepId::from_bytes([0; 16]),

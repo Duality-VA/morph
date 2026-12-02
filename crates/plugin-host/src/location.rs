@@ -1866,6 +1866,30 @@ impl Runtime {
         self.pump_scrape();
     }
 
+    /// Queues every entry in Data again, so a Permission change is reflected
+    /// without leaving the Location (Requirement 47.7).
+    pub(crate) fn rescrape_all(&mut self) {
+        let Some(session) = self.location.session.as_ref() else {
+            return;
+        };
+        let mut ids = session.displayed.clone();
+        for dir in session.model.expanded() {
+            ids.extend(
+                session
+                    .model
+                    .visible_children(dir, &self.location.filters.matcher()),
+            );
+        }
+        if let Some(state) = self.location.instance.as_mut()
+            && let Some(job) = state.scrape.as_mut()
+        {
+            for id in ids {
+                job.rescrape(id);
+            }
+        }
+        self.pump_scrape();
+    }
+
     /// Reconciles the Scrape_Job with the entries currently in Data.
     pub(crate) fn sync_scrape(&mut self) {
         let Some(session) = self.location.session.as_ref() else {

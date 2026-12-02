@@ -50,8 +50,8 @@ pub use instructions::{InstructionSet, compile as compile_instructions};
 pub use key_store::{KeyPersistence, KeyStore, KeyStoreError, MemoryKeyStore, OsKeyStore};
 pub use permission::{AllowedCall, GateDecision, Grant, GrantLifetime, PermissionGate, Refusal};
 pub use project::{
-    DiagnosticDto, EditBatch, OpenProject, ProjectCall, ProjectContext, ProjectOutcome,
-    ProjectRequest, ProjectSession, WriteSummary, WriteToken,
+    DiagnosticDto, EditBatch, OpenProject, PermissionLine, ProjectCall, ProjectContext,
+    ProjectOutcome, ProjectRequest, ProjectSession, WriteSummary, WriteToken,
 };
 pub use provider::{
     ApprovalDecision, ApprovalRequest, Attachment, ConnectionSecret, DecisionEvent, FakeModel,

@@ -21,6 +21,7 @@ fn every_starter_loads_with_one_view() {
         StarterArg::Grid,
         StarterArg::Cards,
         StarterArg::Blank,
+        StarterArg::Projects,
     ] {
         let temp = tempfile::tempdir().expect("a temporary directory");
         let root = temp.path().to_path_buf();
@@ -50,4 +51,36 @@ fn every_starter_loads_with_one_view() {
             .collect();
         assert_eq!(views.len(), 1, "{}", starter.as_str());
     }
+}
+
+/// The git-specific product code lives only in the Starter package
+/// (Requirement 48.11 as amended).
+#[test]
+fn no_rust_source_names_a_git_file() {
+    fn scan(directory: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(directory).expect("a source directory") {
+            let entry = entry.expect("an entry");
+            let path = entry.path();
+            if path.is_dir() {
+                scan(&path, hits);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path).expect("a source file");
+                for needle in ["packed-refs", "logs/HEAD", "DIRC"] {
+                    if text.contains(needle) {
+                        hits.push(format!("{}: {needle}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut hits = Vec::new();
+    for crate_dir in std::fs::read_dir(root.join("crates")).expect("the crates folder") {
+        let crate_dir = crate_dir.expect("a crate");
+        let src = crate_dir.path().join("src");
+        if src.is_dir() {
+            scan(&src, &mut hits);
+        }
+    }
+    assert!(hits.is_empty(), "git file names in product code: {hits:?}");
 }

@@ -169,6 +169,17 @@ pub enum ProjectRequest {
     Discard,
 }
 
+/// One Permission a Save card lists (Requirement 47.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionLine {
+    /// The manifest spelling.
+    pub permission: String,
+    /// The text the card shows.
+    pub description: String,
+    /// Whether the plugin already has it.
+    pub granted: bool,
+}
+
 /// What a Save or delete card shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteSummary {
@@ -184,6 +195,8 @@ pub struct WriteSummary {
     pub removed: Vec<String>,
     /// Whether this is a delete card rather than a Save card.
     pub delete: bool,
+    /// The Permissions the Draft declares, and whether each is granted.
+    pub permissions: Vec<PermissionLine>,
 }
 
 /// The proof that a Save or delete card was built from this Draft.

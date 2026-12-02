@@ -29,7 +29,7 @@ IONICE ?= $(shell command -v ionice >/dev/null 2>&1 && printf 'ionice -c2 -n7')
 NICE ?= $(shell command -v nice >/dev/null 2>&1 && printf 'nice -n 10')
 LOCAL_JOB ?= $(IONICE) $(NICE)
 
-.PHONY: help dev check check-windows fmt fmt-check clippy test test-windows test-windows-trash windows-status test-windows-vm vm-status vm-up vm-down vm-doctor build build-linux build-windows run run-fresh nix-build nix-check package package-linux package-windows clean
+.PHONY: help dev check check-windows fmt fmt-check clippy test test-windows test-windows-trash windows-status test-windows-vm vm-status vm-up vm-down vm-doctor build build-linux build-windows run run-fresh demo-fixtures nix-build nix-check package package-linux package-windows clean
 
 help:
 	@printf '%s\n' \
@@ -62,6 +62,7 @@ help:
 		'  make package-linux    Create a Linux tarball' \
 		'  make package-windows  Create a Windows zip' \
 		'  make package          Create both packages' \
+		'  make demo-fixtures    Materialise tests/fixtures/demo/projects (no git)' \
 		'  make clean            Remove build and package output'
 
 dev:
@@ -148,6 +149,9 @@ build-linux:
 
 build-windows:
 	$(LOCAL_JOB) $(NIX) develop .#cross -c $(CARGO) build --release --target $(TARGET_WINDOWS)
+
+demo-fixtures:
+	node tests/fixtures/demo/materialise.mjs
 
 run:
 	$(CARGO) run -p $(APP)

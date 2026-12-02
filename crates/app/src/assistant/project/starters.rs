@@ -29,11 +29,22 @@ pub fn files(starter: StarterArg) -> Option<Vec<(String, String)>> {
             include_str!("../../../starters/blank/plugin.toml"),
             include_str!("../../../starters/blank/init.lua"),
         ),
+        StarterArg::Projects => (
+            include_str!("../../../starters/projects/plugin.toml"),
+            include_str!("../../../starters/projects/init.lua"),
+        ),
     };
-    Some(vec![
+    let mut files = vec![
         ("plugin.toml".to_owned(), manifest.to_owned()),
         ("init.lua".to_owned(), entry.to_owned()),
-    ])
+    ];
+    if starter == StarterArg::Projects {
+        files.push((
+            "views/projects.lua".to_owned(),
+            include_str!("../../../starters/projects/views/projects.lua").to_owned(),
+        ));
+    }
+    Some(files)
 }
 
 #[cfg(test)]
@@ -48,11 +59,19 @@ mod tests {
             StarterArg::Grid,
             StarterArg::Cards,
             StarterArg::Blank,
+            StarterArg::Projects,
         ] {
             let files = files(starter).expect("a starter");
-            assert_eq!(files.len(), 2);
             assert_eq!(files[0].0, "plugin.toml");
             assert_eq!(files[1].0, "init.lua");
+            assert_eq!(
+                files.len(),
+                if starter == StarterArg::Projects {
+                    3
+                } else {
+                    2
+                }
+            );
         }
     }
 }

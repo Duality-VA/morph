@@ -51,6 +51,7 @@ pub fn starter_label(starter: Starter) -> &'static str {
         Starter::Grid => "Grid",
         Starter::Cards => "Cards",
         Starter::Blank => "Blank",
+        Starter::Projects => "Projects",
     }
 }
 

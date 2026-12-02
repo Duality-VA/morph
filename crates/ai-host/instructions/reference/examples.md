@@ -144,6 +144,16 @@ return {
 }
 ```
 
+## The Projects_Example
+
+The `projects` Starter is the largest Folder_Scraper: `wants` accepts folders,
+`run` reads `HEAD`, `refs`, `packed-refs`, `logs/HEAD` and the index through
+`fs` and confirms suspicious entries with `hash.sha1`, and the view shows
+Branch, Commit, Last commit and Dirty. Its `Dirty` column says `yes`, `no` or
+`?`, and says `no` only when every tracked entry matched. It declares
+`hidden_entries` because `.git` is hidden. The package is
+`crates/app/starters/projects/`.
+
 ## A folder scraper with posters
 
 `example: games-folder-scraper`

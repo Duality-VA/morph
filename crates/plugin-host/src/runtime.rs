@@ -1098,7 +1098,7 @@ impl Runtime {
 
     /// Asks the active view's scraper to settle its entries again.
     pub fn rescrape(&mut self) {
-        self.sync_scrape();
+        self.rescrape_all();
     }
 
     /// What one Session_Id of the open Location_Session names.

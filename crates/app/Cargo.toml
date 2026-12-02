@@ -52,6 +52,8 @@ engine-platform-windows.workspace = true
 
 [dev-dependencies]
 lopdf = "0.47.0"
+# The projects fixture generator rewrites an index's trailing SHA-1.
+sha1 = "0.11.0"
 proptest.workspace = true
 rust_xlsxwriter = "0.105.0"
 tempfile.workspace = true

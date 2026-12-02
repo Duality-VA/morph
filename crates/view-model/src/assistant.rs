@@ -398,9 +398,14 @@ impl ApprovalCard {
     /// project ask the same way.
     #[must_use]
     pub fn options(&self) -> Vec<ApprovalDecision> {
-        let confirm_only = ["Save plugin", "Delete plugin", "Discard draft"]
-            .iter()
-            .any(|prefix| self.title.starts_with(prefix));
+        let confirm_only = [
+            "Save plugin",
+            "Delete plugin",
+            "Discard draft",
+            "Allow draft",
+        ]
+        .iter()
+        .any(|prefix| self.title.starts_with(prefix));
         [
             ApprovalDecision::Approve,
             ApprovalDecision::ApproveForSession,

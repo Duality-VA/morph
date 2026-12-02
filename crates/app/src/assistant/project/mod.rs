@@ -15,7 +15,7 @@ pub mod starters;
 pub mod store;
 pub mod tools;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ai_host::ProjectSession;
@@ -58,6 +58,13 @@ pub struct ProjectState {
     pub panel_commit: Option<(view_model::assistant::DecisionId, ai_host::WriteToken)>,
     /// What the Panel was last told, so it hears only about changes.
     pub last_sync: Option<PanelSync>,
+    /// The Permissions the open Draft declares.
+    pub declared_permissions: BTreeSet<plugin_host::Permission>,
+    /// The Permissions the user denied for the open Draft.
+    pub denied_permissions: BTreeSet<plugin_host::Permission>,
+    /// The open draft Permission cards, by card id.
+    pub permission_cards:
+        BTreeMap<view_model::assistant::DecisionId, (String, plugin_host::Permission)>,
 }
 
 /// The project data the Panel last received.
@@ -94,7 +101,7 @@ pub enum PendingKind {
     /// A Save validating the draft before its card.
     Save {
         /// What the card lists.
-        summary: ai_host::WriteSummary,
+        summary: Box<ai_host::WriteSummary>,
         /// The token an approval carries.
         token: ai_host::WriteToken,
     },
@@ -130,6 +137,9 @@ impl ProjectState {
             errors: 0,
             panel_commit: None,
             last_sync: None,
+            declared_permissions: BTreeSet::new(),
+            denied_permissions: BTreeSet::new(),
+            permission_cards: BTreeMap::new(),
         }
     }
 }
@@ -156,6 +166,9 @@ impl Default for ProjectState {
             errors: 0,
             panel_commit: None,
             last_sync: None,
+            declared_permissions: BTreeSet::new(),
+            denied_permissions: BTreeSet::new(),
+            permission_cards: BTreeMap::new(),
         }
     }
 }
@@ -279,6 +292,9 @@ pub fn create_from_panel(
         view_model::project::Starter::Grid => ai_host::tools::project::args::StarterArg::Grid,
         view_model::project::Starter::Cards => ai_host::tools::project::args::StarterArg::Cards,
         view_model::project::Starter::Blank => ai_host::tools::project::args::StarterArg::Blank,
+        view_model::project::Starter::Projects => {
+            ai_host::tools::project::args::StarterArg::Projects
+        }
     };
     match crate::assistant::update::panel_request(
         state,
@@ -347,6 +363,96 @@ pub fn discard_from_panel(
     }
 }
 
+/// Opens one draft Permission card per declared and not-yet-granted
+/// Permission (Requirement 47.3, DD-29).
+pub fn open_draft_permission_cards(
+    state: &mut crate::state::AppState,
+) -> Vec<crate::command::Command> {
+    let Some(open) = state.assistant.project.session.open.as_ref() else {
+        return Vec::new();
+    };
+    let Some(id) = plugin_host::manifest::PluginId::parse(open.plugin.as_str()) else {
+        return Vec::new();
+    };
+    let plugin = id.as_str().to_owned();
+    let declared = state.assistant.project.declared_permissions.clone();
+    let mut commands = Vec::new();
+    for permission in declared {
+        if state.grants.get(&id, permission).is_some()
+            || state
+                .assistant
+                .project
+                .denied_permissions
+                .contains(&permission)
+            || state.assistant.project.permission_cards.values().any(
+                |(card_plugin, card_permission)| {
+                    card_plugin == &plugin && card_permission == &permission
+                },
+            )
+        {
+            continue;
+        }
+        let card = draft_permission_card(&plugin, permission);
+        state
+            .assistant
+            .project
+            .permission_cards
+            .insert(card.id, (plugin.clone(), permission));
+        commands.extend(crate::assistant::update::panel_message(
+            state,
+            view_host::frame::assistant::PanelMessage::TurnApproval(card),
+        ));
+    }
+    commands
+}
+
+/// The draft permission Approval_Card (Requirement 47.3).
+fn draft_permission_card(
+    plugin: &str,
+    permission: plugin_host::Permission,
+) -> view_model::assistant::ApprovalCard {
+    view_model::assistant::ApprovalCard {
+        id: ai_host::permission::fresh_decision_id(),
+        title: format!("Allow draft {plugin} to {}", permission.description()),
+        rows: vec![view_model::assistant::ApprovalRow {
+            description: format!("permission {}", permission.name()),
+            verb: Some("Allow".to_owned()),
+            subject: Some(permission.name().to_owned()),
+            ..Default::default()
+        }],
+        decision: None,
+        outcomes: Vec::new(),
+    }
+}
+
+/// Records the grant a draft Permission card approves (Requirement 47.3).
+pub fn approve_draft_permission(
+    state: &mut crate::state::AppState,
+    card: view_model::assistant::DecisionId,
+) -> Vec<crate::command::Command> {
+    let Some((plugin, permission)) = state.assistant.project.permission_cards.remove(&card) else {
+        return Vec::new();
+    };
+    crate::grants::grant_from_panel(state, &plugin, permission)
+}
+
+/// Keeps a denied draft Permission quiet until the Draft's list changes
+/// (Requirement 47.4).
+pub fn deny_draft_permission(
+    state: &mut crate::state::AppState,
+    card: view_model::assistant::DecisionId,
+) -> Vec<crate::command::Command> {
+    let Some((_plugin, permission)) = state.assistant.project.permission_cards.remove(&card) else {
+        return Vec::new();
+    };
+    state
+        .assistant
+        .project
+        .denied_permissions
+        .insert(permission);
+    Vec::new()
+}
+
 /// Closes the open project, keeping its Draft on disk.
 pub fn close_project(state: &mut crate::state::AppState) -> Vec<crate::command::Command> {
     let Some(open) = state.assistant.project.session.open.take() else {
@@ -355,6 +461,9 @@ pub fn close_project(state: &mut crate::state::AppState) -> Vec<crate::command::
     state.assistant.project.name = None;
     state.assistant.project.diagnostics.clear();
     state.assistant.project.errors = 0;
+    state.assistant.project.declared_permissions.clear();
+    state.assistant.project.denied_permissions.clear();
+    state.assistant.project.permission_cards.clear();
     if let Some(plugin) = plugin_id_of(state, open.plugin.as_str())
         && let Some(runtime) = state.plugin.as_mut()
     {

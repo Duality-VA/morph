@@ -3,12 +3,16 @@
 //! Run with `cargo run -p morph --example demo_fixtures`. Every value is
 //! invented; the generated files are committed so the tests need no generator.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
 
 use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object, Stream, dictionary};
+use sha1::{Digest, Sha1};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -17,6 +21,413 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     write_bills(&root.join("bills"))?;
     write_office(&root.join("office"))?;
     write_games(&root.join("games"))?;
+    write_projects(&root)?;
+    Ok(())
+}
+
+/// The commit time every fixture uses: 2024-01-01T00:00:00Z.
+const REPO_SECONDS: i64 = 1_704_067_200;
+/// The modified time of each working-tree file, in milliseconds.
+const FILE_MS: i64 = REPO_SECONDS * 1000 + 30_000;
+/// The modified time of each index, later than every clean working file.
+const INDEX_MS: i64 = FILE_MS + 60_000;
+
+/// The nine repositories of PD-31, each built with real git.
+fn write_projects(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let out = root.join("projects-src");
+    if out.exists() {
+        fs::remove_dir_all(&out)?;
+    }
+    fs::create_dir_all(&out)?;
+    let mut mtimes: BTreeMap<String, i64> = BTreeMap::new();
+
+    // clean-notes: every entry matches its index record.
+    let repo = start_repo(&out, "clean-notes", &[("notes.txt", "Buy paper\n")])?;
+    finish_repo(&repo, &mut mtimes, "clean-notes", Dirty::No)?;
+
+    // dirty-size: a tracked file changed in length.
+    let repo = start_repo(&out, "dirty-size", &[("notes.txt", "Buy paper\n")])?;
+    let changed = repo.join("notes.txt");
+    set_file_time(&repo, &mut mtimes, "dirty-size")?;
+    fs::write(&changed, "Buy paper and ink\n")?;
+    set_mtime(&changed, INDEX_MS)?;
+    finish_dirty(&repo, &mut mtimes, "dirty-size", Dirty::Yes)?;
+
+    // dirty-content: the same length, so only the hash finds the change.
+    let repo = start_repo(&out, "dirty-content", &[("notes.txt", "Buy paper\n")])?;
+    set_file_time(&repo, &mut mtimes, "dirty-content")?;
+    fs::write(repo.join("notes.txt"), "Buy paper!\n")?;
+    set_mtime(&repo.join("notes.txt"), INDEX_MS)?;
+    finish_dirty(&repo, &mut mtimes, "dirty-content", Dirty::Yes)?;
+
+    // detached-tool: HEAD names the commit, not a branch.
+    let repo = start_repo(&out, "detached-tool", &[("tool.txt", "run me\n")])?;
+    set_file_time(&repo, &mut mtimes, "detached-tool")?;
+    refresh_index(&repo)?;
+    let head = git(&repo, &["rev-parse", "HEAD"])?;
+    fs::write(repo.join(".git/HEAD"), format!("{}\n", head.trim()))?;
+    finish_dirty(&repo, &mut mtimes, "detached-tool", Dirty::No)?;
+
+    // packed-only: the branch ref lives only in packed-refs.
+    let repo = start_repo(&out, "packed-only", &[("readme.txt", "packed\n")])?;
+    set_file_time(&repo, &mut mtimes, "packed-only")?;
+    refresh_index(&repo)?;
+    git(&repo, &["pack-refs", "--all", "--prune"])?;
+    finish_dirty(&repo, &mut mtimes, "packed-only", Dirty::No)?;
+
+    // index-v4: the index uses version 4 path compression.
+    let repo = start_repo(&out, "index-v4", &[("readme.txt", "v4\n")])?;
+    set_file_time(&repo, &mut mtimes, "index-v4")?;
+    refresh_index(&repo)?;
+    git(&repo, &["update-index", "--index-version", "4"])?;
+    finish_dirty(&repo, &mut mtimes, "index-v4", Dirty::No)?;
+
+    // gitfile-inside: `.git` is a file pointing at a folder in the subfolder.
+    let repo = start_repo(&out, "gitfile-inside", &[("readme.txt", "inside\n")])?;
+    set_file_time(&repo, &mut mtimes, "gitfile-inside")?;
+    commit_meta(&repo)?;
+    let mut expected = expected_values(&repo.join("git-meta"))?;
+    expected.dirty = "no".to_owned();
+    write_expected(&repo, &expected)?;
+    let index = repo.join("git-meta/index");
+    mtimes.insert("gitfile-inside/git-meta/index".to_owned(), INDEX_MS);
+    patch_index(&index)?;
+    set_mtime(&index, INDEX_MS)?;
+    fs::write(repo.join(".git"), "gitdir: git-meta\n")?;
+    fs::rename(repo.join(".git"), repo.join("dot-git"))?;
+
+    // gitfile-outside: the target leaves the subfolder, so every cell is `?`.
+    let repo = out.join("gitfile-outside");
+    fs::create_dir_all(&repo)?;
+    fs::write(repo.join("readme.txt"), "outside\n")?;
+    fs::write(repo.join(".git"), "gitdir: ../outside-git\n")?;
+    fs::write(
+        repo.join("expected.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "branch": "?",
+            "commit": "?",
+            "last_time": serde_json::Value::Null,
+            "last_message": serde_json::Value::Null,
+            "dirty": "?",
+        }))?,
+    )?;
+    fs::rename(repo.join(".git"), repo.join("dot-git"))?;
+
+    // plain-folder: no git at all, so every cell stays empty.
+    let repo = out.join("plain-folder");
+    fs::create_dir_all(&repo)?;
+    fs::write(repo.join("readme.txt"), "no git here\n")?;
+    fs::write(
+        repo.join("expected.json"),
+        serde_json::to_string_pretty(&serde_json::json!({ "git": false }))?,
+    )?;
+
+    fs::write(
+        out.join("mtimes.json"),
+        serde_json::to_string_pretty(&mtimes)?,
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dirty {
+    Yes,
+    No,
+}
+
+struct Expected {
+    branch: String,
+    commit: String,
+    last_time: Option<i64>,
+    last_message: Option<String>,
+    dirty: String,
+}
+
+fn start_repo(
+    root: &Path,
+    name: &str,
+    files: &[(&str, &str)],
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let repo = root.join(name);
+    fs::create_dir_all(&repo)?;
+    for (file, content) in files {
+        fs::write(repo.join(file), content)?;
+    }
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    git(&repo, &["config", "user.name", "Morph Fixture"])?;
+    git(&repo, &["config", "user.email", "fixture@example.invalid"])?;
+    let date = format!("{REPO_SECONDS} +0000");
+    git_with_dates(&repo, &["add", "-A"], &date)?;
+    git_with_dates(&repo, &["commit", "-q", "-m", "Initial commit"], &date)?;
+    Ok(repo)
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let output = Command::new("git").current_dir(repo).args(args).output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn git_with_dates(
+    repo: &Path,
+    args: &[&str],
+    date: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .env("GIT_AUTHOR_NAME", "Morph Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Morph Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn refresh_index(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let _ = Command::new("git")
+        .current_dir(repo)
+        .args(["update-index", "--refresh"])
+        .output()?;
+    Ok(())
+}
+
+/// Sets a deterministic modified time on every working file and records it.
+fn set_file_time(
+    repo: &Path,
+    mtimes: &mut BTreeMap<String, i64>,
+    repo_name: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut paths = Vec::new();
+    collect_files(repo, &mut paths)?;
+    for path in paths {
+        let millis = FILE_MS;
+        set_mtime(&path, millis)?;
+        let relative = path
+            .strip_prefix(repo)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        mtimes.insert(format!("{repo_name}/{relative}"), millis);
+    }
+    Ok(())
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            collect_files(&path, out)?;
+        } else {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn set_mtime(path: &Path, millis: i64) -> Result<(), Box<dyn std::error::Error>> {
+    let time = UNIX_EPOCH + Duration::from_millis(millis.unsigned_abs());
+    fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(time)?;
+    Ok(())
+}
+
+fn finish_repo(
+    repo: &Path,
+    mtimes: &mut BTreeMap<String, i64>,
+    name: &str,
+    dirty: Dirty,
+) -> Result<(), Box<dyn std::error::Error>> {
+    set_file_time(repo, mtimes, name)?;
+    refresh_index(repo)?;
+    finish_dirty(repo, mtimes, name, dirty)
+}
+
+fn finish_dirty(
+    repo: &Path,
+    mtimes: &mut BTreeMap<String, i64>,
+    name: &str,
+    dirty: Dirty,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut expected = expected_values(&repo.join(".git"))?;
+    expected.dirty = match dirty {
+        Dirty::Yes => "yes",
+        Dirty::No => "no",
+    }
+    .to_owned();
+    write_expected(repo, &expected)?;
+    let index = repo.join(".git/index");
+    record_index(&index, mtimes, &format!("{name}/.git/index"))?;
+    patch_index(&index)?;
+    set_mtime(&index, INDEX_MS)?;
+    fs::rename(repo.join(".git"), repo.join("dot-git"))?;
+    Ok(())
+}
+
+fn record_index(
+    index: &Path,
+    mtimes: &mut BTreeMap<String, i64>,
+    key: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    mtimes.insert(key.to_owned(), INDEX_MS);
+    let _ = index;
+    Ok(())
+}
+
+/// Reads HEAD, the ref, the reflog and the repository config to record what
+/// the scraper must find.
+fn expected_values(git: &Path) -> Result<Expected, Box<dyn std::error::Error>> {
+    let head = fs::read_to_string(git.join("HEAD"))?;
+    let head = head.trim();
+    let (branch, commit) = if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        let branch = name.to_owned();
+        let mut commit = fs::read_to_string(git.join("refs/heads").join(name))
+            .ok()
+            .and_then(|text| text.split_whitespace().next().map(str::to_owned));
+        if commit.is_none() {
+            commit = fs::read_to_string(git.join("packed-refs"))
+                .ok()
+                .and_then(|text| packed_ref(&text, &branch));
+        }
+        let commit = commit.ok_or("the branch has no commit")?;
+        (branch, commit)
+    } else {
+        (
+            format!("detached {}", &head[..7.min(head.len())]),
+            head.to_owned(),
+        )
+    };
+    let log = fs::read_to_string(git.join("logs/HEAD")).unwrap_or_default();
+    let last = log.lines().last().unwrap_or_default();
+    let (last_time, last_message) =
+        last.split_once('\t')
+            .map_or((None, None), |(left, message)| {
+                let seconds = left
+                    .split('>')
+                    .next_back()
+                    .and_then(|tail| tail.split_whitespace().next())
+                    .and_then(|value| value.parse::<i64>().ok());
+                (
+                    seconds.map(|seconds| seconds * 1000),
+                    Some(message.to_owned()),
+                )
+            });
+    Ok(Expected {
+        branch,
+        commit,
+        last_time,
+        last_message,
+        dirty: String::new(),
+    })
+}
+
+fn packed_ref(text: &str, branch: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some((hash, name)) = line.split_once(' ') else {
+            continue;
+        };
+        if name == format!("refs/heads/{branch}") {
+            return Some(hash.to_owned());
+        }
+    }
+    None
+}
+
+fn write_expected(repo: &Path, expected: &Expected) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(
+        repo.join("expected.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "branch": expected.branch,
+            "commit": &expected.commit[..7.min(expected.commit.len())],
+            "last_time": expected.last_time,
+            "last_message": expected.last_message,
+            "dirty": expected.dirty,
+        }))?,
+    )?;
+    Ok(())
+}
+
+/// Turns a normal repository into one whose git data lives in `git-meta`.
+fn commit_meta(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::rename(repo.join(".git"), repo.join("git-meta"))?;
+    Ok(())
+}
+
+/// Zeroes the stat fields git cannot make deterministic and rewrites the
+/// trailing SHA-1, so the committed index is byte-equal across runs.
+fn patch_index(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut bytes = fs::read(path)?;
+    if bytes.len() < 32 || &bytes[0..4] != b"DIRC" {
+        return Ok(());
+    }
+    let version = u32::from_be_bytes(bytes[4..8].try_into()?);
+    let count = u32::from_be_bytes(bytes[8..12].try_into()?) as usize;
+    let oid_len = 20;
+    let mut pos = 12;
+    for _ in 0..count {
+        let start = pos;
+        if pos + 62 + oid_len > bytes.len() {
+            return Ok(());
+        }
+        // ctime, dev, ino, uid and gid are machine-specific. The mtime is
+        // written as the deterministic fixture time every clean file carries.
+        for (from, to) in [(0, 8), (16, 24), (28, 36)] {
+            bytes[start + from..start + to].fill(0);
+        }
+        let seconds = (FILE_MS / 1000) as u32;
+        let nanos = (FILE_MS % 1000) as u32 * 1_000_000;
+        bytes[start + 8..start + 12].copy_from_slice(&seconds.to_be_bytes());
+        bytes[start + 12..start + 16].copy_from_slice(&nanos.to_be_bytes());
+        let flags = u16::from_be_bytes(bytes[start + 60..start + 62].try_into()?);
+        pos = start + 62 + oid_len;
+        if flags & 0x4000 != 0 {
+            pos += 2;
+        }
+        if version == 4 {
+            while pos < bytes.len() && bytes[pos] & 0x80 != 0 {
+                pos += 1;
+            }
+            pos += 1;
+            while pos < bytes.len() && bytes[pos] != 0 {
+                pos += 1;
+            }
+            pos += 1;
+        } else {
+            while pos < bytes.len() && bytes[pos] != 0 {
+                pos += 1;
+            }
+            pos += 1;
+            let length = pos - start;
+            pos = start + length.div_ceil(8) * 8;
+        }
+    }
+    if bytes.len() < oid_len {
+        return Ok(());
+    }
+    let digest = Sha1::digest(&bytes[..bytes.len() - oid_len]);
+    let end = bytes.len();
+    bytes[end - oid_len..].copy_from_slice(&digest);
+    fs::write(path, bytes)?;
     Ok(())
 }
 

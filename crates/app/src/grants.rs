@@ -113,18 +113,28 @@ pub fn loaded(state: &mut AppState, outcome: GrantsLoad) -> Vec<Command> {
 
 /// Records a `User` grant and writes the store (Requirement 47.6).
 pub fn grant(state: &mut AppState, plugin: &str, permission: Permission) -> Vec<Command> {
+    grant_many(state, plugin, &[permission])
+}
+
+/// Records several `User` grants for one plugin with one store write.
+pub fn grant_many(state: &mut AppState, plugin: &str, permissions: &[Permission]) -> Vec<Command> {
     let Some(id) = plugin_host::manifest::PluginId::parse(plugin) else {
         return Vec::new();
     };
-    state.grants.insert(
-        id,
-        permission,
-        Grant {
-            source: GrantSource::User,
-            granted_at_ms: crate::command::now_millis(),
-        },
-    );
-    apply(state)
+    for permission in permissions {
+        state.grants.insert(
+            id.clone(),
+            *permission,
+            Grant {
+                source: GrantSource::User,
+                granted_at_ms: crate::command::now_millis(),
+            },
+        );
+    }
+    let mut commands = apply(state);
+    rescrape_after_permission_change(state, &id);
+    commands.extend(crate::update::folder::refresh_current(state));
+    commands
 }
 
 /// Removes a grant, discards the plugin's cached hidden results and rescrapes
@@ -135,14 +145,38 @@ pub fn revoke(state: &mut AppState, plugin: &str, permission: Permission) -> Vec
     };
     state.grants.remove(&id, permission);
     let mut commands = apply(state);
+    rescrape_after_permission_change(state, &id);
+    commands.extend(crate::update::folder::refresh_current(state));
+    commands
+}
+
+/// Drops the cached results that depended on the Permission and asks the host
+/// to scrape the open Location again (Requirement 47.7).
+fn rescrape_after_permission_change(state: &mut AppState, id: &plugin_host::PluginId) {
     if let Some(runtime) = state.plugin.as_mut() {
-        runtime.discard_scrape_cache(&id);
+        runtime.discard_scrape_cache(id);
         runtime.forget_hidden();
         runtime.rescrape();
     }
     state.fields.clear();
-    commands.extend(crate::update::folder::refresh_current(state));
-    commands
+}
+
+/// The landing's Grant control (Requirement 47.6).
+pub fn grant_from_panel(
+    state: &mut AppState,
+    plugin: &str,
+    permission: Permission,
+) -> Vec<Command> {
+    grant(state, plugin, permission)
+}
+
+/// The landing's Revoke control (Requirement 47.7).
+pub fn revoke_from_panel(
+    state: &mut AppState,
+    plugin: &str,
+    permission: Permission,
+) -> Vec<Command> {
+    revoke(state, plugin, permission)
 }
 
 /// Grants a bundled plugin's declared Permissions on discovery (Requirement 47.5).
