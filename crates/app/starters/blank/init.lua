@@ -10,7 +10,7 @@ return {
                 return ui.column {
                     children = {
                         ui.text {
-                            text = "This is your new view. Ask the assistant to change it.",
+                            value = "This is your new view. Ask the assistant to change it.",
                         },
                     },
                 }
