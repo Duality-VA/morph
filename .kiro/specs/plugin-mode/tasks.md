@@ -488,12 +488,12 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `summary.rs`, with a reference written as a plain loop.
     - **Validates: Requirements 25.3, 25.5, 25.6**
 
-  - [ ] 3.19 [Backend] Show formats, rules, groups and cards in the Preview_Summary
+  - [x] 3.19 [Backend] Show formats, rules, groups and cards in the Preview_Summary
     - `crates/view-host/src/template/preview.rs`: cells through `kind::cell` and rule effects (the rule text, and the tone name in brackets), host groups with counts, and for `ui.cards` the title, subtitle and card fields as tile fields.
     - `crates/ai-host/src/tools/project/report.rs`: print column formats and tones.
     - _Requirements: 6.2_
 
-  - [ ] 3.20 [Backend] Extend the Preview_Summary property to cards and groups
+  - [x] 3.20 [Backend] Extend the Preview_Summary property to cards and groups
     - **Property 10: The Preview_Summary matches the rendered ViewNode** (now including cards, `group_by`, formats and rules).
     - In `preview.rs`.
     - **Validates: Requirements 6.2, 6.3**
