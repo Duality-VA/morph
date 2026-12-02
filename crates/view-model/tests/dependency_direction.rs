@@ -279,6 +279,7 @@ fn dependency_rules_hold() {
             "md-5".to_owned(),
             "mlua".to_owned(),
             "quick-xml".to_owned(),
+            "serde".to_owned(),
             "serde_json".to_owned(),
             "sha1".to_owned(),
             "sha2".to_owned(),
