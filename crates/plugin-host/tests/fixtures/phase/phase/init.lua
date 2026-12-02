@@ -46,4 +46,7 @@ return {
     fmt_date = function(ms) return probe(function() return fmt.date(ms) end) end,
     fmt_relative = function(ms, now) return probe(function() return fmt.relative(ms, now) end) end,
     fmt_count = function(n, noun) return probe(function() return fmt.count(n, noun) end) end,
+    fmt_number = function(value, decimals) return probe(function() return fmt.number(value, decimals) end) end,
+    fmt_money = function(value, currency) return probe(function() return fmt.money(value, currency) end) end,
+    fmt_percent = function(value) return probe(function() return fmt.percent(value) end) end,
 }

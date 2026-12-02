@@ -28,6 +28,9 @@ return {
         end
         return { bytes = bytes, eof = eof }
     end,
+    count = function(id, opts)
+        return wrap(fs.count(id, opts))
+    end,
     missing = function()
         return fs.not_a_function
     end,

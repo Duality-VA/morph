@@ -72,6 +72,68 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
         })?,
     )?;
 
+    let number_context = context.clone();
+    fmt.set(
+        "number",
+        lua.create_function(move |lua, args: Variadic<Value>| {
+            if let Some(values) = unavailable(lua, &number_context, "fmt.number")? {
+                return Ok(values);
+            }
+            let value = finite_arg(&args, 0, "fmt.number", "value")?;
+            let decimals = integer_arg(&args, 1, "fmt.number", "decimals")?;
+            if !(0..=6).contains(&decimals) {
+                return Err(argument_error(
+                    "fmt.number: argument `decimals` must be between 0 and 6".to_owned(),
+                ));
+            }
+            optional_text(lua, format::number(value, decimals as u8))
+        })?,
+    )?;
+
+    let money_context = context.clone();
+    fmt.set(
+        "money",
+        lua.create_function(move |lua, args: Variadic<Value>| {
+            if let Some(values) = unavailable(lua, &money_context, "fmt.money")? {
+                return Ok(values);
+            }
+            let value = finite_arg(&args, 0, "fmt.money", "value")?;
+            let currency = match args.get(1) {
+                None | Some(Value::Nil) => None,
+                Some(Value::String(text)) => {
+                    let code = String::from_utf8_lossy(&text.as_bytes()).into_owned();
+                    match view_model::template::Currency::new(&code) {
+                        Some(currency) => Some(currency),
+                        None => {
+                            return Err(argument_error(
+                                "fmt.money: argument `currency` must be three uppercase letters"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(argument_error(
+                        "fmt.money: argument `currency` must be a string".to_owned(),
+                    ));
+                }
+            };
+            optional_text(lua, format::money(value, currency))
+        })?,
+    )?;
+
+    let percent_context = context.clone();
+    fmt.set(
+        "percent",
+        lua.create_function(move |lua, args: Variadic<Value>| {
+            if let Some(values) = unavailable(lua, &percent_context, "fmt.percent")? {
+                return Ok(values);
+            }
+            let value = finite_arg(&args, 0, "fmt.percent", "value")?;
+            optional_text(lua, format::percent(value))
+        })?,
+    )?;
+
     let fmt = lock(lua, &fmt, "fmt")?;
     lua.globals().set("fmt", fmt)
 }
@@ -144,6 +206,29 @@ fn unsigned_arg(
         _ => Err(argument_error(format!(
             "{function}: argument `{name}` must be a non-negative integer"
         ))),
+    }
+}
+
+fn finite_arg(
+    args: &Variadic<Value>,
+    index: usize,
+    function: &str,
+    name: &str,
+) -> mlua::Result<f64> {
+    match args.get(index) {
+        Some(Value::Integer(value)) => Ok(*value as f64),
+        Some(Value::Number(value)) if value.is_finite() => Ok(*value),
+        _ => Err(argument_error(format!(
+            "{function}: argument `{name}` must be a finite number"
+        ))),
+    }
+}
+
+/// A formatted string, or `nil` when the formatter rejects the value.
+fn optional_text(lua: &Lua, value: Option<String>) -> mlua::Result<MultiValue> {
+    match value {
+        Some(value) => text(lua, value),
+        None => Ok(MultiValue::new()),
     }
 }
 

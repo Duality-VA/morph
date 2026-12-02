@@ -203,7 +203,7 @@ fn unissued_ended_and_link_ids_are_out_of_scope() {
     let link = id_by_name(&data(&runtime, &plugin), "link.txt");
 
     let unissued = SessionId::new("e999999");
-    for function in ["list", "stat", "read"] {
+    for function in ["list", "stat", "read", "count"] {
         let result = call(
             &runtime,
             &plugin,
@@ -243,7 +243,7 @@ fn unissued_ended_and_link_ids_are_out_of_scope() {
     );
 
     runtime.close_location();
-    for function in ["list", "stat", "read"] {
+    for function in ["list", "stat", "read", "count"] {
         let result = call(
             &runtime,
             &plugin,
@@ -253,6 +253,75 @@ fn unissued_ended_and_link_ids_are_out_of_scope() {
         );
         assert_eq!(error_code(&result), "OutOfScope", "{function} after close");
     }
+}
+
+#[test]
+fn count_pages_a_folder_and_cuts_at_max() {
+    let platform = FakePlatform::builder()
+        .dir("root")
+        .dir("root/sub")
+        .file("root/sub/a.txt", b"a")
+        .file("root/sub/b.txt", b"b")
+        .file("root/sub/c.txt", b"c")
+        .file("root/sub/d.txt", b"d")
+        .file("root/sub/e.txt", b"e")
+        .file("root/top.txt", b"top")
+        .build();
+    let harness = Harness::fake(platform);
+    let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+    let location = harness.path("root");
+    runtime.open_location(location.clone());
+    runtime
+        .add_page(page(
+            location,
+            vec![
+                entry(harness.path("root/sub"), "sub", EntryKind::Directory, false),
+                entry(
+                    harness.path("root/top.txt"),
+                    "top.txt",
+                    EntryKind::File,
+                    false,
+                ),
+            ],
+        ))
+        .expect("page");
+    let plugin = choose(&mut runtime, &mut responses);
+    let sub = id_by_name(&data(&runtime, &plugin), "sub");
+
+    let all = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "count",
+        &[string_arg(sub.as_str())],
+    );
+    let all = value_of(&all).expect("count value");
+    assert_eq!(field(all, "count"), Some(&TestValue::Integer(5)));
+    assert_eq!(field(all, "cut"), Some(&TestValue::Bool(false)));
+
+    let cut = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "count",
+        &[
+            string_arg(sub.as_str()),
+            options(&[("max", TestValue::Integer(2))]),
+        ],
+    );
+    let cut = value_of(&cut).expect("count value");
+    assert_eq!(field(cut, "count"), Some(&TestValue::Integer(2)));
+    assert_eq!(field(cut, "cut"), Some(&TestValue::Bool(true)));
+
+    let file = id_by_name(&data(&runtime, &plugin), "top.txt");
+    let result = call(
+        &runtime,
+        &plugin,
+        Phase::Update,
+        "count",
+        &[string_arg(file.as_str())],
+    );
+    assert_eq!(error_code(&result), "NotDirectory");
 }
 
 #[test]
@@ -288,7 +357,7 @@ fn fs_calls_outside_update_and_scrape_run_are_not_available() {
     let before = harness.calls();
 
     for phase in [Phase::Load, Phase::Matches, Phase::Init, Phase::Render] {
-        for function in ["list", "stat", "read"] {
+        for function in ["list", "stat", "read", "count"] {
             let result = call(
                 &runtime,
                 &plugin,

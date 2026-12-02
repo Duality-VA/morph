@@ -53,6 +53,14 @@ pub(crate) fn install(lua: &Lua, context: &SandboxContext) -> mlua::Result<()> {
         })?,
     )?;
 
+    let count_context = context.clone();
+    fs.set(
+        "count",
+        lua.create_function(move |lua, args: Variadic<Value>| {
+            count(lua, &count_context, args.into_iter().collect())
+        })?,
+    )?;
+
     let fs = crate::ui_api::lock(lua, &fs, "fs")?;
     lua.globals().set("fs", fs)
 }
@@ -146,6 +154,88 @@ fn list(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<M
     let result = lua.create_table()?;
     result.raw_set("entries", entries)?;
     result.raw_set("cursor", cursor)?;
+    Ok(one(Value::Table(result)))
+}
+
+/// `fs.count`: pages a folder and counts its entries, cut at `max`.
+fn count(lua: &Lua, context: &SandboxContext, args: Vec<Value>) -> mlua::Result<MultiValue> {
+    if !phase_allows(context) {
+        let id = display_id(&args);
+        return error_result(lua, "NotAvailable", format!("fs.count({id}): NotAvailable"));
+    }
+    let id = string_arg(&args, 0, "fs.count")?;
+    let options = table_arg(&args, 1, "fs.count")?;
+    let max = integer_option(&options, "max", "fs.count")?.unwrap_or(crate::limits::FS_COUNT_MAX);
+    if !(1..=crate::limits::FS_COUNT_MAX).contains(&max) {
+        return Err(argument_error(format!(
+            "fs.count: argument `max` must be 1 to {}, got {max}",
+            crate::limits::FS_COUNT_MAX
+        )));
+    }
+
+    let Some(access) = context.fs.as_ref() else {
+        return error_result(lua, "Unsupported", format!("fs.count({id}): Unsupported"));
+    };
+
+    let (path, session, show_hidden) = {
+        let ids = ids(context);
+        let Some(record) = ids.lookup(&SessionId::new(id.clone())).cloned() else {
+            return error_result(lua, "OutOfScope", format!("fs.count({id}): OutOfScope"));
+        };
+        if record.is_symlink() {
+            return error_result(lua, "OutOfScope", format!("fs.count({id}): OutOfScope"));
+        }
+        if !record.is_directory() {
+            return error_result(lua, "NotDirectory", format!("fs.count({id}): NotDirectory"));
+        }
+        (record.path, ids.session(), ids.show_hidden())
+    };
+
+    let mut cursor = None;
+    let mut total = 0_u32;
+    let mut cut = false;
+    loop {
+        let vfs = Arc::clone(&access.vfs);
+        let page_path = path.clone();
+        let options = ListOptions {
+            include_hidden: show_hidden,
+            follow_symlinks: false,
+            cursor,
+            limit: Some(crate::limits::FS_LIST_MAX_LIMIT as u32),
+        };
+        let result = wait(access, context, async move {
+            vfs.list(&page_path, options).await
+        });
+        let page = match result {
+            Ok(Ok(page)) => page,
+            Ok(Err(error)) => {
+                let code = engine_code(&error);
+                return error_result(lua, code, format!("fs.count({id}): {code}"));
+            }
+            Err(()) => {
+                timeout(context, "fs.count", &id);
+                return error_result(lua, "Timeout", format!("fs.count({id}): Timeout"));
+            }
+        };
+        let remaining = max - i64::from(total);
+        if page.entries.len() as i64 > remaining {
+            total = max as u32;
+            cut = true;
+            break;
+        }
+        total += page.entries.len() as u32;
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+
+    if ids(context).session() != session {
+        return error_result(lua, "OutOfScope", format!("fs.count({id}): OutOfScope"));
+    }
+    let result = lua.create_table()?;
+    result.raw_set("count", total)?;
+    result.raw_set("cut", cut)?;
     Ok(one(Value::Table(result)))
 }
 

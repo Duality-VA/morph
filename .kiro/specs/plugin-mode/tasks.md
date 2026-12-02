@@ -452,7 +452,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `crates/plugin-host/src/convert/tests.rs`: extend the existing totality property with generators for `cards`, `format`, `rules`, `from`, `group_by`, `summary`, `visible`, `folders` and every layout prop (well-formed, malformed and wrong-typed), asserting no panic, warn-and-drop for new properties, and node counting. The golden half is the existing shipped goldens run without `MORPH_UPDATE_GOLDEN`.
     - **Validates: Requirements 21.7, 26.5, 27.2, 27.3, 27.4**
 
-  - [ ] 3.12 [Backend] Add `fmt.number`, `fmt.money`, `fmt.percent` and `fs.count`
+  - [x] 3.12 [Backend] Add `fmt.number`, `fmt.money`, `fmt.percent` and `fs.count`
     - `crates/plugin-host/src/fmt_api.rs`: the three functions over `view_model::format`, `nil` where the formatter returns `None`, Lua argument errors like `fmt.size`.
     - `crates/plugin-host/src/fs_api.rs`: `fs.count(dir_id, { max })` returning `{ count, cut }` in `update` and `scrape.run` only, the `fs.list` id checks (`OutOfScope` for a link, `NotDirectory` for a file), `max` 1–10,000 with `limits::FS_COUNT_MAX` as default, paging with the session's hidden rule, no Session_Ids issued, `Timeout` with no partial count when the `fs` budget ends.
     - _Requirements: 23.6_

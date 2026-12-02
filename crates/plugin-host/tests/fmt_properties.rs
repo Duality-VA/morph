@@ -91,6 +91,76 @@ proptest! {
 }
 
 #[test]
+fn number_money_and_percent_agree() {
+    let (runtime, _responses, plugin) = start(None);
+    for (number, decimals) in [(1234.5, 1), (-0.0, 2), (0.0, 0), (1.0e9, 6)] {
+        assert_eq!(
+            value_of(
+                &runtime,
+                &plugin,
+                "fmt_number",
+                &[
+                    TestValue::Number(number),
+                    TestValue::Integer(i64::from(decimals))
+                ]
+            ),
+            format::number(number, decimals)
+        );
+    }
+    for (number, currency) in [(1234.5, None), (-1234.5, Some("EUR")), (0.0, None)] {
+        let code = match currency {
+            Some(code) => TestValue::String(code.as_bytes().to_vec()),
+            None => TestValue::Nil,
+        };
+        assert_eq!(
+            value_of(
+                &runtime,
+                &plugin,
+                "fmt_money",
+                &[TestValue::Number(number), code]
+            ),
+            format::money(
+                number,
+                currency.and_then(view_model::template::Currency::new)
+            )
+        );
+    }
+    for number in [0.125, -0.5, 1.0, 12.345] {
+        assert_eq!(
+            value_of(
+                &runtime,
+                &plugin,
+                "fmt_percent",
+                &[TestValue::Number(number)]
+            ),
+            format::percent(number)
+        );
+    }
+}
+
+fn value_of(
+    runtime: &Runtime,
+    plugin: &PluginId,
+    function: &str,
+    args: &[TestValue],
+) -> Option<String> {
+    let result = runtime
+        .test_call_with(plugin, Phase::Render, function, args)
+        .expect("call");
+    let TestValue::Table(pairs) = result else {
+        panic!("not a table");
+    };
+    for (key, value) in &pairs {
+        if matches!(key, TestValue::String(key) if key == b"value")
+            && let TestValue::String(bytes) = value
+        {
+            return Some(String::from_utf8_lossy(bytes).into_owned());
+        }
+    }
+    None
+}
+
+#[test]
 fn fmt_bad_arguments_raise_with_the_parameter_name() {
     let (runtime, _responses, plugin) = start(None);
     for (function, args, name) in [

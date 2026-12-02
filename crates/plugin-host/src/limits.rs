@@ -8,6 +8,8 @@
 pub const FS_LIST_DEFAULT_LIMIT: i64 = 500;
 /// `fs.list` entries one page may hold.
 pub const FS_LIST_MAX_LIMIT: i64 = 1_000;
+/// Folders `fs.count` may count in one call.
+pub const FS_COUNT_MAX: i64 = 10_000;
 /// Bytes `fs.read` returns in one call.
 pub const FS_READ_MAX_BYTES: i64 = 1024 * 1024;
 /// Milliseconds one `fs.*` call may take.
