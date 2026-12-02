@@ -8,7 +8,9 @@
 
 use engine_core::RootKind;
 use engine_fs_local::testing::FakePlatform;
+use morph::message::Msg;
 use plugin_host::Permission;
+use view_host::FrameMessage;
 use view_model::field::FieldName;
 use view_model::project::{PermissionState, PluginRow};
 use view_model::value::FieldValue;
@@ -106,16 +108,22 @@ fn a_revoke_rescrapes_without_hidden_entries_and_a_grant_brings_them_back() {
     });
 
     assert_eq!(hidden_counts(&driver), ["0", "1"]);
-    let before = driver.responses().len();
 
     let commands =
         morph::grants::revoke_from_panel(driver.state_mut(), PLUGIN, Permission::HiddenEntries);
     driver.run_commands(commands);
 
     assert_eq!(row(&driver).permissions[0].state, PermissionState::Pending);
-    // The rescrape answers NotGranted without a filesystem call, so wait for
-    // its Responses rather than for a new listing.
-    driver.wait_for_responses(before + 2);
+    // The rescrape answers NotGranted without a filesystem call. Poll for a
+    // while so a response that would re-add the field has time to arrive; the
+    // Response count itself differs between platforms and hosts.
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        driver.send(Msg::Frame(FrameMessage::Tick(std::time::Instant::now())));
+        if !hidden_counts(&driver).is_empty() {
+            break;
+        }
+    }
     assert_eq!(hidden_counts(&driver), Vec::<String>::new());
 
     let commands =
