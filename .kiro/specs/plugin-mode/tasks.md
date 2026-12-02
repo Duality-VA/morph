@@ -388,7 +388,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - E2E test through the Update_Function: New plugin, Open, Fork to edit, Save button with an approved card, Revert, Close project, and a Starter_Prompt that becomes a project when the scripted model calls `create_plugin`.
     - _Requirements: 13.4, 13.5, 13.6, 14.2, 15.5, 18.4, 19.2_
 
-  - [ ] 2.14 Checkpoint CP2: Plugin mode as a project workspace
+  - [x] 2.14 Checkpoint CP2: Plugin mode as a project workspace
     - Exit test (design, CP2): the `view-host` message-driven tests of 43.5 for the landing and project transitions, the project record round-trip property (Property 28, task 1.32), and the close-and-reopen E2E scenario of task 2.7.
     - Run the quality gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `make test`, then `node tests/windows/windows-test.mjs test` and `node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings` after pushing. Report the observed results.
     - Check that the README claims only what works at CP2.
