@@ -3,6 +3,10 @@
 # Materialised from tests/fixtures/demo/projects-src by make demo-fixtures
 tests/fixtures/demo/projects/
 
+# Local demo, checklist and submission documents. Code and product docs stay
+# tracked; this folder is working material for the person recording the demo.
+docs/demo/
+
 # Local Jira story drafts — working notes, not part of the deliverable
 docs/jira_stories/
 

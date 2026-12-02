@@ -497,6 +497,12 @@ are recorded in Jira story MOR-25, not here.
 
 ## 15. Assistant integration
 
+The Grant_Store is read at startup on the Async_Runtime; the Shell hands the
+set to `Runtime::set_grants` and writes changes through a temporary file and a
+rename. The Role_Resolver runs on every press and when the Settings_File loads.
+The editor launch and URI opening run on the Async_Runtime's blocking pool, and
+the PATH probe is cached for the app session.
+
 ### 15.1 Dependency and channels
 
 `app` (the `morph` package) is the only crate that depends on `ai-host`.

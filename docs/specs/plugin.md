@@ -454,6 +454,21 @@ host, so the frame stays truthful even when the view is selective.
 | `log` | `info`, `warn`, `error` | To the plugin's diagnostic buffer. `print` is redirected here |
 | `host` | `api_version`, `platform` | Read-only facts |
 
+`hash.*` returns lowercase hex, accepts a Lua string of at most 4 MiB, and
+counts against a 16 MiB total per phase call. `zlib.inflate` and
+`zlib.inflate_raw` return `bytes, used`; `max_out` is 1 to 16 MiB and
+`max_ratio` 1 to 1,032, with a 64 KiB grace. Damage gives `Corrupt`, and a cap
+gives `TooLarge`. Both namespaces run in every phase but `Load`; their time
+counts against the phase wall budget without a paused deadline.
+
+`fs.list`, `fs.find` and `fs.stat` accept `include_hidden = true` only in
+`update` and `scrape.run`, and only with the `hidden_entries` Permission. The
+option sets `ListOptions.include_hidden`, marks each returned entry's `hidden`
+flag, and issues ids only in the worker's IdTable; it never adds entries to
+`data.entries`, `data.children` or `ctx.sample`. A hidden record is usable by
+`fs.*` and `doc.read` only while the Permission is in effect or the user has
+Show hidden on; otherwise the call returns `nil, { code = "NotGranted" }`.
+
 Fallible calls return `nil, err` with `err = { code = "...", message = "..." }`.
 Codes are the `EngineError` variant names (`NotFound`, `PermissionDenied`, …)
 plus `OutOfScope` (an id the host did not issue), `TooLarge`, `Timeout`,
@@ -487,6 +502,19 @@ clicked file into its state. It blocks only the plugin's own thread.
 | `require` | Only modules inside the plugin directory: `require("views.cards")` → `views/cards.lua`. No `..`, no absolute paths, no C modules |
 | `io`, `os`, `debug`, `package.loadlib` | No |
 | `coroutine` | No in v1. Budgets are enforced by an instruction hook, and keeping one thread of execution per call keeps that enforcement simple to verify |
+
+### 12.1 Permissions
+
+A manifest declares `permissions = ["hidden_entries"]`. The Permission model is
+per plugin id: a grant for that id covers its Draft and Saved_Plugin, and a fork
+starts without one. The Grant_Store is
+`<Data_Directory>/plugin-grants.json`, with entries sorted by plugin and
+Permission and written by temporary file and rename; an unreadable file or
+unknown version is kept as `.bad` and read as no grants. A bundled plugin's
+declared Permission is granted on discovery. The draft card and the Save card
+ask for the remaining ones, and the Plugin_Landing row has `Grant` and `Revoke`.
+Revoking drops the plugin's scrape cache, forgets hidden ids and rescrapes.
+Views never draw hidden entries while Show hidden is off.
 
 ## 13. Runtime model
 

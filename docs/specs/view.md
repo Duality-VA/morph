@@ -564,6 +564,11 @@ pure tile-size change leaves all three unchanged. An Entry_Store change rebuilds
 the Display_Order from the current Definition's configuration without calling the
 plugin.
 
+A table or tree column may carry `button = { label, open_with = "editor" }`,
+`open_uri = "fields.uri"` or `open = true` instead of `field`. It draws one
+`sm` button per row; the press carries the row's entry and the column index,
+never an action table, and the host rebuilds the action from the Definition.
+
 ### 6.2 Table
 
 ```lua

@@ -1,11 +1,11 @@
-//! Generates the deterministic bill and office fixture folders.
-//!
-//! Run with `cargo run -p morph --example demo_fixtures`. Every value is
-//! invented; the generated files are committed so the tests need no generator.
+// Generates the deterministic bill, office, games and projects fixture folders.
+//
+// Run with `cargo run -p morph --example demo_fixtures`. Every value is
+// invented; the generated files are committed so the tests need no generator.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
@@ -14,15 +14,21 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object, Stream, dictionary};
 use sha1::{Digest, Sha1};
 
+/// Writes every generated fixture below `root`.
+pub fn generate(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    write_bills(&root.join("bills"))?;
+    write_office(&root.join("office"))?;
+    write_games(&root.join("games"))?;
+    write_projects(root)?;
+    Ok(())
+}
+
+#[cfg(not(test))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("tests/fixtures/demo");
-    write_bills(&root.join("bills"))?;
-    write_office(&root.join("office"))?;
-    write_games(&root.join("games"))?;
-    write_projects(&root)?;
-    Ok(())
+    generate(&root)
 }
 
 /// The commit time every fixture uses: 2024-01-01T00:00:00Z.
@@ -519,6 +525,9 @@ fn write_bills(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(root)?;
     for &(name, vendor, invoice, amount, currency, issue, due, paid, layout) in BILLS {
         let mut workbook = rust_xlsxwriter::Workbook::new();
+        let created = rust_xlsxwriter::ExcelDateTime::from_ymd(2026, 1, 1)?;
+        workbook
+            .set_properties(&rust_xlsxwriter::DocProperties::new().set_creation_datetime(&created));
         let sheet = workbook.add_worksheet();
         sheet.set_name("Invoice")?;
         if layout == Layout::Labels {
@@ -551,8 +560,36 @@ fn write_bills(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             sheet.write_string(5, 0, "Settled")?;
             sheet.write_string(5, 1, paid)?;
         }
-        workbook.save(root.join(format!("{name}.xlsx")))?;
+        let path = root.join(format!("{name}.xlsx"));
+        workbook.save(&path)?;
+        normalize_zip(&path)?;
     }
+    Ok(())
+}
+
+/// Rewrites a ZIP container with one fixed timestamp, so the workbook bytes
+/// are equal across generator runs.
+fn normalize_zip(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let file = fs::File::open(path)?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+    let temporary = path.with_extension("normalized");
+    let output = fs::File::create(&temporary)?;
+    let mut writer = zip::ZipWriter::new(output);
+    let time = zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0)?;
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index)?;
+        let name = member.name()?.into_owned();
+        let compression = member.compression();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes)?;
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(compression)
+            .last_modified_time(time);
+        writer.start_file(name, options)?;
+        writer.write_all(&bytes)?;
+    }
+    writer.finish()?;
+    fs::rename(temporary, path)?;
     Ok(())
 }
 
