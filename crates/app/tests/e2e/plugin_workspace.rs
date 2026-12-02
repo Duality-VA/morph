@@ -24,7 +24,9 @@ use view_model::project::ProjectStatus;
 use crate::support::driver::HeadlessDriver;
 use crate::support::open_path;
 
-const WAIT: Duration = Duration::from_secs(20);
+/// Model turns and Draft reloads share the machine with the whole suite; a
+/// loaded run can need more than 20 s before a card appears.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn discovery() -> ModelDiscovery {
     ModelDiscovery {

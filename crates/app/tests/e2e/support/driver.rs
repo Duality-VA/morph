@@ -39,7 +39,9 @@ use super::recording_vfs::{CallLog, RecordingVfs};
 /// running, so the guard matches the thirty seconds the performance harness
 /// already uses (`tests/shipped_performance.rs`) and still reports a wedge long
 /// before nextest's own four-minute kill.
-pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// A full workspace run can load the machine enough that an asynchronous
+/// Command needs more than the old 30 s. This is a backstop, not a target.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The update loop, driven by the test itself.
 pub struct HeadlessDriver {

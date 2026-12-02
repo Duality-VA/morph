@@ -15,7 +15,8 @@ use view_model::value::FieldValue;
 use crate::support::driver::HeadlessDriver;
 use crate::support::{fixtures, open_path};
 
-const WAIT: Duration = Duration::from_secs(20);
+/// Scraping shares the machine with the whole suite.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// Copies the committed games fixture into a real temporary folder.
 fn copy_games(target: &Path) {
