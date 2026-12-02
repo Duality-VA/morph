@@ -39,7 +39,7 @@ use view_model::format::FixedOffset;
 use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
 use view_model::palette::ThemeMode;
 use view_model::selection::Selection;
-use view_model::template::{GridSpec, Group, TableSpec, TileSize};
+use view_model::template::{CardsSpec, GridSpec, Group, TableSpec, TileSize};
 use view_model::tokens::{TextSize, Tone, Weight};
 
 use view_host::frame::diagnostics::DiagnosticRow;
@@ -471,6 +471,11 @@ impl Example {
                 summary: Vec::new(),
                 folders_first: true,
             }),
+            // UI: task 3.27 draws the cards tile shape.
+            TemplateKind::Cards => ViewNode::Cards(CardsSpec {
+                groups,
+                ..CardsSpec::default()
+            }),
         }
     }
 
@@ -482,10 +487,7 @@ impl Example {
 
         let node = self.template_node();
         let config = template::config_from(&node).expect("the node is a template");
-        let metrics = TemplateMetrics::new(
-            self.frame.settings.density,
-            config.grid.map(|grid| grid.tile),
-        );
+        let metrics = TemplateMetrics::new(self.frame.settings.density, config.tile_size());
         let outputs = match self.template_state.as_mut() {
             Some(state) => {
                 // The store was just replaced; refresh before keeping the new node.
@@ -914,7 +916,8 @@ impl Example {
                 self.template_kind = match self.template_kind {
                     TemplateKind::Table => TemplateKind::Tree,
                     TemplateKind::Tree => TemplateKind::Grid,
-                    TemplateKind::Grid => TemplateKind::Table,
+                    TemplateKind::Grid => TemplateKind::Cards,
+                    TemplateKind::Cards => TemplateKind::Table,
                 };
                 self.status = format!("Template: {:?}", self.template_kind);
                 return self.show_template();

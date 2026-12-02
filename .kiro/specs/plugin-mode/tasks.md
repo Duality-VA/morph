@@ -437,7 +437,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `ElementType::properties` lists the new keys so unknown and misspelt keys still warn.
     - _Requirements: 20.1, 20.5, 21.1, 21.2, 21.4, 21.7, 22.1, 22.4, 23.5, 26.5, 27.1_
 
-  - [ ] 3.9 [Backend] Convert `group_by`, `summary` and `ui.cards`
+  - [x] 3.9 [Backend] Convert `group_by`, `summary` and `ui.cards`
     - `template_props.rs`: `group_by` and `summary`. `elements.rs`: `cards_spec` for `ui.cards { title, subtitle, fields (≤ 6), image, badge, tile, sort, group_by, groups, summary, folders_first }`; `badge` as a string or `{ field, rules }`; computed references in card fields dropped with `UnknownComputed`; `groups` plus `group_by` keeps `groups` with `GroupsWin`; `group_by` on `ui.tree` warns as unknown; more than 6 summary items warn with `TooMany`.
     - `ui_api.rs`: `ELEMENT_TYPES` gains `cards`; `ElementType::is_template` includes it.
     - Each rule, literal list, card field, summary item and `group_by` counts as one node, and each rule text, label and literal against the 4 KiB string limit. `print.rs` `canonical_json` prints each new field only when it differs from its default.

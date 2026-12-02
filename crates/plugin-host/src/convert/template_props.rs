@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use view_model::field::{FieldName, FieldRef};
 use view_model::rules::{CellRule, Condition, Literal, Num, RuleEffect, RuleTest};
-use view_model::template::{ColumnFormat, ComputedSpec, Currency};
+use view_model::template::{Aggregate, ColumnFormat, ComputedSpec, Currency, GroupBy, SummaryItem};
 use view_model::tokens::Tone;
 
 use super::elements::{
@@ -701,7 +701,7 @@ fn cut(text: &str, bytes: usize) -> String {
     text[..end].to_owned()
 }
 
-fn raw_string<S: Source>(
+pub(super) fn raw_string<S: Source>(
     w: &mut Walker,
     table: &S,
     path: &ElementPath,
@@ -767,4 +767,235 @@ fn raw_integer<S: Source>(
             Ok(None)
         }
     }
+}
+
+/// The most summary items one template may show.
+pub(super) const SUMMARY_LIMIT: usize = 6;
+/// The most card fields one cards template may show.
+pub(super) const CARD_FIELD_LIMIT: usize = 6;
+/// The most bytes one summary label may hold.
+pub(super) const SUMMARY_LABEL_BYTES: usize = 64;
+
+/// Reads one field reference leniently, warning `InvalidToken` for a bad one.
+pub(super) fn field_value<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+    key: &str,
+    label: &str,
+) -> Result<Option<FieldRef>, Rejection> {
+    let Some(text) = raw_string(w, table, path, key, label)? else {
+        return Ok(None);
+    };
+    match FieldRef::from_str(&text) {
+        Ok(field) => Ok(Some(field)),
+        Err(_) => {
+            w.warn(path, label, WarningReason::InvalidToken, Some(text));
+            Ok(None)
+        }
+    }
+}
+
+/// Reads the `group_by` key of a table, grid or cards template.
+pub(super) fn group_by<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+) -> Result<Option<GroupBy>, Rejection> {
+    let value = table
+        .get("group_by")
+        .map_err(|error| Rejection::at(path, error.0))?;
+    let Shape::Table(group_by) = value.shape() else {
+        if matches!(value.shape(), Shape::Nil) {
+            return Ok(None);
+        }
+        if let Shape::Str(bytes) = value.shape() {
+            let text = String::from_utf8_lossy(&bytes);
+            return match FieldRef::from_str(&text) {
+                Ok(field) => {
+                    w.count(path)?;
+                    Ok(Some(GroupBy {
+                        field,
+                        bucket: None,
+                    }))
+                }
+                Err(_) => {
+                    w.warn(
+                        path,
+                        "group_by",
+                        WarningReason::InvalidToken,
+                        Some(text.into_owned()),
+                    );
+                    Ok(None)
+                }
+            };
+        }
+        w.warn(
+            path,
+            "group_by",
+            WarningReason::InvalidToken,
+            Some(type_name(&value).to_owned()),
+        );
+        return Ok(None);
+    };
+    w.count(path)?;
+    let Some(field) = field_value(w, &group_by, path, "field", "group_by.field")? else {
+        w.warn(path, "group_by.field", WarningReason::InvalidToken, None);
+        return Ok(None);
+    };
+    let bucket = match raw_string(w, &group_by, path, "bucket", "group_by.bucket")? {
+        None => None,
+        Some(name) => match view_model::template::Bucket::from_name(&name) {
+            Some(bucket) => Some(bucket),
+            None => {
+                w.warn(
+                    path,
+                    "group_by.bucket",
+                    WarningReason::InvalidToken,
+                    Some(name),
+                );
+                None
+            }
+        },
+    };
+    Ok(Some(GroupBy { field, bucket }))
+}
+
+/// Reads the `summary` sequence of a table, tree, grid or cards template.
+pub(super) fn summary<S: Source>(
+    w: &mut Walker,
+    table: &S,
+    path: &ElementPath,
+    at: &str,
+) -> Result<Vec<SummaryItem>, Rejection> {
+    let value = table
+        .get("summary")
+        .map_err(|error| Rejection::at(path, error.0))?;
+    let Shape::Table(items) = value.shape() else {
+        if matches!(value.shape(), Shape::Nil) {
+            return Ok(Vec::new());
+        }
+        w.warn(
+            path,
+            format!("{at}.summary"),
+            WarningReason::InvalidToken,
+            Some(type_name(&value).to_owned()),
+        );
+        return Ok(Vec::new());
+    };
+    let keys = keys_of(&items).map_err(|error| Rejection::at(path, error))?;
+    let sequence = Sequence::from_keys(&keys);
+    if sequence.length > SUMMARY_LIMIT {
+        w.warn(
+            path,
+            format!("{at}.summary"),
+            WarningReason::TooMany,
+            Some(sequence.length.to_string()),
+        );
+    }
+    let mut result = Vec::with_capacity(sequence.length.min(SUMMARY_LIMIT));
+    for index in 1..=sequence.length.min(SUMMARY_LIMIT) {
+        let item = items
+            .index(index as i64)
+            .map_err(|error| Rejection::at(path, error.0))?;
+        let label = format!("{at}.summary[{index}]");
+        let Shape::Table(item_table) = item.shape() else {
+            w.warn(
+                path,
+                &label,
+                WarningReason::InvalidToken,
+                Some(type_name(&item).to_owned()),
+            );
+            continue;
+        };
+        w.count(path)?;
+        if let Some(parsed) = summary_item(w, &item_table, path, &label)? {
+            result.push(parsed);
+        }
+    }
+    Ok(result)
+}
+
+fn summary_item<S: Source>(
+    w: &mut Walker,
+    item: &S,
+    path: &ElementPath,
+    at: &str,
+) -> Result<Option<SummaryItem>, Rejection> {
+    let Some(label) = raw_string(w, item, path, "label", &format!("{at}.label"))? else {
+        w.warn(
+            path,
+            format!("{at}.label"),
+            WarningReason::InvalidToken,
+            None,
+        );
+        return Ok(None);
+    };
+    let label = if label.len() > SUMMARY_LABEL_BYTES {
+        w.warn(
+            path,
+            format!("{at}.label"),
+            WarningReason::TooMany,
+            Some(label.len().to_string()),
+        );
+        cut(&label, SUMMARY_LABEL_BYTES)
+    } else {
+        label
+    };
+    let aggregate_name = raw_string(w, item, path, "aggregate", &format!("{at}.aggregate"))?;
+    let Some(aggregate) = aggregate_name.as_deref().and_then(Aggregate::from_name) else {
+        w.warn(
+            path,
+            format!("{at}.aggregate"),
+            WarningReason::InvalidToken,
+            aggregate_name,
+        );
+        return Ok(None);
+    };
+    let field = field_value(w, item, path, "field", &format!("{at}.field"))?;
+    if field.is_none() && aggregate != Aggregate::Count {
+        w.warn(
+            path,
+            format!("{at}.field"),
+            WarningReason::InvalidToken,
+            None,
+        );
+        return Ok(None);
+    }
+    let format = format(w, item, path, at)?;
+    let where_value = item
+        .get("where")
+        .map_err(|error| Rejection::at(path, error.0))?;
+    let mut filter = match where_value.shape() {
+        Shape::Nil => None,
+        Shape::Table(where_table) => rule_test(w, &where_table, path, &format!("{at}.where"))?,
+        _ => {
+            w.warn(
+                path,
+                format!("{at}.where"),
+                WarningReason::RuleDropped,
+                Some(type_name(&where_value).to_owned()),
+            );
+            None
+        }
+    };
+    if field.is_none()
+        && let Some(test) = &filter
+        && test.field.is_none()
+    {
+        w.warn(
+            path,
+            format!("{at}.where"),
+            WarningReason::RuleDropped,
+            None,
+        );
+        filter = None;
+    }
+    Ok(Some(SummaryItem {
+        label,
+        aggregate,
+        field,
+        format,
+        filter,
+    }))
 }

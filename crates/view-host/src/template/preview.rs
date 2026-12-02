@@ -100,11 +100,37 @@ fn preview_template(kind: TemplateKind) -> PreviewTemplate {
     match kind {
         TemplateKind::Table => PreviewTemplate::Table,
         TemplateKind::Tree => PreviewTemplate::Tree,
-        TemplateKind::Grid => PreviewTemplate::Grid,
+        // UI: task 3.27 draws cards as their own tile shape.
+        TemplateKind::Grid | TemplateKind::Cards => PreviewTemplate::Grid,
     }
 }
 
 fn preview_columns(config: &TemplateConfig<'_>) -> Vec<PreviewColumn> {
+    if let Some(cards) = config.cards {
+        let mut columns = vec![PreviewColumn {
+            label: "title".to_owned(),
+            field: cards.title.clone(),
+            format: None,
+        }];
+        if let Some(field) = &cards.subtitle {
+            columns.push(PreviewColumn {
+                label: "subtitle".to_owned(),
+                field: field.clone(),
+                format: None,
+            });
+        }
+        for field in &cards.fields {
+            columns.push(PreviewColumn {
+                label: field
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| field.field.to_string()),
+                field: field.field.clone(),
+                format: None,
+            });
+        }
+        return columns;
+    }
     if let Some(grid) = config.grid {
         let mut columns = vec![PreviewColumn {
             label: "title".to_owned(),

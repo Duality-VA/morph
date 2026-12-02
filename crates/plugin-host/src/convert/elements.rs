@@ -9,7 +9,8 @@ use view_model::field::{ElementId, FieldRef, Fraction};
 use view_model::icon::IconName;
 use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
 use view_model::template::{
-    ColumnAlign, ColumnSpec, FolderCell, GridSpec, Group, SortDir, SortSpec, TableSpec, TileSize,
+    CardBadge, CardField, CardImage, CardsSpec, ColumnAlign, ColumnSpec, FolderCell, GridSpec,
+    Group, SortDir, SortSpec, TableSpec, TileSize,
 };
 use view_model::tokens::{Space, SurfaceTone, TextSize, Tone, Weight};
 
@@ -127,6 +128,7 @@ enum ElementType {
     Table,
     Tree,
     Grid,
+    Cards,
 }
 
 impl ElementType {
@@ -149,12 +151,13 @@ impl ElementType {
             "table" => Self::Table,
             "tree" => Self::Tree,
             "grid" => Self::Grid,
+            "cards" => Self::Cards,
             _ => return None,
         })
     }
 
     fn is_template(self) -> bool {
-        matches!(self, Self::Table | Self::Tree | Self::Grid)
+        matches!(self, Self::Table | Self::Tree | Self::Grid | Self::Cards)
     }
 
     fn takes_children(self) -> bool {
@@ -187,7 +190,23 @@ impl ElementType {
             ],
             Self::Toggle => &["type", "id", "label", "value", "on_toggle"],
             Self::Select => &["type", "id", "options", "value", "on_select"],
-            Self::Table | Self::Tree => &["type", "columns", "sort", "groups", "folders_first"],
+            Self::Table => &[
+                "type",
+                "columns",
+                "sort",
+                "groups",
+                "group_by",
+                "summary",
+                "folders_first",
+            ],
+            Self::Tree => &[
+                "type",
+                "columns",
+                "sort",
+                "groups",
+                "summary",
+                "folders_first",
+            ],
             Self::Grid => &[
                 "type",
                 "title",
@@ -196,6 +215,22 @@ impl ElementType {
                 "tile",
                 "sort",
                 "groups",
+                "group_by",
+                "summary",
+                "folders_first",
+            ],
+            Self::Cards => &[
+                "type",
+                "title",
+                "subtitle",
+                "fields",
+                "badge",
+                "image",
+                "tile",
+                "sort",
+                "group_by",
+                "groups",
+                "summary",
                 "folders_first",
             ],
         }
@@ -220,6 +255,7 @@ impl ElementType {
             Self::Table => "table",
             Self::Tree => "tree",
             Self::Grid => "grid",
+            Self::Cards => "cards",
         }
     }
 }
@@ -569,7 +605,7 @@ impl Walker {
                 }
             }
             ElementType::Table | ElementType::Tree => {
-                let spec = self.table_spec(&table, &path)?;
+                let spec = self.table_spec(&table, &path, element_type == ElementType::Table)?;
                 if element_type == ElementType::Table {
                     ViewNode::Table(spec)
                 } else {
@@ -577,6 +613,7 @@ impl Walker {
                 }
             }
             ElementType::Grid => ViewNode::Grid(self.grid_spec(&table, &path)?),
+            ElementType::Cards => ViewNode::Cards(self.cards_spec(&table, &path)?),
         };
 
         self.unknown_keys(&keys, element_type, &path, &sequence);
@@ -1004,15 +1041,26 @@ impl Walker {
         &mut self,
         table: &S,
         path: &ElementPath,
+        allow_group_by: bool,
     ) -> Result<TableSpec, Rejection> {
         let mut columns = self.columns(table, path)?;
         self.ensure_name_first(path, &mut columns)?;
+        let groups = self.groups(table, path)?;
+        let mut group_by = if allow_group_by {
+            template_props::group_by(self, table, path)?
+        } else {
+            None
+        };
+        if groups.is_some() && group_by.is_some() {
+            self.warn(path, "group_by", WarningReason::GroupsWin, None);
+            group_by = None;
+        }
         let mut spec = TableSpec {
             columns,
             sort: self.sort(table, path)?,
-            groups: self.groups(table, path)?,
-            group_by: None,
-            summary: Vec::new(),
+            groups,
+            group_by,
+            summary: template_props::summary(self, table, path, "table")?,
             folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
         };
         template_props::check_computed_refs(self, path, &mut spec);
@@ -1032,17 +1080,249 @@ impl Walker {
         let tile = self
             .token::<TileSize, _>(table, path, "tile")?
             .unwrap_or(TileSize::Md);
+        let groups = self.groups(table, path)?;
+        let mut group_by = template_props::group_by(self, table, path)?;
+        if groups.is_some() && group_by.is_some() {
+            self.warn(path, "group_by", WarningReason::GroupsWin, None);
+            group_by = None;
+        }
         Ok(GridSpec {
             title,
             subtitle,
             badges,
             tile,
             sort: self.sort(table, path)?,
-            groups: self.groups(table, path)?,
-            group_by: None,
-            summary: Vec::new(),
+            groups,
+            group_by,
+            summary: template_props::summary(self, table, path, "grid")?,
             folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
         })
+    }
+
+    fn cards_spec<S: Source>(
+        &mut self,
+        table: &S,
+        path: &ElementPath,
+    ) -> Result<CardsSpec, Rejection> {
+        let title = template_props::field_value(self, table, path, "title", "title")?
+            .unwrap_or(FieldRef::Name);
+        let subtitle = template_props::field_value(self, table, path, "subtitle", "subtitle")?;
+        let fields = self.card_fields(table, path)?;
+        let badge = self.card_badge(table, path)?;
+        let image = self.card_image(table, path)?;
+        let tile =
+            match template_props::token(self, table, path, "tile", "tile", &["sm", "md", "lg"])? {
+                Some(name) => TileSize::from_name(&name).unwrap_or(TileSize::Md),
+                None => TileSize::Md,
+            };
+        let groups = self.groups(table, path)?;
+        let mut group_by = template_props::group_by(self, table, path)?;
+        if groups.is_some() && group_by.is_some() {
+            self.warn(path, "group_by", WarningReason::GroupsWin, None);
+            group_by = None;
+        }
+        Ok(CardsSpec {
+            title,
+            subtitle,
+            fields,
+            badge,
+            image,
+            tile,
+            sort: self.sort(table, path)?,
+            group_by,
+            groups,
+            summary: template_props::summary(self, table, path, "cards")?,
+            folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
+        })
+    }
+
+    fn card_fields<S: Source>(
+        &mut self,
+        table: &S,
+        path: &ElementPath,
+    ) -> Result<Vec<CardField>, Rejection> {
+        let value = table
+            .get("fields")
+            .map_err(|error| Rejection::at(path, error.0))?;
+        let Shape::Table(items) = value.shape() else {
+            if matches!(value.shape(), Shape::Nil) {
+                return Ok(Vec::new());
+            }
+            self.warn(
+                path,
+                "fields",
+                WarningReason::InvalidToken,
+                Some(type_name(&value).to_owned()),
+            );
+            return Ok(Vec::new());
+        };
+        let keys = keys_of(&items).map_err(|error| Rejection::at(path, error))?;
+        let sequence = Sequence::from_keys(&keys);
+        if sequence.length > template_props::CARD_FIELD_LIMIT {
+            self.warn(
+                path,
+                "fields",
+                WarningReason::TooMany,
+                Some(sequence.length.to_string()),
+            );
+        }
+        let mut result = Vec::with_capacity(sequence.length.min(template_props::CARD_FIELD_LIMIT));
+        for index in 1..=sequence.length.min(template_props::CARD_FIELD_LIMIT) {
+            let item = items
+                .index(index as i64)
+                .map_err(|error| Rejection::at(path, error.0))?;
+            let label = format!("fields[{index}]");
+            let Shape::Table(item_table) = item.shape() else {
+                self.warn(
+                    path,
+                    &label,
+                    WarningReason::InvalidToken,
+                    Some(type_name(&item).to_owned()),
+                );
+                continue;
+            };
+            self.count(path)?;
+            let Some(field) = template_props::field_value(
+                self,
+                &item_table,
+                path,
+                "field",
+                &format!("{label}.field"),
+            )?
+            else {
+                self.warn(
+                    path,
+                    format!("{label}.field"),
+                    WarningReason::InvalidToken,
+                    None,
+                );
+                continue;
+            };
+            if matches!(field, FieldRef::Computed(_)) {
+                self.warn(
+                    path,
+                    format!("{label}.field"),
+                    WarningReason::UnknownComputed,
+                    None,
+                );
+                continue;
+            }
+            let field_label = template_props::raw_string(
+                self,
+                &item_table,
+                path,
+                "label",
+                &format!("{label}.label"),
+            )?;
+            let format = template_props::format(self, &item_table, path, &label)?;
+            let rules = template_props::rules(self, &item_table, path, &label)?;
+            result.push(CardField {
+                field,
+                label: field_label,
+                format,
+                rules,
+            });
+        }
+        Ok(result)
+    }
+
+    fn card_badge<S: Source>(
+        &mut self,
+        table: &S,
+        path: &ElementPath,
+    ) -> Result<Option<CardBadge>, Rejection> {
+        let value = table
+            .get("badge")
+            .map_err(|error| Rejection::at(path, error.0))?;
+        match value.shape() {
+            Shape::Nil => Ok(None),
+            Shape::Str(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                match FieldRef::from_str(&text) {
+                    Ok(field) => Ok(Some(CardBadge {
+                        field,
+                        rules: Vec::new(),
+                    })),
+                    Err(_) => {
+                        self.warn(
+                            path,
+                            "badge",
+                            WarningReason::InvalidToken,
+                            Some(text.into_owned()),
+                        );
+                        Ok(None)
+                    }
+                }
+            }
+            Shape::Table(badge) => {
+                let Some(field) =
+                    template_props::field_value(self, &badge, path, "field", "badge.field")?
+                else {
+                    self.warn(path, "badge.field", WarningReason::InvalidToken, None);
+                    return Ok(None);
+                };
+                let rules = template_props::rules(self, &badge, path, "badge")?;
+                Ok(Some(CardBadge { field, rules }))
+            }
+            _ => {
+                self.warn(
+                    path,
+                    "badge",
+                    WarningReason::InvalidToken,
+                    Some(type_name(&value).to_owned()),
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    fn card_image<S: Source>(
+        &mut self,
+        table: &S,
+        path: &ElementPath,
+    ) -> Result<Option<CardImage>, Rejection> {
+        let value = table
+            .get("image")
+            .map_err(|error| Rejection::at(path, error.0))?;
+        match value.shape() {
+            Shape::Nil => Ok(None),
+            Shape::Str(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                if text == "entry" {
+                    return Ok(Some(CardImage::Entry));
+                }
+                match FieldRef::from_str(&text) {
+                    Ok(FieldRef::Computed(_)) => {
+                        self.warn(
+                            path,
+                            "image",
+                            WarningReason::UnknownComputed,
+                            Some(text.into_owned()),
+                        );
+                        Ok(None)
+                    }
+                    Ok(field) => Ok(Some(CardImage::Field(field))),
+                    Err(_) => {
+                        self.warn(
+                            path,
+                            "image",
+                            WarningReason::InvalidToken,
+                            Some(text.into_owned()),
+                        );
+                        Ok(None)
+                    }
+                }
+            }
+            _ => {
+                self.warn(
+                    path,
+                    "image",
+                    WarningReason::InvalidToken,
+                    Some(type_name(&value).to_owned()),
+                );
+                Ok(None)
+            }
+        }
     }
 
     fn columns<S: Source>(

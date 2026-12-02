@@ -77,7 +77,7 @@ pub fn move_target(
             Move::PageDown => Some((focus + page).min(last)),
             Move::Left | Move::Right => None,
         },
-        TemplateKind::Grid => {
+        TemplateKind::Grid | TemplateKind::Cards => {
             let tile_rows = tile_rows(layout);
             if tile_rows.is_empty() {
                 return Some(focus);

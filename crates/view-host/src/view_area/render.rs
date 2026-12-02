@@ -494,7 +494,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
                 None => pick.into(),
             }
         }
-        ViewNode::Table(_) | ViewNode::Tree(_) | ViewNode::Grid(_) => {
+        ViewNode::Table(_) | ViewNode::Tree(_) | ViewNode::Grid(_) | ViewNode::Cards(_) => {
             let first = cx
                 .analysis
                 .is_none_or(|analysis| analysis.template == Some(node_index));

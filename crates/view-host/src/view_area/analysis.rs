@@ -192,7 +192,7 @@ fn id_of(node: &ViewNode) -> Option<(&ElementId, IdKind)> {
 fn is_template(node: &ViewNode) -> bool {
     matches!(
         node,
-        ViewNode::Table(_) | ViewNode::Tree(_) | ViewNode::Grid(_)
+        ViewNode::Table(_) | ViewNode::Tree(_) | ViewNode::Grid(_) | ViewNode::Cards(_)
     )
 }
 
@@ -229,6 +229,7 @@ fn is_supported(node: &ViewNode) -> bool {
             | ViewNode::Table(_)
             | ViewNode::Tree(_)
             | ViewNode::Grid(_)
+            | ViewNode::Cards(_)
     )
 }
 

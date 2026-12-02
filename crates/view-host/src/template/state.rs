@@ -175,7 +175,7 @@ impl TemplateState {
             if report.epoch == self.scroll_epoch {
                 self.offset = report.y;
             }
-            if self.config.kind == TemplateKind::Grid {
+            if self.config.kind.is_tiles() {
                 if let Some((tile_width, _)) = self.metrics.tile_px {
                     self.columns = grid_columns(self.width, tile_width);
                 }
@@ -349,7 +349,7 @@ impl TemplateState {
             TemplateKind::Table | TemplateKind::Tree => {
                 self.bands = BandLayout::rows(&self.display, self.metrics.row_height);
             }
-            TemplateKind::Grid => {
+            TemplateKind::Grid | TemplateKind::Cards => {
                 let (tile_width, tile_height) =
                     self.metrics.tile_px.unwrap_or((1, self.metrics.row_height));
                 self.columns = grid_columns(self.width, tile_width);
@@ -677,7 +677,7 @@ fn is_movement(chord: KeyChord, kind: TemplateKind) -> bool {
         | KeyName::End
         | KeyName::PageUp
         | KeyName::PageDown => true,
-        KeyName::ArrowLeft | KeyName::ArrowRight => kind == TemplateKind::Grid,
+        KeyName::ArrowLeft | KeyName::ArrowRight => kind.is_tiles(),
         _ => false,
     }
 }
@@ -744,6 +744,7 @@ mod tests {
             kind: TemplateKind::Table,
             columns,
             grid: None,
+            cards: None,
             sort,
             groups,
             folders_first: true,
@@ -755,6 +756,7 @@ mod tests {
             kind: TemplateKind::Tree,
             columns,
             grid: None,
+            cards: None,
             sort: None,
             groups: None,
             folders_first: true,
@@ -1109,6 +1111,7 @@ mod tests {
             kind: TemplateKind::Grid,
             columns: &[],
             grid: Some(grid),
+            cards: None,
             sort: None,
             groups: None,
             folders_first: true,

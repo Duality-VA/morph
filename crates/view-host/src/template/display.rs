@@ -63,7 +63,7 @@ pub struct DisplayOrder {
 /// Builds a Display_Order from the store and the cached template state.
 pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
     let config = &state.config;
-    let (columns, mut notes) = if config.kind == crate::template::TemplateKind::Grid {
+    let (columns, mut notes) = if config.kind.is_tiles() {
         (Vec::new(), Vec::new())
     } else {
         normalise_columns(&config.columns)
@@ -81,7 +81,9 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
     let mut seen = HashSet::new();
 
     match config.kind {
-        crate::template::TemplateKind::Table | crate::template::TemplateKind::Grid => {
+        crate::template::TemplateKind::Table
+        | crate::template::TemplateKind::Grid
+        | crate::template::TemplateKind::Cards => {
             let sorted = sort(store.entries(), key);
             let sorted = dedup_ids(sorted, &mut seen);
             if let Some(groups) = config.groups.as_deref() {
@@ -296,6 +298,7 @@ mod tests {
             kind,
             columns,
             grid: None,
+            cards: None,
             sort: None,
             groups,
             folders_first: true,

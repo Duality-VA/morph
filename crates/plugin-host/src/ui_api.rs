@@ -9,8 +9,8 @@ use mlua::{Lua, MultiValue, Table, Value, Variadic};
 use crate::budget::Phase;
 use crate::sandbox::SandboxContext;
 
-/// The 17 Element_Type constructor names.
-const ELEMENT_TYPES: [&str; 17] = [
+/// The 18 Element_Type constructor names.
+const ELEMENT_TYPES: [&str; 18] = [
     "column",
     "row",
     "container",
@@ -28,6 +28,7 @@ const ELEMENT_TYPES: [&str; 17] = [
     "table",
     "tree",
     "grid",
+    "cards",
 ];
 
 /// Installs the locked `ui` and `action` tables.

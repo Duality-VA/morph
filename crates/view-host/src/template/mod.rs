@@ -8,7 +8,7 @@ use view_model::format::FixedOffset;
 use view_model::node::ViewNode;
 use view_model::palette::Palette;
 use view_model::selection::Selection;
-use view_model::template::{ColumnSpec, GridSpec, Group, SortSpec, TileSize};
+use view_model::template::{CardsSpec, ColumnSpec, GridSpec, Group, SortSpec, TileSize};
 use view_model::tokens::{Density, FontScale, row_height_px};
 
 use crate::assets::Assets;
@@ -48,6 +48,15 @@ pub enum TemplateKind {
     Tree,
     /// A grid.
     Grid,
+    /// A cards template.
+    Cards,
+}
+
+impl TemplateKind {
+    /// Whether the kind draws tiles in a grid.
+    pub fn is_tiles(self) -> bool {
+        matches!(self, Self::Grid | Self::Cards)
+    }
 }
 
 /// The configuration borrowed from one Template_Node for a render or a state update.
@@ -59,12 +68,39 @@ pub struct TemplateConfig<'a> {
     pub columns: &'a [ColumnSpec],
     /// The grid specification.
     pub grid: Option<&'a GridSpec>,
+    /// The cards specification.
+    pub cards: Option<&'a CardsSpec>,
     /// The initial sort.
     pub sort: Option<&'a SortSpec>,
     /// The optional groups.
     pub groups: Option<&'a [Group]>,
     /// Whether folders sort first.
     pub folders_first: bool,
+}
+
+impl Default for TemplateConfig<'_> {
+    fn default() -> Self {
+        Self {
+            kind: TemplateKind::Table,
+            columns: &[],
+            grid: None,
+            cards: None,
+            sort: None,
+            groups: None,
+            folders_first: false,
+        }
+    }
+}
+
+impl TemplateConfig<'_> {
+    /// The grid's or cards' tile size, or `None` for a table or tree.
+    pub fn tile_size(&self) -> Option<TileSize> {
+        match (self.grid, self.cards) {
+            (Some(grid), _) => Some(grid.tile),
+            (_, Some(cards)) => Some(cards.tile),
+            _ => None,
+        }
+    }
 }
 
 /// An owned copy of a Template_Node's configuration, cached in [`TemplateState`].
@@ -76,6 +112,8 @@ pub struct TemplateSpec {
     pub columns: Vec<ColumnSpec>,
     /// The grid specification.
     pub grid: Option<GridSpec>,
+    /// The cards specification.
+    pub cards: Option<CardsSpec>,
     /// The node's declared sort, for the 6.9 rule.
     pub sort: Option<SortSpec>,
     /// The optional groups.
@@ -91,15 +129,20 @@ impl TemplateSpec {
             kind: config.kind,
             columns: config.columns.to_vec(),
             grid: config.grid.cloned(),
+            cards: config.cards.cloned(),
             sort: config.sort.cloned(),
             groups: config.groups.map(|groups| groups.to_vec()),
             folders_first: config.folders_first,
         }
     }
 
-    /// The grid's tile size, or `None` for a table or tree.
+    /// The grid's or cards' tile size, or `None` for a table or tree.
     pub fn tile_size(&self) -> Option<TileSize> {
-        self.grid.as_ref().map(|grid| grid.tile)
+        match (&self.grid, &self.cards) {
+            (Some(grid), _) => Some(grid.tile),
+            (_, Some(cards)) => Some(cards.tile),
+            _ => None,
+        }
     }
 }
 
@@ -144,6 +187,7 @@ mod tests {
             kind: TemplateKind::Grid,
             columns: &columns,
             grid: Some(&grid),
+            cards: None,
             sort: Some(&sort),
             groups: Some(&groups),
             folders_first: false,
@@ -162,6 +206,7 @@ mod tests {
             kind: TemplateKind::Table,
             columns: columns.clone(),
             grid: None,
+            cards: None,
             sort: None,
             groups: None,
             folders_first: true,
@@ -331,6 +376,7 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             kind: TemplateKind::Table,
             columns: &spec.columns,
             grid: None,
+            cards: None,
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,
@@ -339,6 +385,7 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             kind: TemplateKind::Tree,
             columns: &spec.columns,
             grid: None,
+            cards: None,
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,
@@ -347,6 +394,16 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             kind: TemplateKind::Grid,
             columns: &[],
             grid: Some(spec),
+            cards: None,
+            sort: spec.sort.as_ref(),
+            groups: spec.groups.as_deref(),
+            folders_first: spec.folders_first,
+        }),
+        ViewNode::Cards(spec) => Some(TemplateConfig {
+            kind: TemplateKind::Cards,
+            columns: &[],
+            grid: None,
+            cards: Some(spec),
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,

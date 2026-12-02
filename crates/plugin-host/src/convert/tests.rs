@@ -914,6 +914,235 @@ fn a_sort_by_an_unknown_computed_key_is_unset() {
     );
 }
 
+// --- Task 3.9: group_by, summary and ui.cards ----------------------------
+
+fn summary_item(label: &str, aggregate: &str) -> OwnedSource {
+    OwnedSource::table()
+        .with("label", OwnedSource::string(label))
+        .with("aggregate", OwnedSource::string(aggregate))
+}
+
+#[test]
+fn group_by_reads_a_string_or_a_bucket_table() {
+    let converted = convert(&table("table").with("group_by", OwnedSource::string("fields.vendor")))
+        .expect("string form");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.group_by,
+        Some(view_model::template::GroupBy {
+            field: FieldRef::Scraped(view_model::field::FieldName::new("vendor").expect("field")),
+            bucket: None,
+        })
+    );
+
+    let converted = convert(
+        &table("table").with(
+            "group_by",
+            OwnedSource::table()
+                .with("field", OwnedSource::string("modified"))
+                .with("bucket", OwnedSource::string("month")),
+        ),
+    )
+    .expect("table form");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    let group_by = spec.group_by.expect("group_by");
+    assert_eq!(group_by.field, FieldRef::Modified);
+    assert_eq!(group_by.bucket, Some(view_model::template::Bucket::Month));
+
+    let converted =
+        convert(&table("table").with("group_by", OwnedSource::integer(3))).expect("bad group_by");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(spec.group_by, None);
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::InvalidToken)
+    );
+}
+
+#[test]
+fn groups_and_group_by_keep_groups() {
+    let groups = OwnedSource::table().with_index(
+        1,
+        OwnedSource::table()
+            .with("id", OwnedSource::string("g"))
+            .with("title", OwnedSource::string("G"))
+            .with(
+                "ids",
+                OwnedSource::table().with_index(1, OwnedSource::string("e1")),
+            ),
+    );
+    let converted = convert(
+        &table("table")
+            .with("groups", groups)
+            .with("group_by", OwnedSource::string("name")),
+    )
+    .expect("both");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert!(spec.groups.is_some());
+    assert_eq!(spec.group_by, None);
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::GroupsWin)
+    );
+}
+
+#[test]
+fn a_tree_rejects_group_by_as_unknown() {
+    let converted = convert(&table("tree").with("group_by", OwnedSource::string("fields.vendor")))
+        .expect("tree");
+    let ViewNode::Tree(spec) = converted.node else {
+        panic!("a tree");
+    };
+    assert_eq!(spec.group_by, None);
+    assert!(converted.warnings.iter().any(|warning| warning.reason
+        == super::elements::WarningReason::UnknownKey
+        && warning.key == "group_by"));
+}
+
+#[test]
+fn summary_items_read_their_aggregate_and_where() {
+    let summary = OwnedSource::table()
+        .with_index(1, summary_item("Bills", "count"))
+        .with_index(
+            2,
+            summary_item("Overdue", "count").with(
+                "where",
+                OwnedSource::table()
+                    .with("field", OwnedSource::string("fields.due"))
+                    .with("before_now", OwnedSource::boolean(true)),
+            ),
+        )
+        .with_index(
+            3,
+            summary_item("Total", "sum")
+                .with("field", OwnedSource::string("fields.amount"))
+                .with("format", OwnedSource::string("money")),
+        );
+    let converted = convert(&table("table").with("summary", summary)).expect("summary");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(spec.summary.len(), 3);
+    assert_eq!(
+        spec.summary[0].aggregate,
+        view_model::template::Aggregate::Count
+    );
+    assert_eq!(
+        spec.summary[1]
+            .filter
+            .as_ref()
+            .map(|filter| filter.field.clone()),
+        Some(Some(FieldRef::Scraped(
+            view_model::field::FieldName::new("due").expect("field")
+        )))
+    );
+    assert_eq!(
+        spec.summary[2].format,
+        Some(view_model::template::ColumnFormat::Money { currency: None })
+    );
+}
+
+#[test]
+fn more_than_six_summary_items_warn_and_are_ignored() {
+    let mut summary = OwnedSource::table();
+    for index in 1..=7 {
+        summary = summary.with_index(index, summary_item(&format!("Item {index}"), "count"));
+    }
+    let converted = convert(&table("table").with("summary", summary)).expect("summary");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(spec.summary.len(), 6);
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::TooMany)
+    );
+}
+
+#[test]
+fn cards_read_their_fields_badge_and_image() {
+    let fields = OwnedSource::table()
+        .with_index(
+            1,
+            OwnedSource::table()
+                .with("field", OwnedSource::string("fields.amount"))
+                .with("label", OwnedSource::string("Amount"))
+                .with("format", OwnedSource::string("money")),
+        )
+        // A computed reference is a table and tree feature.
+        .with_index(
+            2,
+            OwnedSource::table().with("field", OwnedSource::string("computed.status")),
+        );
+    let badge = OwnedSource::table()
+        .with("field", OwnedSource::string("fields.paid"))
+        .with(
+            "rules",
+            OwnedSource::table().with_index(
+                1,
+                OwnedSource::table()
+                    .with("equals", OwnedSource::boolean(true))
+                    .with("text", OwnedSource::string("Paid")),
+            ),
+        );
+    let cards = table("cards")
+        .with("title", OwnedSource::string("fields.vendor"))
+        .with("subtitle", OwnedSource::string("fields.invoice"))
+        .with("fields", fields)
+        .with("badge", badge)
+        .with("image", OwnedSource::string("entry"))
+        .with("tile", OwnedSource::string("lg"));
+    let converted = convert(&cards).expect("cards");
+    let ViewNode::Cards(spec) = converted.node else {
+        panic!("cards");
+    };
+    assert_eq!(
+        spec.title,
+        FieldRef::Scraped(view_model::field::FieldName::new("vendor").expect("field"))
+    );
+    assert_eq!(spec.fields.len(), 1);
+    assert_eq!(spec.fields[0].label.as_deref(), Some("Amount"));
+    assert_eq!(spec.image, Some(view_model::template::CardImage::Entry));
+    assert_eq!(spec.tile, view_model::template::TileSize::Lg);
+    let badge = spec.badge.expect("badge");
+    assert_eq!(badge.rules.len(), 1);
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::UnknownComputed)
+    );
+}
+
+#[test]
+fn a_badge_string_uses_the_field_and_no_rules() {
+    let cards = table("cards").with("badge", OwnedSource::string("fields.status"));
+    let converted = convert(&cards).expect("cards");
+    let ViewNode::Cards(spec) = converted.node else {
+        panic!("cards");
+    };
+    let badge = spec.badge.expect("badge");
+    assert_eq!(
+        badge.field,
+        FieldRef::Scraped(view_model::field::FieldName::new("status").expect("field"))
+    );
+    assert!(badge.rules.is_empty());
+}
+
 // --- Rejections -----------------------------------------------------------
 
 #[test]

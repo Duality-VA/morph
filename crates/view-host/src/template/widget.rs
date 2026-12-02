@@ -41,7 +41,7 @@ pub fn render<'a, M: Clone + 'a>(
     map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
-    let header = if node.kind == TemplateKind::Grid {
+    let header = if node.kind.is_tiles() {
         None
     } else {
         Some(header(state, &ctx, map, row_height))
@@ -58,7 +58,7 @@ pub fn render<'a, M: Clone + 'a>(
         state,
         ctx,
         map,
-        if node.kind == TemplateKind::Grid {
+        if node.kind.is_tiles() {
             0.0
         } else {
             row_height
@@ -132,6 +132,20 @@ fn body<'a, M: Clone + 'a>(
     let layout = state.bands();
     let range = visible_range(state.scroll_request().1, state.viewport(), layout);
     let (top, bottom) = layout.spacers(range.clone());
+    // UI: task 3.27 draws the cards tile shape. Until then a cards template
+    // draws its entries with the existing grid tile.
+    let cards_grid = node.cards.map(|cards| view_model::template::GridSpec {
+        title: cards.title.clone(),
+        subtitle: cards.subtitle.clone(),
+        badges: cards.badge.as_ref().map(|badge| badge.field.clone()),
+        tile: cards.tile,
+        sort: None,
+        groups: None,
+        group_by: None,
+        summary: Vec::new(),
+        folders_first: cards.folders_first,
+    });
+    let grid = node.grid.or(cards_grid.as_ref());
     let mut children: Vec<Element<'a, M>> = vec![spacer(top)];
     for index in range {
         match layout.band(index) {
@@ -158,12 +172,12 @@ fn body<'a, M: Clone + 'a>(
                 for at in first..first + len {
                     if let Some(id) = order.entry_ids.get(at)
                         && let Some(entry) = store.get(id)
-                        && let Some(grid) = node.grid
+                        && let Some(grid) = grid
                     {
                         tiles.push(grid_tile(entry, grid, selection, ctx, store));
                     }
                 }
-                if let Some(grid) = node.grid {
+                if let Some(grid) = grid {
                     let (_, tile_height) = tile_px(grid.tile, ctx.density);
                     children.push(
                         row(tiles)
@@ -185,8 +199,8 @@ fn body<'a, M: Clone + 'a>(
         order,
         layout,
         map,
-        node.grid
-            .map(|grid| tile_px(grid.tile, ctx.density).0)
+        node.tile_size()
+            .map(|tile| tile_px(tile, ctx.density).0)
             .unwrap_or(1),
     ));
     let epoch = state.scroll_request().0;
@@ -352,7 +366,7 @@ fn group_row<'a, M: Clone + 'a>(title: &str, count: u64, ctx: &RenderCtx<'a>) ->
 
 fn grid_tile<'a, M: Clone + 'a>(
     entry: &'a StoreEntry,
-    grid: &'a view_model::template::GridSpec,
+    grid: &view_model::template::GridSpec,
     selection: &'a Selection,
     ctx: &RenderCtx<'a>,
     store: &'a EntryStore,

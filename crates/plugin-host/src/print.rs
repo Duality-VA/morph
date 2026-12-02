@@ -9,7 +9,11 @@ use std::collections::BTreeMap;
 use view_model::action::{Action, ActionKey, ActionValue};
 use view_model::field::FieldRef;
 use view_model::node::{SelectOption, ViewNode};
-use view_model::template::{ColumnSpec, GridSpec, Group, SortSpec, TableSpec};
+use view_model::rules::{CellRule, Condition, Literal, RuleEffect, RuleTest};
+use view_model::template::{
+    CardBadge, CardField, CardImage, CardsSpec, ColumnFormat, ColumnSpec, GridSpec, Group, GroupBy,
+    SortSpec, SummaryItem, TableSpec,
+};
 use view_model::tokens::Space;
 
 use crate::convert::source::{KeyShape, OwnedSource, Source};
@@ -168,6 +172,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
         ViewNode::Table(spec) => table_spec_source("table", spec),
         ViewNode::Tree(spec) => table_spec_source("tree", spec),
         ViewNode::Grid(spec) => grid_spec_source(spec),
+        ViewNode::Cards(spec) => cards_spec_source(spec),
         _ => OwnedSource::table().with("type", OwnedSource::string("divider")),
     }
 }
@@ -211,57 +216,269 @@ fn options_source(options: &[SelectOption]) -> OwnedSource {
 }
 
 fn table_spec_source(element_type: &str, spec: &TableSpec) -> OwnedSource {
-    let table = OwnedSource::table()
+    let mut table = OwnedSource::table()
         .with("type", OwnedSource::string(element_type))
         .with("columns", columns_source(&spec.columns))
         .with("folders_first", OwnedSource::boolean(spec.folders_first));
-    let table = match &spec.sort {
-        Some(sort) => table.with("sort", sort_source(sort)),
-        None => table,
-    };
-    match &spec.groups {
-        Some(groups) => table.with("groups", groups_source(groups)),
-        None => table,
+    if let Some(sort) = &spec.sort {
+        table = table.with("sort", sort_source(sort));
     }
+    if let Some(groups) = &spec.groups {
+        table = table.with("groups", groups_source(groups));
+    }
+    if let Some(group_by) = &spec.group_by {
+        table = table.with("group_by", group_by_source(group_by));
+    }
+    if !spec.summary.is_empty() {
+        table = table.with("summary", summary_source(&spec.summary));
+    }
+    table
 }
 
 fn grid_spec_source(spec: &GridSpec) -> OwnedSource {
-    let table = OwnedSource::table()
+    let mut table = OwnedSource::table()
         .with("type", OwnedSource::string("grid"))
         .with("title", OwnedSource::string(&field_text(&spec.title)))
         .with("tile", OwnedSource::string(spec.tile.as_str()))
         .with("folders_first", OwnedSource::boolean(spec.folders_first));
-    let table = match &spec.subtitle {
-        Some(field) => table.with("subtitle", OwnedSource::string(&field_text(field))),
-        None => table,
-    };
-    let table = match &spec.badges {
-        Some(field) => table.with("badges", OwnedSource::string(&field_text(field))),
-        None => table,
-    };
-    let table = match &spec.sort {
-        Some(sort) => table.with("sort", sort_source(sort)),
-        None => table,
-    };
-    match &spec.groups {
-        Some(groups) => table.with("groups", groups_source(groups)),
-        None => table,
+    if let Some(field) = &spec.subtitle {
+        table = table.with("subtitle", OwnedSource::string(&field_text(field)));
     }
+    if let Some(field) = &spec.badges {
+        table = table.with("badges", OwnedSource::string(&field_text(field)));
+    }
+    if let Some(sort) = &spec.sort {
+        table = table.with("sort", sort_source(sort));
+    }
+    if let Some(groups) = &spec.groups {
+        table = table.with("groups", groups_source(groups));
+    }
+    if let Some(group_by) = &spec.group_by {
+        table = table.with("group_by", group_by_source(group_by));
+    }
+    if !spec.summary.is_empty() {
+        table = table.with("summary", summary_source(&spec.summary));
+    }
+    table
+}
+
+fn cards_spec_source(spec: &CardsSpec) -> OwnedSource {
+    let mut table = OwnedSource::table()
+        .with("type", OwnedSource::string("cards"))
+        .with("title", OwnedSource::string(&field_text(&spec.title)))
+        .with("tile", OwnedSource::string(spec.tile.as_str()))
+        .with("folders_first", OwnedSource::boolean(spec.folders_first));
+    if let Some(field) = &spec.subtitle {
+        table = table.with("subtitle", OwnedSource::string(&field_text(field)));
+    }
+    if !spec.fields.is_empty() {
+        table = table.with("fields", card_fields_source(&spec.fields));
+    }
+    if let Some(badge) = &spec.badge {
+        table = table.with("badge", card_badge_source(badge));
+    }
+    if let Some(image) = &spec.image {
+        table = table.with("image", card_image_source(image));
+    }
+    if let Some(sort) = &spec.sort {
+        table = table.with("sort", sort_source(sort));
+    }
+    if let Some(group_by) = &spec.group_by {
+        table = table.with("group_by", group_by_source(group_by));
+    }
+    if let Some(groups) = &spec.groups {
+        table = table.with("groups", groups_source(groups));
+    }
+    if !spec.summary.is_empty() {
+        table = table.with("summary", summary_source(&spec.summary));
+    }
+    table
 }
 
 fn columns_source(columns: &[ColumnSpec]) -> OwnedSource {
     let mut table = OwnedSource::table();
     for (index, column) in columns.iter().enumerate() {
         let mut column_table = OwnedSource::table()
-            .with("field", OwnedSource::string(&field_text(&column.field)))
             .with("width", OwnedSource::integer(i64::from(column.width.get())))
             .with("align", OwnedSource::string(column.align.as_str()));
         if let Some(label) = &column.label {
             column_table = column_table.with("label", OwnedSource::string(label));
         }
+        match (&column.field, &column.computed) {
+            (FieldRef::Computed(key), Some(computed)) => {
+                column_table = column_table
+                    .with("key", OwnedSource::string(key.as_str()))
+                    .with("from", OwnedSource::string(&field_text(&computed.from)));
+                if !computed.default.is_empty() {
+                    column_table = effect_source(column_table, &computed.default);
+                }
+            }
+            (field, _) => {
+                column_table = column_table.with("field", OwnedSource::string(&field_text(field)));
+            }
+        }
+        if let Some(format) = &column.format {
+            column_table = format_source(column_table, format);
+        }
+        if !column.rules.is_empty() {
+            column_table = column_table.with("rules", rules_source(&column.rules));
+        }
+        if !column.visible {
+            column_table = column_table.with("visible", OwnedSource::boolean(false));
+        }
+        if column.folders == view_model::template::FolderCell::Count {
+            column_table = column_table.with("folders", OwnedSource::string("count"));
+        }
         table = table.with_index(index as i64 + 1, column_table);
     }
     table
+}
+
+fn format_source(table: OwnedSource, format: &ColumnFormat) -> OwnedSource {
+    match format {
+        ColumnFormat::Text => table.with("format", OwnedSource::string("text")),
+        ColumnFormat::Size => table.with("format", OwnedSource::string("size")),
+        ColumnFormat::Count => table.with("format", OwnedSource::string("count")),
+        ColumnFormat::Date => table.with("format", OwnedSource::string("date")),
+        ColumnFormat::Relative => table.with("format", OwnedSource::string("relative")),
+        ColumnFormat::Number { decimals } => table
+            .with("format", OwnedSource::string("number"))
+            .with("decimals", OwnedSource::integer(i64::from(*decimals))),
+        ColumnFormat::Money { currency } => match currency {
+            Some(currency) => table
+                .with("format", OwnedSource::string("money"))
+                .with("currency", OwnedSource::string(currency.as_str())),
+            None => table.with("format", OwnedSource::string("money")),
+        },
+        ColumnFormat::Percent => table.with("format", OwnedSource::string("percent")),
+    }
+}
+
+fn rules_source(rules: &[CellRule]) -> OwnedSource {
+    let mut table = OwnedSource::table();
+    for (index, rule) in rules.iter().enumerate() {
+        let rule_table = effect_source(
+            rule_test_source(OwnedSource::table(), &rule.test),
+            &rule.effect,
+        );
+        table = table.with_index(index as i64 + 1, rule_table);
+    }
+    table
+}
+
+fn rule_test_source(table: OwnedSource, test: &RuleTest) -> OwnedSource {
+    let table = match &test.field {
+        Some(field) => table.with("field", OwnedSource::string(&field_text(field))),
+        None => table,
+    };
+    condition_source(table, &test.condition)
+}
+
+fn condition_source(table: OwnedSource, condition: &Condition) -> OwnedSource {
+    match condition {
+        Condition::Equals(literal) => table.with("equals", literal_source(literal)),
+        Condition::OneOf(literals) => {
+            let mut values = OwnedSource::table();
+            for (index, literal) in literals.iter().enumerate() {
+                values = values.with_index(index as i64 + 1, literal_source(literal));
+            }
+            table.with("one_of", values)
+        }
+        Condition::Lt(number) => table.with("lt", OwnedSource::number(number.get())),
+        Condition::Lte(number) => table.with("lte", OwnedSource::number(number.get())),
+        Condition::Gt(number) => table.with("gt", OwnedSource::number(number.get())),
+        Condition::Gte(number) => table.with("gte", OwnedSource::number(number.get())),
+        Condition::BeforeNow(want) => table.with("before_now", OwnedSource::boolean(*want)),
+        Condition::AfterNow(want) => table.with("after_now", OwnedSource::boolean(*want)),
+        Condition::Empty(want) => table.with("empty", OwnedSource::boolean(*want)),
+        Condition::Contains(text) => table.with("contains", OwnedSource::string(text)),
+    }
+}
+
+fn literal_source(literal: &Literal) -> OwnedSource {
+    match literal {
+        Literal::Text(text) => OwnedSource::string(text),
+        Literal::Number(number) => OwnedSource::number(number.get()),
+        Literal::Bool(value) => OwnedSource::boolean(*value),
+    }
+}
+
+fn effect_source(table: OwnedSource, effect: &RuleEffect) -> OwnedSource {
+    let mut table = table;
+    if let Some(tone) = effect.tone {
+        table = table.with("tone", OwnedSource::string(tone.as_str()));
+    }
+    if effect.badge {
+        table = table.with("badge", OwnedSource::boolean(true));
+    }
+    if let Some(text) = &effect.text {
+        table = table.with("text", OwnedSource::string(text));
+    }
+    table
+}
+
+fn group_by_source(group_by: &GroupBy) -> OwnedSource {
+    match group_by.bucket {
+        Some(bucket) => OwnedSource::table()
+            .with("field", OwnedSource::string(&field_text(&group_by.field)))
+            .with("bucket", OwnedSource::string(bucket.as_str())),
+        None => OwnedSource::string(&field_text(&group_by.field)),
+    }
+}
+
+fn summary_source(items: &[SummaryItem]) -> OwnedSource {
+    let mut table = OwnedSource::table();
+    for (index, item) in items.iter().enumerate() {
+        let mut item_table = OwnedSource::table()
+            .with("label", OwnedSource::string(&item.label))
+            .with("aggregate", OwnedSource::string(item.aggregate.as_str()));
+        if let Some(field) = &item.field {
+            item_table = item_table.with("field", OwnedSource::string(&field_text(field)));
+        }
+        if let Some(format) = &item.format {
+            item_table = format_source(item_table, format);
+        }
+        if let Some(filter) = &item.filter {
+            item_table = item_table.with("where", rule_test_source(OwnedSource::table(), filter));
+        }
+        table = table.with_index(index as i64 + 1, item_table);
+    }
+    table
+}
+
+fn card_fields_source(fields: &[CardField]) -> OwnedSource {
+    let mut table = OwnedSource::table();
+    for (index, field) in fields.iter().enumerate() {
+        let mut field_table =
+            OwnedSource::table().with("field", OwnedSource::string(&field_text(&field.field)));
+        if let Some(label) = &field.label {
+            field_table = field_table.with("label", OwnedSource::string(label));
+        }
+        if let Some(format) = &field.format {
+            field_table = format_source(field_table, format);
+        }
+        if !field.rules.is_empty() {
+            field_table = field_table.with("rules", rules_source(&field.rules));
+        }
+        table = table.with_index(index as i64 + 1, field_table);
+    }
+    table
+}
+
+fn card_badge_source(badge: &CardBadge) -> OwnedSource {
+    if badge.rules.is_empty() {
+        return OwnedSource::string(&field_text(&badge.field));
+    }
+    OwnedSource::table()
+        .with("field", OwnedSource::string(&field_text(&badge.field)))
+        .with("rules", rules_source(&badge.rules))
+}
+
+fn card_image_source(image: &CardImage) -> OwnedSource {
+    match image {
+        CardImage::Entry => OwnedSource::string("entry"),
+        CardImage::Field(field) => OwnedSource::string(&field_text(field)),
+    }
 }
 
 fn sort_source(sort: &SortSpec) -> OwnedSource {
@@ -582,6 +799,7 @@ mod tests {
                 summary: Vec::new(),
                 folders_first: true,
             }),
+            ViewNode::Cards(view_model::template::CardsSpec::default()),
         ];
 
         for node in nodes {
