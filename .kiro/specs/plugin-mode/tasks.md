@@ -695,7 +695,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Confirm that no source file of `hash_api.rs` or `zlib_api.rs` names a format that uses it (no `git`, `png`, `gzip` identifiers), in the domain-word check style of task 7.7.
     - _Requirements: 45.1, 46.2, 30.9_
 
-  - [ ] 4.25 Checkpoint CP4: Readers and byte building blocks
+  - [x] 4.25 Checkpoint CP4: Readers and byte building blocks
     - Exit test (design, CP4): the Reader totality and bounds property (Property 21), the Reader fixture tests for every Reader_Kind (43.4), the `hash` vector and cross-implementation property (Property 32), the `zlib` totality and round-trip properties (Properties 33 and 34), the API_Reference sync tests for `doc`, `hash` and `zlib`, and the `test_scraper` run against `bills/` through the Fake_Model. The bills steps of the Demo_Script are a manual run by the user against a real model, recorded in the Prompt_Checklist.
     - Run the quality gates: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `make test`, then `node tests/windows/windows-test.mjs test` and `node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-targets -- -D warnings` after pushing. Report the observed results.
     - Check that the README claims only what works at CP4.
