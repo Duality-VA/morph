@@ -5,6 +5,70 @@ use std::num::NonZeroU16;
 use crate::action::SessionId;
 use crate::field::FieldRef;
 
+/// The `format` of a column, a card field or a summary item (Requirement 20.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnFormat {
+    /// Plain text.
+    Text,
+    /// A byte count.
+    Size,
+    /// An integer count.
+    Count,
+    /// A calendar date.
+    Date,
+    /// A relative time.
+    Relative,
+    /// A number with at most `decimals` fraction digits.
+    Number {
+        /// 0 to 6.
+        decimals: u8,
+    },
+    /// An amount with two fraction digits and an optional ISO code.
+    Money {
+        /// The three-letter code.
+        currency: Option<Currency>,
+    },
+    /// A fraction shown as a percentage.
+    Percent,
+}
+
+impl ColumnFormat {
+    /// The format's Lua spelling.
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::Text => "text".to_owned(),
+            Self::Size => "size".to_owned(),
+            Self::Count => "count".to_owned(),
+            Self::Date => "date".to_owned(),
+            Self::Relative => "relative".to_owned(),
+            Self::Number { decimals } => format!("number({decimals})"),
+            Self::Money { currency } => match currency {
+                Some(currency) => format!("money({})", currency.as_str()),
+                None => "money".to_owned(),
+            },
+            Self::Percent => "percent".to_owned(),
+        }
+    }
+}
+
+/// Three uppercase ASCII letters, for example `EUR` (Requirement 20.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Currency([u8; 3]);
+
+impl Currency {
+    /// Validates a three-letter ISO code.
+    pub fn new(code: &str) -> Option<Self> {
+        let bytes = code.as_bytes();
+        (bytes.len() == 3 && bytes.iter().all(u8::is_ascii_uppercase))
+            .then(|| Self([bytes[0], bytes[1], bytes[2]]))
+    }
+
+    /// The code.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or("")
+    }
+}
+
 /// A table or tree template (`view.md` §6.2–§6.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableSpec {

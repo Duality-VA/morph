@@ -1,5 +1,162 @@
 //! Shared size, count, date and relative-time formatters.
 
+/// The largest numeric value a numeric format prints.
+pub const NUMERIC_LIMIT: f64 = 1e15;
+
+/// Formats one value for one format (Requirement 20.5).
+pub fn apply(format: &ColumnFormat, value: &CellValue<'_>, at: FormatTime<'_>) -> Formatted {
+    match format {
+        ColumnFormat::Text => Formatted::Text(plain(value, at.zone)),
+        ColumnFormat::Size => match value {
+            CellValue::Bytes(bytes) => Formatted::Text(size(*bytes)),
+            CellValue::Number(number) if *number >= 0.0 => Formatted::Text(size(*number as u64)),
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
+        ColumnFormat::Count => match value {
+            CellValue::Count(count) => Formatted::Text(match count.cut {
+                true => format!("{}+", group_digits(u64::from(count.n))),
+                false => group_digits(u64::from(count.n)),
+            }),
+            CellValue::Number(number)
+                if *number >= 0.0 && number.fract() == 0.0 && *number < NUMERIC_LIMIT =>
+            {
+                Formatted::Text(group_digits(*number as u64))
+            }
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
+        ColumnFormat::Date => match value {
+            CellValue::Time(time) => Formatted::Text(date(*time, at.zone)),
+            CellValue::Number(number) => Formatted::Text(date(*number as i64, at.zone)),
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
+        ColumnFormat::Relative => match value {
+            CellValue::Time(time) => Formatted::Text(relative(*time, at.now_ms)),
+            CellValue::Number(number) => Formatted::Text(relative(*number as i64, at.now_ms)),
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
+        ColumnFormat::Number { decimals } => match value.as_number() {
+            Some(value_number) => match number(value_number, *decimals) {
+                Some(text) => Formatted::Text(text),
+                None => Formatted::Misfit(plain(value, at.zone)),
+            },
+            None => Formatted::Misfit(plain(value, at.zone)),
+        },
+        ColumnFormat::Money { currency } => match value {
+            CellValue::Number(number) => match money(*number, *currency) {
+                Some(text) => Formatted::Text(text),
+                None => Formatted::Misfit(plain(value, at.zone)),
+            },
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
+        ColumnFormat::Percent => match value {
+            CellValue::Number(number) => match percent(*number) {
+                Some(text) => Formatted::Text(text),
+                None => Formatted::Misfit(plain(value, at.zone)),
+            },
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
+    }
+}
+
+/// The render time a format uses.
+#[derive(Clone, Copy)]
+pub struct FormatTime<'a> {
+    /// The zone for dates.
+    pub zone: &'a dyn ZoneOffsets,
+    /// The render time in epoch milliseconds.
+    pub now_ms: i64,
+}
+
+/// A formatted cell, or the plain text and the reason the format did not fit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Formatted {
+    /// The formatted text.
+    Text(String),
+    /// The plain text of a value the format does not accept.
+    Misfit(String),
+}
+
+/// `1,234.5`: grouped integer part, at most `decimals` fraction digits.
+pub fn number(value: f64, decimals: u8) -> Option<String> {
+    scale(value, decimals, false)
+}
+
+/// An amount with exactly two fraction digits and an optional code.
+pub fn money(value: f64, currency: Option<Currency>) -> Option<String> {
+    let text = scale(value, 2, true)?;
+    Some(match currency {
+        Some(currency) => format!("{text} {}", currency.as_str()),
+        None => text,
+    })
+}
+
+/// A fraction shown as a percentage with at most one fraction digit.
+pub fn percent(value: f64) -> Option<String> {
+    scale(value * 100.0, 1, false).map(|text| format!("{text}%"))
+}
+
+fn scale(value: f64, digits: u8, keep_trailing_zeros: bool) -> Option<String> {
+    if !value.is_finite() || value.abs() >= NUMERIC_LIMIT {
+        return None;
+    }
+    let factor = 10u128.pow(u32::from(digits));
+    let scaled = (value.abs() * factor as f64).round() as u128;
+    let integer = scaled / factor;
+    let fraction = scaled % factor;
+    let negative = value.is_sign_negative() && scaled != 0;
+    let mut text = group_digits(u64::try_from(integer).ok()?);
+    if digits > 0 && (keep_trailing_zeros || fraction != 0) {
+        let mut digits_text = format!("{fraction:0width$}", width = usize::from(digits));
+        if !keep_trailing_zeros {
+            while digits_text.ends_with('0') {
+                digits_text.pop();
+            }
+        }
+        text.push('.');
+        text.push_str(&digits_text);
+    }
+    if negative {
+        text.insert(0, '-');
+    }
+    Some(text)
+}
+
+/// Parses the output of the numeric formats back to the printed number.
+pub fn parse_grouped(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let text = text.strip_suffix('%').unwrap_or(text);
+    let text = text.strip_suffix('+').unwrap_or(text);
+    let token = text.split_whitespace().next()?;
+    let token = token.replace(',', "");
+    if token.is_empty() {
+        return None;
+    }
+    token.parse().ok()
+}
+
+fn plain(value: &CellValue<'_>, zone: &dyn ZoneOffsets) -> String {
+    match value {
+        CellValue::Text(text) => (*text).to_owned(),
+        CellValue::Number(number) => number_text(*number),
+        CellValue::Bool(value) => value.to_string(),
+        CellValue::Time(time) => date(*time, zone),
+        CellValue::List(items) => items.join(", "),
+        CellValue::Bytes(bytes) => bytes.to_string(),
+        CellValue::Count(count) => count.n.to_string(),
+    }
+}
+
+fn number_text(number: f64) -> String {
+    if number.is_finite() && number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
+        format!("{}", number as i64)
+    } else {
+        format!("{number}")
+    }
+}
+
+use crate::template::{ColumnFormat, Currency};
+use crate::value::CellValue;
+
 const UNITS: [(&str, u128); 6] = [
     ("kB", 1_000),
     ("MB", 1_000_000),
@@ -613,6 +770,60 @@ mod tests {
             let future = relative(now.saturating_add(high as i64), now);
             prop_assert!(past.ends_with(" ago"), "{past}");
             prop_assert!(future.starts_with("in "), "{future}");
+        }
+    }
+
+    #[test]
+    fn numeric_formats_round_half_away_from_zero() {
+        assert_eq!(number(1.25, 1).as_deref(), Some("1.3"));
+        assert_eq!(number(-1.25, 1).as_deref(), Some("-1.3"));
+        assert_eq!(number(-0.004, 2).as_deref(), Some("0"));
+        assert_eq!(number(-0.0, 2).as_deref(), Some("0"));
+        assert_eq!(
+            money(1234.5, Currency::new("EUR")).as_deref(),
+            Some("1,234.50 EUR")
+        );
+        assert_eq!(percent(0.125).as_deref(), Some("12.5%"));
+    }
+
+    #[test]
+    fn parse_grouped_reads_every_format() {
+        assert_eq!(parse_grouped("1,234.5"), Some(1234.5));
+        assert_eq!(parse_grouped("1,234.50 EUR"), Some(1234.5));
+        assert_eq!(parse_grouped("12.5%"), Some(12.5));
+        assert_eq!(parse_grouped("10,000+"), Some(10000.0));
+        assert_eq!(parse_grouped("-3"), Some(-3.0));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        // Feature: plugin-mode, Property 13: Numeric formats round-trip through `parse_grouped`
+        #[test]
+        fn number_and_money_round_trip(value in -1e14f64..1e14, decimals in 0u8..=6) {
+            let text = number(value, decimals).expect("inside the bound");
+            let parsed = parse_grouped(&text).expect("the output parses");
+            let tolerance = 0.5 * 10f64.powi(-i32::from(decimals)) + value.abs() * 1e-14 + 1e-9;
+            prop_assert!((parsed - value).abs() <= tolerance, "{value} -> {text} -> {parsed}");
+
+            let money_text = money(value, Some(Currency::new("USD").expect("code"))).expect("bound");
+            let money_parsed = parse_grouped(&money_text).expect("the output parses");
+            prop_assert!((money_parsed - value).abs() <= 0.005 + value.abs() * 1e-14 + 1e-9);
+        }
+
+        // Feature: plugin-mode, Property 13: Numeric formats round-trip through `parse_grouped`
+        #[test]
+        fn percent_round_trips(value in -1e12f64..1e12) {
+            let text = percent(value).expect("inside the bound");
+            let parsed = parse_grouped(&text).expect("the output parses");
+            prop_assert!((parsed - value * 100.0).abs() <= 0.05 + value.abs() * 1e-12, "{value} -> {text}");
+        }
+
+        // Feature: plugin-mode, Property 13: Numeric formats round-trip through `parse_grouped`
+        #[test]
+        fn values_outside_the_bound_do_not_format(value in prop_oneof![1e15f64..1e300, -1e300f64..-1e15]) {
+            prop_assert!(number(value, 2).is_none());
+            prop_assert!(money(value, None).is_none());
         }
     }
 }

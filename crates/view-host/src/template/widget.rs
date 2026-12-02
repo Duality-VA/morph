@@ -497,6 +497,8 @@ fn field_label(field: &FieldRef) -> String {
         FieldRef::Created => "Created".to_owned(),
         FieldRef::Kind => "Kind".to_owned(),
         FieldRef::Ext => "Ext".to_owned(),
+        FieldRef::ChildCount => "Items".to_owned(),
+        FieldRef::Computed(name) => name.as_str().to_owned(),
         FieldRef::Scraped(name) => name.as_str().to_owned(),
     }
 }

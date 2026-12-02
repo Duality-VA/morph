@@ -70,6 +70,7 @@ fn has_value(entry: &StoreEntry, field: &FieldRef) -> bool {
         FieldRef::Size => entry.size.is_some(),
         FieldRef::Modified => entry.modified.is_some(),
         FieldRef::Created => entry.created.is_some(),
+        FieldRef::ChildCount | FieldRef::Computed(_) => false,
         FieldRef::Scraped(name) => entry.fields.contains_key(name),
     }
 }
@@ -84,6 +85,7 @@ fn value_cmp(left: &StoreEntry, right: &StoreEntry, field: &FieldRef) -> Orderin
             natural::cmp_chars(KindLabel::of(left).chars(), KindLabel::of(right).chars())
         }
         FieldRef::Ext => natural::cmp(&left.ext, &right.ext),
+        FieldRef::ChildCount | FieldRef::Computed(_) => Ordering::Equal,
         FieldRef::Scraped(name) => match (left.fields.get(name), right.fields.get(name)) {
             (Some(left), Some(right)) => field_value_cmp(left, right),
             _ => Ordering::Equal,

@@ -18,6 +18,10 @@ pub enum FieldRef {
     Kind,
     /// The entry's extension.
     Ext,
+    /// The folder's item count.
+    ChildCount,
+    /// A computed column's value.
+    Computed(FieldName),
     /// A field scraped by a plugin.
     Scraped(FieldName),
 }
@@ -31,6 +35,8 @@ impl fmt::Display for FieldRef {
             Self::Created => formatter.write_str("created"),
             Self::Kind => formatter.write_str("kind"),
             Self::Ext => formatter.write_str("ext"),
+            Self::ChildCount => formatter.write_str("child_count"),
+            Self::Computed(name) => write!(formatter, "computed.{}", name.as_str()),
             Self::Scraped(name) => write!(formatter, "fields.{}", name.as_str()),
         }
     }
@@ -47,7 +53,15 @@ impl FromStr for FieldRef {
             "created" => Ok(Self::Created),
             "kind" => Ok(Self::Kind),
             "ext" => Ok(Self::Ext),
+            "child_count" => Ok(Self::ChildCount),
             _ => {
+                if let Some(name) = input.strip_prefix("computed.") {
+                    return FieldName::new(name)
+                        .map(Self::Computed)
+                        .map_err(|_| FieldRefError {
+                            input: input.to_owned(),
+                        });
+                }
                 let Some(name) = input.strip_prefix("fields.") else {
                     return Err(FieldRefError {
                         input: input.to_owned(),
@@ -173,6 +187,8 @@ mod tests {
             Just(FieldRef::Created),
             Just(FieldRef::Kind),
             Just(FieldRef::Ext),
+            Just(FieldRef::ChildCount),
+            field_name_strategy().prop_map(FieldRef::Computed),
             field_name_strategy().prop_map(FieldRef::Scraped),
         ]
     }

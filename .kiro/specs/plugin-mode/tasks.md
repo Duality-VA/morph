@@ -396,22 +396,22 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
 
 - [ ] 3. F3: View API upgrades (CP3)
 
-  - [ ] 3.1 [Backend] Add `CellValue`, `ChildCount` and the new field references
+  - [x] 3.1 [Backend] Add `CellValue`, `ChildCount` and the new field references
     - `crates/view-model/src/value.rs`: `pub enum CellValue<'a> { Text, Number, Bool, Time, List, Bytes, Count(ChildCount) }` with `as_number()`; `pub struct ChildCount { n: u32, cut: bool }`.
     - `crates/view-model/src/field.rs`: `FieldRef::ChildCount` (`child_count`) and `FieldRef::Computed(FieldName)` (`computed.<key>`) in `FromStr` and `Display`; extend the existing round-trip property in `field.rs` with both variants. A scraped `fields.child_count` keeps its meaning.
     - _Requirements: 22.1, 23.1_
 
-  - [ ] 3.2 [Backend] Implement the column formats
+  - [x] 3.2 [Backend] Implement the column formats
     - `crates/view-model/src/template.rs`: `pub enum ColumnFormat { Text, Size, Count, Date, Relative, Number { decimals: u8 }, Money { currency: Option<Currency> }, Percent }` and `pub struct Currency([u8; 3])` with `new` and `as_str`.
     - `crates/view-model/src/format.rs`: `number(value, decimals) -> Option<String>`, `money(value, currency) -> Option<String>`, `percent(value) -> Option<String>` (round half away from zero through `u128`, never `-0`, `None` at |x| ≥ 1e15), `parse_grouped(text) -> Option<f64>`, `apply(format, value, at: FormatTime) -> Formatted { Text, Misfit }` with the accept table of the design, `FormatTime { zone, now_ms }`.
     - _Requirements: 20.1, 20.3, 20.4, 20.5_
 
-  - [ ] 3.3 [Backend] Write the property test for numeric formats
+  - [x] 3.3 [Backend] Write the property test for numeric formats
     - **Property 13: Numeric formats round-trip through `parse_grouped`**
     - In `crates/view-model/src/format.rs`.
     - **Validates: Requirements 20.3, 20.4, 20.7**
 
-  - [ ] 3.4 [Backend] Implement Cell_Rules and the first-match evaluator
+  - [x] 3.4 [Backend] Implement Cell_Rules and the first-match evaluator
     - New `crates/view-model/src/rules.rs`: `CellRule { test, effect }`, `RuleTest { field: Option<FieldRef>, condition }`, `Condition { Equals, OneOf, Lt, Lte, Gt, Gte, BeforeNow, AfterNow, Empty, Contains }`, `Literal`, `Num` (finite, `-0.0` stored as `0.0`, compared by bits), `RuleEffect { tone, badge, text }`, `pub fn holds(condition, value: Option<&CellValue>, now_ms) -> bool` with the semantics table of the design (a type misfit never matches; missing matches only `empty = true`), `pub fn first_match(rules, value_of, now_ms) -> Option<usize>`.
     - _Requirements: 21.1, 21.2, 21.3_
 
@@ -422,11 +422,11 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `view-host`: add `TemplateKind::Cards` and map `ViewNode::Cards` in `template/mod.rs`; every widget-side match draws cards with the existing grid tile, marked `// UI: task 3.27`. The shipped goldens still compare byte-equal.
     - _Requirements: 21.4, 22.2, 22.4, 23.5, 24.1, 25.1, 26.1, 26.2, 26.3, 26.4, 27.1_
 
-  - [ ] 3.6 [Backend] Implement host-built grouping
+  - [x] 3.6 [Backend] Implement host-built grouping
     - `crates/view-model/src/group.rs`: `GroupKey { Text, Number, Bool, Time }`, `pub fn bucket(displayed, key_of, title_of) -> (Vec<ResolvedGroup>, bool)` with ascending key order (text by `natural::cmp`), members in Display_Order, a trailing `Other` group, and `MAX_GROUPS = 200` with later keys joining `Other`.
     - _Requirements: 22.2_
 
-  - [ ] 3.7 [Backend] Write the property test for grouping
+  - [x] 3.7 [Backend] Write the property test for grouping
     - **Property 16: Grouping places every entry in exactly one group, within the cap**
     - In `crates/view-model/src/group.rs`.
     - **Validates: Requirements 22.2**

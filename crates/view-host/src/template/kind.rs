@@ -137,6 +137,7 @@ pub fn cell_text(entry: &StoreEntry, field: &FieldRef, zone: &dyn ZoneOffsets) -
                 CellContent::Text(entry.ext.clone())
             }
         }
+        FieldRef::ChildCount | FieldRef::Computed(_) => CellContent::Empty,
         FieldRef::Scraped(name) => match entry.fields.get(name) {
             None => CellContent::Empty,
             Some(FieldValue::Text(text)) => CellContent::Text(text.clone()),

@@ -7,6 +7,47 @@
 
 use crate::field::FieldName;
 
+/// One value a template cell can show, borrowed from the entry or the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CellValue<'a> {
+    /// Text.
+    Text(&'a str),
+    /// A finite or infinite number.
+    Number(f64),
+    /// A boolean.
+    Bool(bool),
+    /// Unix epoch milliseconds.
+    Time(i64),
+    /// A list of strings.
+    List(&'a [String]),
+    /// A byte count.
+    Bytes(u64),
+    /// A folder entry count.
+    Count(ChildCount),
+}
+
+impl CellValue<'_> {
+    /// The numeric view of the value, when it has one.
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Bytes(bytes) => Some(*bytes as f64),
+            Self::Count(count) => Some(f64::from(count.n)),
+            Self::Time(time) => Some(*time as f64),
+            _ => None,
+        }
+    }
+}
+
+/// A folder's item count, and whether it was cut at the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChildCount {
+    /// The number of children, capped.
+    pub n: u32,
+    /// Whether more children exist than `n` reports.
+    pub cut: bool,
+}
+
 /// One validated scraped value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {

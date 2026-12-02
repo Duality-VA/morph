@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7f9a8f7858ff525e9c28c8fac6611883939d6b9c7ec4840e27beaf2dee92beb3 # shrinks to bytes = 1000
+cc d909b755d91ff0fe9a8358eeeac08382b89c5b59aa51e47e375394930ac685cd # shrinks to value = -430086261764.9115
+cc a4ae56c0b120ad183b1e0d7fb699f89639242a23bc6185e24ea253667a559feb # shrinks to value = 69698744758624.58, decimals = 5

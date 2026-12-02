@@ -10,6 +10,76 @@ use std::collections::HashSet;
 use crate::action::SessionId;
 use crate::template::Group;
 
+/// The most groups a template shows before the rest join `Other`.
+pub const MAX_GROUPS: usize = 200;
+
+/// The key one entry contributes to a host-built grouping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupKey {
+    /// A text key, ordered naturally.
+    Text(String),
+    /// A finite number key.
+    Number(crate::rules::Num),
+    /// A boolean key.
+    Bool(bool),
+    /// A time key in epoch milliseconds.
+    Time(i64),
+}
+
+/// Builds ascending groups from the displayed ids.
+///
+/// `key_of` returns each entry's key and title; `None` leaves the entry for the
+/// trailing `Other` group. Later keys beyond [`MAX_GROUPS`] also join `Other`.
+pub fn bucket(
+    displayed: &[SessionId],
+    mut key_of: impl FnMut(&SessionId) -> Option<(GroupKey, String)>,
+) -> (Vec<ResolvedGroup>, bool) {
+    let mut buckets: Vec<(GroupKey, String, Vec<SessionId>)> = Vec::new();
+    let mut other = Vec::new();
+    for id in displayed {
+        match key_of(id) {
+            Some((key, title)) => {
+                if let Some(bucket) = buckets.iter_mut().find(|bucket| bucket.0 == key) {
+                    bucket.2.push(id.clone());
+                } else {
+                    buckets.push((key, title, vec![id.clone()]));
+                }
+            }
+            None => other.push(id.clone()),
+        }
+    }
+    buckets.sort_by(|left, right| compare_keys(&left.0, &right.0).then(left.1.cmp(&right.1)));
+    let mut cut = false;
+    if buckets.len() > MAX_GROUPS {
+        cut = true;
+        let extra = buckets.split_off(MAX_GROUPS);
+        for (_, _, ids) in extra {
+            other.extend(ids);
+        }
+    }
+    let mut resolved: Vec<ResolvedGroup> = buckets
+        .into_iter()
+        .map(|(_, title, ids)| ResolvedGroup { title, ids })
+        .collect();
+    if !other.is_empty() {
+        resolved.push(ResolvedGroup {
+            title: "Other".to_owned(),
+            ids: other,
+        });
+    }
+    (resolved, cut)
+}
+
+fn compare_keys(left: &GroupKey, right: &GroupKey) -> std::cmp::Ordering {
+    match (left, right) {
+        (GroupKey::Text(left), GroupKey::Text(right)) => crate::natural::cmp(left, right),
+        (GroupKey::Number(left), GroupKey::Number(right)) => left.get().total_cmp(&right.get()),
+        (GroupKey::Bool(left), GroupKey::Bool(right)) => left.cmp(right),
+        (GroupKey::Time(left), GroupKey::Time(right)) => left.cmp(right),
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
 /// One group the template shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedGroup {
@@ -90,7 +160,6 @@ pub fn resolve(displayed: &[SessionId], groups: &[Group]) -> (Vec<ResolvedGroup>
 mod tests {
     use super::*;
     use proptest::prelude::*;
-
     fn id(name: &str) -> SessionId {
         SessionId::new(name)
     }
@@ -271,6 +340,35 @@ mod tests {
                     .filter(|candidate| *candidate == id)
                     .count();
                 prop_assert_eq!(occurrences > 1, duplicate_ids.contains(id));
+            }
+        }
+
+        // Feature: plugin-mode, Property 16: Grouping places every entry in exactly one group, within the cap
+        #[test]
+        fn host_groups_place_every_entry_once(
+            keys in prop::collection::vec(prop::option::of(0u32..300), 0..300),
+        ) {
+            let displayed: Vec<SessionId> = (0..keys.len())
+                .map(|index| SessionId::new(format!("entry-{index}")))
+                .collect();
+            let (groups, cut) = bucket(&displayed, |id| {
+                let index: usize = id.as_str().trim_start_matches("entry-").parse().ok()?;
+                let key = keys.get(index).copied().flatten()?;
+                Some((GroupKey::Number(crate::rules::Num::new(f64::from(key))?), key.to_string()))
+            });
+            prop_assert!(groups.len() <= MAX_GROUPS + 1);
+            prop_assert_eq!(cut, keys.iter().flatten().count() > 0 && groups.len() == MAX_GROUPS + 1 && keys.iter().flatten().map(|key| *key).collect::<std::collections::BTreeSet<_>>().len() > MAX_GROUPS);
+            let mut seen = std::collections::HashSet::new();
+            for group in &groups {
+                for id in &group.ids {
+                    prop_assert!(seen.insert(id.clone()), "an id appears twice");
+                }
+            }
+            for id in &displayed {
+                let index: usize = id.as_str().trim_start_matches("entry-").parse().expect("index");
+                if keys.get(index).copied().flatten().is_some() {
+                    prop_assert!(seen.contains(id), "a keyed entry is missing");
+                }
             }
         }
     }
