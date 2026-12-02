@@ -515,7 +515,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - New goldens for the Starters and for each example, one per template kind.
     - _Requirements: 2.4, 8.4, 8.7, 20.1, 23.6, 24.1_
 
-  - [ ] 3.24 [Backend] Move the end-to-end scenario to its exact form
+  - [x] 3.24 [Backend] Move the end-to-end scenario to its exact form
     - `plugin_project_add_column_count_save`: Turn 2 becomes one patch that sets `{ field = "size", folders = "count" }` and adds an `Items` column on `child_count`; Turns 1 and 3 and the assertions stay.
     - Confirm the shipped goldens (`default-explorer-details`, `-icons`, `-tree`, `notes-cards-by-tag`, `notes-cards-no-grouping`) and `tests/golden/view.json` pass without `MORPH_UPDATE_GOLDEN`, and that the default explorer starts no Child_Count.
     - _Requirements: 23.2, 27.2, 43.2_
