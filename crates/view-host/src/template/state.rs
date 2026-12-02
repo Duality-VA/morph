@@ -885,6 +885,7 @@ mod tests {
             label: None,
             width: NonZeroU16::new(1).expect("one"),
             align: view_model::template::ColumnAlign::End,
+            ..ColumnSpec::default()
         }];
         let config = table_config(&columns, None, None);
         let mut store = FixtureStore::store(vec![FixtureStore::file("a", "a")]);
@@ -1123,6 +1124,7 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: true,
+            ..GridSpec::default()
         }
     }
 

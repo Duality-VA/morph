@@ -183,6 +183,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             tone,
             border,
             child,
+            ..
         } => container(node(cx, child, index))
             .padding(padding_of(*padding))
             .style(theme::container_tone(cx.palette, *tone, *border))
@@ -191,6 +192,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             id: _,
             direction,
             child,
+            ..
         } => {
             let scroll_direction = match direction {
                 ScrollDirection::Vertical => Direction::Vertical(scrollable::Scrollbar::default()),
@@ -270,6 +272,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             tone,
             weight,
             wrap,
+            ..
         } => {
             let mut widget = text(value.as_str())
                 .size(px(cx, *size))
@@ -306,6 +309,7 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             icon: icon_name,
             style,
             on_press,
+            ..
         } => {
             let icon_slot: Element<'a, M> = match icon_name {
                 Some(name) => {

@@ -156,6 +156,7 @@ mod tests {
             id,
             direction: view_model::node::ScrollDirection::Vertical,
             child: Box::new(child),
+            size: Default::default(),
         }
     }
 
@@ -165,6 +166,7 @@ mod tests {
             align: Align::Start,
             padding: None,
             children,
+            ..Layout::default()
         })
     }
 
@@ -175,6 +177,7 @@ mod tests {
             tone: Tone::Default,
             weight: Weight::Regular,
             wrap: false,
+            sizing: Default::default(),
         }
     }
 

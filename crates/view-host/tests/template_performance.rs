@@ -90,6 +90,7 @@ fn scroll_frame_10000_under_budget() {
         sort: None,
         groups: None,
         folders_first: true,
+        ..GridSpec::default()
     };
     let sort = SortSpec {
         by: FieldRef::Name,

@@ -255,6 +255,7 @@ fn normalise_columns(columns: &[ColumnSpec]) -> (Vec<ColumnSpec>, Vec<RenderNote
                 label: None,
                 width: std::num::NonZeroU16::new(3).expect("three is non-zero"),
                 align: ColumnAlign::Start,
+                ..ColumnSpec::default()
             },
         );
         notes.push(RenderNote {
@@ -323,6 +324,7 @@ mod tests {
             label: None,
             width: std::num::NonZeroU16::new(1).expect("one"),
             align: ColumnAlign::End,
+            ..ColumnSpec::default()
         }];
         let order = build(&store, &table);
         assert_eq!(order.columns[0].field, FieldRef::Name);

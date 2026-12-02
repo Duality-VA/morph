@@ -139,6 +139,7 @@ fn text(value: &str, tone: Tone) -> ViewNode {
         tone,
         weight: Weight::Regular,
         wrap: false,
+        sizing: Default::default(),
     }
 }
 
@@ -165,17 +166,24 @@ fn fake_definition(status: &str) -> ViewNode {
                         size: TextSize::Md,
                     },
                 ],
+                ..Layout::default()
             }),
             ViewNode::Container {
                 padding: Some(view_model::tokens::Space::Sm),
                 tone: view_model::tokens::SurfaceTone::Raised,
                 border: true,
                 child: Box::new(text(status, Tone::Default)),
+                size: Default::default(),
+                align_x: None,
+                align_y: None,
+                max_width: None,
+                radius: Default::default(),
             },
             ViewNode::Scrollable {
                 id: Some(id("demo-scroll")),
                 direction: ScrollDirection::Vertical,
                 child: Box::new(column_of_rows()),
+                size: Default::default(),
             },
             ViewNode::Divider,
             ViewNode::Progress {
@@ -192,20 +200,24 @@ fn fake_definition(status: &str) -> ViewNode {
                         icon: Some(view_model::icon::IconName::Check),
                         style: ButtonStyle::Primary,
                         on_press: Some(action("demo.open")),
+                        size: Default::default(),
                     },
                     ViewNode::Button {
                         label: Some("Secondary".to_owned()),
                         icon: None,
                         style: ButtonStyle::Secondary,
                         on_press: Some(action("demo.secondary")),
+                        size: Default::default(),
                     },
                     ViewNode::Button {
                         label: Some("Ghost".to_owned()),
                         icon: None,
                         style: ButtonStyle::Ghost,
                         on_press: Some(action("demo.ghost")),
+                        size: Default::default(),
                     },
                 ],
+                ..Layout::default()
             }),
             ViewNode::Input {
                 id: id("demo-input"),
@@ -240,8 +252,10 @@ fn fake_definition(status: &str) -> ViewNode {
                 sort: None,
                 groups: None,
                 folders_first: true,
+                ..TableSpec::default()
             }),
         ],
+        ..Layout::default()
     })
 }
 
@@ -253,6 +267,7 @@ fn column_of_rows() -> ViewNode {
         children: (0..12)
             .map(|index| text(&format!("Scrolled row {index}"), Tone::Muted))
             .collect(),
+        ..Layout::default()
     })
 }
 
@@ -439,6 +454,7 @@ impl Example {
             sort: None,
             groups: groups.clone(),
             folders_first: true,
+            ..TableSpec::default()
         };
 
         match self.template_kind {
@@ -451,6 +467,8 @@ impl Example {
                 tile: TileSize::Md,
                 sort: None,
                 groups,
+                group_by: None,
+                summary: Vec::new(),
                 folders_first: true,
             }),
         }

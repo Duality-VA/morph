@@ -70,7 +70,7 @@ impl Currency {
 }
 
 /// A table or tree template (`view.md` §6.2–§6.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TableSpec {
     /// The visible columns.
     pub columns: Vec<ColumnSpec>,
@@ -78,6 +78,10 @@ pub struct TableSpec {
     pub sort: Option<SortSpec>,
     /// Optional groups.
     pub groups: Option<Vec<Group>>,
+    /// A host-built grouping.
+    pub group_by: Option<GroupBy>,
+    /// The summary items.
+    pub summary: Vec<SummaryItem>,
     /// Whether folders sort before files.
     pub folders_first: bool,
 }
@@ -95,12 +99,11 @@ impl TableSpec {
 }
 
 fn column(field: FieldRef, width: u16, align: ColumnAlign) -> ColumnSpec {
-    ColumnSpec {
+    ColumnSpec::of(
         field,
-        label: None,
-        width: NonZeroU16::new(width).expect("default column widths are non-zero"),
+        NonZeroU16::new(width).expect("default column widths are non-zero"),
         align,
-    }
+    )
 }
 
 /// One table column.
@@ -114,6 +117,71 @@ pub struct ColumnSpec {
     pub width: NonZeroU16,
     /// How the cell content is aligned.
     pub align: ColumnAlign,
+    /// The column's format, or its field's default.
+    pub format: Option<ColumnFormat>,
+    /// Cell rules, at most 8.
+    pub rules: Vec<crate::rules::CellRule>,
+    /// Whether the column is drawn.
+    pub visible: bool,
+    /// How a folder's cell is shown on a `size` column.
+    pub folders: FolderCell,
+    /// The computed-column definition.
+    pub computed: Option<ComputedSpec>,
+}
+
+impl ColumnSpec {
+    /// A plain field column with every F3 property at its default.
+    pub fn of(field: FieldRef, width: NonZeroU16, align: ColumnAlign) -> Self {
+        Self {
+            field,
+            label: None,
+            width,
+            align,
+            format: None,
+            rules: Vec::new(),
+            visible: true,
+            folders: FolderCell::Default,
+            computed: None,
+        }
+    }
+}
+
+impl Default for ColumnSpec {
+    fn default() -> Self {
+        Self::of(
+            FieldRef::Name,
+            NonZeroU16::new(1).expect("one is non-zero"),
+            ColumnAlign::Start,
+        )
+    }
+}
+
+/// How a folder's cell is shown on a `size` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderCell {
+    /// The default: empty for a folder.
+    #[default]
+    Default,
+    /// The folder's item count.
+    Count,
+}
+
+/// A computed column's source and default effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputedSpec {
+    /// The field the rules read.
+    pub from: FieldRef,
+    /// The effect shown when no rule matches.
+    pub default: crate::rules::RuleEffect,
+}
+
+impl Default for ComputedSpec {
+    fn default() -> Self {
+        Self {
+            from: FieldRef::Name,
+            default: crate::rules::RuleEffect::default(),
+        }
+    }
 }
 
 /// How a column aligns its content.
@@ -188,6 +256,190 @@ impl SortDir {
 }
 
 /// A grid template (`view.md` §6.4).
+/// A host-built grouping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupBy {
+    /// The field that names each group.
+    pub field: FieldRef,
+    /// The bucket of a time or text field.
+    pub bucket: Option<Bucket>,
+}
+
+/// How a `group_by` value is bucketed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bucket {
+    /// The calendar month.
+    Month,
+    /// The calendar year.
+    Year,
+    /// The first character, uppercased.
+    FirstLetter,
+}
+
+impl Bucket {
+    /// The bucket's Lua spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Month => "month",
+            Self::Year => "year",
+            Self::FirstLetter => "first_letter",
+        }
+    }
+
+    /// The bucket a spelling names.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "month" => Some(Self::Month),
+            "year" => Some(Self::Year),
+            "first_letter" => Some(Self::FirstLetter),
+            _ => None,
+        }
+    }
+}
+
+/// One summary item of a template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryItem {
+    /// The label shown before the value, at most 64 bytes.
+    pub label: String,
+    /// What the item aggregates.
+    pub aggregate: Aggregate,
+    /// The field aggregated; required for everything but `count`.
+    pub field: Option<FieldRef>,
+    /// The format of the value.
+    pub format: Option<ColumnFormat>,
+    /// The test that decides which entries contribute.
+    pub filter: Option<crate::rules::RuleTest>,
+}
+
+/// The aggregate a summary item computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aggregate {
+    /// How many entries contributed.
+    Count,
+    /// The sum of the values.
+    Sum,
+    /// The smallest value.
+    Min,
+    /// The largest value.
+    Max,
+    /// The mean of the values.
+    Avg,
+}
+
+impl Aggregate {
+    /// The aggregate's Lua spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Sum => "sum",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Avg => "avg",
+        }
+    }
+
+    /// The aggregate a spelling names.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "count" => Some(Self::Count),
+            "sum" => Some(Self::Sum),
+            "min" => Some(Self::Min),
+            "max" => Some(Self::Max),
+            "avg" => Some(Self::Avg),
+            _ => None,
+        }
+    }
+}
+
+/// One computed summary item, ready to draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryValue {
+    /// The label.
+    pub label: String,
+    /// The value's text, `–` when no entry contributed.
+    pub text: String,
+    /// Whether a scraped value is still arriving.
+    pub pending: bool,
+}
+
+/// The cards template (Requirement 24).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardsSpec {
+    /// The title field; the display name when missing.
+    pub title: FieldRef,
+    /// An optional subtitle field.
+    pub subtitle: Option<FieldRef>,
+    /// At most six card fields.
+    pub fields: Vec<CardField>,
+    /// The badge over the image slot.
+    pub badge: Option<CardBadge>,
+    /// The image slot.
+    pub image: Option<CardImage>,
+    /// The card size.
+    pub tile: TileSize,
+    /// The initial sort.
+    pub sort: Option<SortSpec>,
+    /// A host-built grouping.
+    pub group_by: Option<GroupBy>,
+    /// Optional groups.
+    pub groups: Option<Vec<Group>>,
+    /// The summary items.
+    pub summary: Vec<SummaryItem>,
+    /// Whether folders sort before files.
+    pub folders_first: bool,
+}
+
+impl Default for CardsSpec {
+    fn default() -> Self {
+        Self {
+            title: FieldRef::Name,
+            subtitle: None,
+            fields: Vec::new(),
+            badge: None,
+            image: None,
+            tile: TileSize::Md,
+            sort: None,
+            group_by: None,
+            groups: None,
+            summary: Vec::new(),
+            folders_first: false,
+        }
+    }
+}
+
+/// One line of a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardField {
+    /// The field to show.
+    pub field: FieldRef,
+    /// The label; the field name when absent.
+    pub label: Option<String>,
+    /// The format.
+    pub format: Option<ColumnFormat>,
+    /// The rules.
+    pub rules: Vec<crate::rules::CellRule>,
+}
+
+/// The badge over a card's image slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardBadge {
+    /// The field read.
+    pub field: FieldRef,
+    /// The rules that give the badge its text and tone.
+    pub rules: Vec<crate::rules::CellRule>,
+}
+
+/// Where a card's image comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardImage {
+    /// The entry's icon, or the thumbnail from CP5.
+    Entry,
+    /// A file field.
+    Field(FieldRef),
+}
+
+/// A grid tile template (`view.md` §6.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GridSpec {
     /// The field shown as the tile title.
@@ -202,8 +454,28 @@ pub struct GridSpec {
     pub sort: Option<SortSpec>,
     /// Optional groups.
     pub groups: Option<Vec<Group>>,
+    /// A host-built grouping.
+    pub group_by: Option<GroupBy>,
+    /// The summary items.
+    pub summary: Vec<SummaryItem>,
     /// Whether folders sort before files.
     pub folders_first: bool,
+}
+
+impl Default for GridSpec {
+    fn default() -> Self {
+        Self {
+            title: FieldRef::Name,
+            subtitle: None,
+            badges: None,
+            tile: TileSize::Md,
+            sort: None,
+            groups: None,
+            group_by: None,
+            summary: Vec::new(),
+            folders_first: false,
+        }
+    }
 }
 
 /// A grid tile size.

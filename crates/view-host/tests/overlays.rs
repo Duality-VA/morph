@@ -54,6 +54,7 @@ fn text(value: &str) -> ViewNode {
         tone: Tone::Default,
         weight: Weight::Regular,
         wrap: false,
+        sizing: Default::default(),
     }
 }
 
@@ -69,6 +70,7 @@ fn button() -> ViewNode {
             )]))
             .expect("valid action"),
         ),
+        size: Default::default(),
     }
 }
 
@@ -93,6 +95,7 @@ fn simple_area() -> ViewArea {
         align: Align::Start,
         padding: None,
         children: vec![text("Hello"), button()],
+        ..Layout::default()
     }))
 }
 

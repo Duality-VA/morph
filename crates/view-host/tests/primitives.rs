@@ -36,6 +36,7 @@ fn text(value: &str, tone: Tone) -> ViewNode {
         tone,
         weight: Weight::Regular,
         wrap: false,
+        sizing: Default::default(),
     }
 }
 
@@ -45,6 +46,7 @@ fn column(children: Vec<ViewNode>) -> ViewNode {
         align: Align::Start,
         padding: Some(view_model::tokens::Space::Sm),
         children,
+        ..Layout::default()
     })
 }
 
@@ -56,17 +58,24 @@ fn every_primitive() -> ViewNode {
             align: Align::Center,
             padding: None,
             children: vec![text("Row A", Tone::Muted), text("Row B", Tone::Accent)],
+            ..Layout::default()
         }),
         ViewNode::Container {
             padding: Some(view_model::tokens::Space::Xs),
             tone: view_model::tokens::SurfaceTone::Raised,
             border: true,
             child: Box::new(text("Boxed", Tone::Default)),
+            size: Default::default(),
+            align_x: None,
+            align_y: None,
+            max_width: None,
+            radius: Default::default(),
         },
         ViewNode::Scrollable {
             id: Some(id("scroller")),
             direction: ScrollDirection::Vertical,
             child: Box::new(text("Scrolled", Tone::Default)),
+            size: Default::default(),
         },
         ViewNode::Spacer { grow: false },
         ViewNode::Divider,
@@ -88,6 +97,7 @@ fn every_primitive() -> ViewNode {
             icon: Some(view_model::icon::IconName::Check),
             style: ButtonStyle::Primary,
             on_press: Some(action("pressed")),
+            size: Default::default(),
         },
         ViewNode::Input {
             id: id("search"),
@@ -122,6 +132,7 @@ fn every_primitive() -> ViewNode {
             sort: None,
             groups: None,
             folders_first: false,
+            ..TableSpec::default()
         }),
     ])
 }
@@ -558,6 +569,7 @@ fn a_nested_scrollable_is_not_reported_as_overflow() {
             id: Some(id("scroller")),
             direction: ScrollDirection::Vertical,
             child: Box::new(rows),
+            size: Default::default(),
         },
     ]);
     let area = area_with(definition);
@@ -604,6 +616,7 @@ fn the_scroll_restore_task_lands_on_the_view_widget_id() {
         id: Some(id("list")),
         direction: ScrollDirection::Vertical,
         child: Box::new(rows),
+        size: Default::default(),
     }]));
     let map = |message: ViewAreaMessage| message;
 

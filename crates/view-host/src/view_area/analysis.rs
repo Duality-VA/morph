@@ -505,6 +505,7 @@ mod tests {
             tone: Tone::Default,
             weight: Weight::Regular,
             wrap: false,
+            sizing: Default::default(),
         }
     }
 
@@ -514,6 +515,7 @@ mod tests {
             align: Align::Start,
             padding: None,
             children,
+            ..Layout::default()
         })
     }
 
@@ -529,6 +531,7 @@ mod tests {
                 )]))
                 .expect("valid action"),
             ),
+            size: Default::default(),
         }
     }
 
@@ -558,6 +561,7 @@ mod tests {
             icon: None,
             style: view_model::node::ButtonStyle::Ghost,
             on_press: None,
+            size: Default::default(),
         };
         let analysed = analyze(&column(vec![empty, select, text("x")]), 1).expect("within limits");
 
@@ -582,6 +586,7 @@ mod tests {
             id: None,
             direction: ScrollDirection::Vertical,
             child: Box::new(column(vec![ViewNode::Spacer { grow: true }])),
+            size: Default::default(),
         };
         let analysed = analyze(&vertical, 1).expect("within limits");
         assert_eq!(
@@ -595,6 +600,7 @@ mod tests {
             id: None,
             direction: ScrollDirection::Horizontal,
             child: Box::new(ViewNode::Spacer { grow: true }),
+            size: Default::default(),
         };
         let analysed = analyze(&horizontal, 1).expect("within limits");
         assert_eq!(
@@ -611,7 +617,9 @@ mod tests {
                 tone: Tone::Default,
                 weight: Weight::Regular,
                 wrap: true,
+                sizing: Default::default(),
             }])),
+            size: Default::default(),
         };
         let analysed = analyze(&wrap, 1).expect("within limits");
         assert_eq!(
@@ -652,6 +660,7 @@ mod tests {
                 sort: None,
                 groups: None,
                 folders_first: false,
+                ..view_model::template::TableSpec::default()
             })
         };
         let definition = column(vec![table(), table()]);
@@ -685,6 +694,7 @@ mod tests {
                 sort: None,
                 groups: None,
                 folders_first: false,
+                ..view_model::template::TableSpec::default()
             })
         };
 
@@ -692,6 +702,7 @@ mod tests {
             id: None,
             direction: ScrollDirection::Vertical,
             child: Box::new(table()),
+            size: Default::default(),
         };
         let analysed = analyze(&vertical, 1).expect("within limits");
         assert_eq!(analysed.template, Some(1));
@@ -710,6 +721,7 @@ mod tests {
             id: None,
             direction: ScrollDirection::Horizontal,
             child: Box::new(table()),
+            size: Default::default(),
         };
         let analysed = analyze(&horizontal, 1).expect("within limits");
         assert_eq!(
@@ -730,6 +742,7 @@ mod tests {
             id: None,
             direction: ScrollDirection::Vertical,
             child: Box::new(text("x")),
+            size: Default::default(),
         };
         assert!(analyze(&scroll, 1).expect("ok").root_scrolls);
 
@@ -738,6 +751,7 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: false,
+            ..view_model::template::TableSpec::default()
         });
         assert!(analyze(&table, 1).expect("ok").root_scrolls);
 

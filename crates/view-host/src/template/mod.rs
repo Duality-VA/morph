@@ -114,6 +114,7 @@ mod tests {
             label: None,
             width: std::num::NonZeroU16::new(2).expect("two"),
             align: ColumnAlign::Start,
+            ..ColumnSpec::default()
         }
     }
 
@@ -128,6 +129,7 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: false,
+            ..GridSpec::default()
         };
         let sort = SortSpec {
             by: FieldRef::Name,

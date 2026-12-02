@@ -31,6 +31,7 @@ fn text(value: &str) -> ViewNode {
         tone: Tone::Default,
         weight: Weight::Regular,
         wrap: false,
+        sizing: Default::default(),
     }
 }
 
@@ -55,8 +56,10 @@ fn row() -> ViewNode {
                 icon: None,
                 style: view_model::node::ButtonStyle::Ghost,
                 on_press: None,
+                size: Default::default(),
             },
         ],
+        ..Layout::default()
     })
 }
 
@@ -67,6 +70,7 @@ fn definition() -> ViewNode {
         align: Align::Start,
         padding: Some(view_model::tokens::Space::Sm),
         children: (0..999).map(|_| row()).collect(),
+        ..Layout::default()
     })
 }
 

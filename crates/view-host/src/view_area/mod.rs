@@ -613,6 +613,7 @@ mod tests {
             tone: Tone::Default,
             weight: Weight::Regular,
             wrap: false,
+            sizing: Default::default(),
         }
     }
 
@@ -622,6 +623,7 @@ mod tests {
             align: Align::Start,
             padding: None,
             children,
+            ..Layout::default()
         })
     }
 
@@ -632,6 +634,7 @@ mod tests {
                 icon: None,
                 style: ButtonStyle::Primary,
                 on_press: Some(action("pressed")),
+                size: Default::default(),
             },
             ViewNode::Input {
                 id: id("search"),
@@ -858,6 +861,7 @@ mod tests {
                 id: Some(id("list")),
                 direction: ScrollDirection::Vertical,
                 child: Box::new(text("row")),
+                size: Default::default(),
             };
             let filler = text("filler");
             let children = if position == 0 {
@@ -1019,6 +1023,7 @@ mod tests {
                 id: None,
                 direction: ScrollDirection::Vertical,
                 child: Box::new(text("x")),
+                size: Default::default(),
             },
             source(),
         );

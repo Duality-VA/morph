@@ -18,6 +18,7 @@ pub mod filter;
 pub mod format;
 pub mod group;
 pub mod icon;
+pub mod layout;
 pub mod markdown;
 pub mod natural;
 pub mod node;

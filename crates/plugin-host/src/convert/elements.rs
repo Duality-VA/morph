@@ -393,6 +393,11 @@ impl Walker {
                     child: Box::new(children.into_iter().next().ok_or_else(|| {
                         Rejection::at(&path, "a container needs exactly one child, found 0")
                     })?),
+                    size: Default::default(),
+                    align_x: None,
+                    align_y: None,
+                    max_width: None,
+                    radius: Default::default(),
                 }
             }
             ElementType::Scrollable => {
@@ -407,6 +412,7 @@ impl Walker {
                     child: Box::new(children.into_iter().next().ok_or_else(|| {
                         Rejection::at(&path, "a scrollable needs exactly one child, found 0")
                     })?),
+                    size: Default::default(),
                 }
             }
             ElementType::Spacer => ViewNode::Spacer {
@@ -425,6 +431,7 @@ impl Walker {
                     .token::<Weight, _>(&table, &path, "weight")?
                     .unwrap_or(Weight::Regular),
                 wrap: self.boolean(&table, &path, "wrap")?.unwrap_or(true),
+                sizing: Default::default(),
             },
             ElementType::Icon => ViewNode::Icon {
                 name: self.required_token::<IconName, _>(&table, &path, "name")?,
@@ -494,6 +501,7 @@ impl Walker {
                         .token::<ButtonStyle, _>(&table, &path, "style")?
                         .unwrap_or(ButtonStyle::Secondary),
                     on_press: self.action(&table, &path, "on_press")?,
+                    size: Default::default(),
                 }
             }
             ElementType::Input => ViewNode::Input {
@@ -578,6 +586,10 @@ impl Walker {
             align,
             padding,
             children,
+            size: Default::default(),
+            align_x: None,
+            align_y: None,
+            max_width: None,
         })
     }
 
@@ -974,6 +986,8 @@ impl Walker {
             columns,
             sort: self.sort(table, path)?,
             groups: self.groups(table, path)?,
+            group_by: None,
+            summary: Vec::new(),
             folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
         })
     }
@@ -998,6 +1012,8 @@ impl Walker {
             tile,
             sort: self.sort(table, path)?,
             groups: self.groups(table, path)?,
+            group_by: None,
+            summary: Vec::new(),
             folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
         })
     }
@@ -1138,6 +1154,7 @@ impl Walker {
                 label,
                 width: NonZeroU16::new(width).unwrap_or(NonZeroU16::MIN),
                 align,
+                ..ColumnSpec::default()
             });
         }
         Ok(result)
@@ -1169,6 +1186,7 @@ impl Walker {
                         // Table 11.1: width 3, align start, no label (R12.4).
                         width: NonZeroU16::new(3).unwrap_or(NonZeroU16::MIN),
                         align: ColumnAlign::Start,
+                        ..ColumnSpec::default()
                     },
                 );
                 self.warn(path, "columns", WarningReason::NameColumnInserted, None);

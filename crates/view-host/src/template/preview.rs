@@ -175,6 +175,7 @@ mod tests {
             label: Some(label.to_owned()),
             width: std::num::NonZeroU16::new(1).expect("non-zero"),
             align: ColumnAlign::Start,
+            ..ColumnSpec::default()
         }
     }
 
@@ -188,6 +189,7 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: false,
+            ..TableSpec::default()
         })
     }
 
@@ -257,6 +259,7 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: false,
+            ..TableSpec::default()
         });
         let summary = summarize(&node, &rows, 0);
         assert_eq!(summary.empty_columns, vec!["Created".to_owned()]);

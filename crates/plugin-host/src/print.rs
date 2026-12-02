@@ -28,6 +28,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             tone,
             border,
             child,
+            ..
         } => {
             let table = OwnedSource::table()
                 .with("type", OwnedSource::string("container"))
@@ -40,6 +41,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             id,
             direction,
             child,
+            ..
         } => {
             let table = OwnedSource::table()
                 .with("type", OwnedSource::string("scrollable"))
@@ -60,6 +62,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             tone,
             weight,
             wrap,
+            ..
         } => OwnedSource::table()
             .with("type", OwnedSource::string("text"))
             .with("value", OwnedSource::string(value))
@@ -85,6 +88,7 @@ fn node_source(node: &ViewNode) -> OwnedSource {
             icon,
             style,
             on_press,
+            ..
         } => {
             let table = OwnedSource::table()
                 .with("type", OwnedSource::string("button"))
@@ -447,6 +451,7 @@ mod tests {
             tone: Tone::Default,
             weight: Weight::Regular,
             wrap: true,
+            sizing: Default::default(),
         };
         let first = canonical_json(&node);
         let second = canonical_json(&node);
@@ -469,23 +474,31 @@ mod tests {
                 align: Align::Center,
                 padding: None,
                 children: vec![ViewNode::Divider],
+                ..Layout::default()
             }),
             ViewNode::Row(Layout {
                 gap: None,
                 align: Align::Start,
                 padding: Some(Space::Xs),
                 children: Vec::new(),
+                ..Layout::default()
             }),
             ViewNode::Container {
                 padding: Some(Space::Xs),
                 tone: SurfaceTone::Raised,
                 border: true,
                 child: Box::new(ViewNode::Spacer { grow: true }),
+                size: Default::default(),
+                align_x: None,
+                align_y: None,
+                max_width: None,
+                radius: Default::default(),
             },
             ViewNode::Scrollable {
                 id: Some(ElementId::new("scroll").expect("id")),
                 direction: ScrollDirection::Horizontal,
                 child: Box::new(ViewNode::Divider),
+                size: Default::default(),
             },
             ViewNode::Text {
                 value: "x".to_owned(),
@@ -493,6 +506,7 @@ mod tests {
                 tone: Tone::Muted,
                 weight: Weight::Bold,
                 wrap: false,
+                sizing: Default::default(),
             },
             ViewNode::Icon {
                 name: IconName::Folder,
@@ -512,6 +526,7 @@ mod tests {
                 icon: Some(IconName::Folder),
                 style: ButtonStyle::Primary,
                 on_press: Some(action.clone()),
+                size: Default::default(),
             },
             ViewNode::Input {
                 id: ElementId::new("input").expect("id"),
@@ -547,12 +562,14 @@ mod tests {
                     ids: vec![view_model::action::SessionId::new("e1")],
                 }]),
                 folders_first: false,
+                ..TableSpec::default()
             }),
             ViewNode::Tree(TableSpec {
                 columns: TableSpec::default_columns(),
                 sort: None,
                 groups: Some(Vec::new()),
                 folders_first: true,
+                ..TableSpec::default()
             }),
             ViewNode::Grid(GridSpec {
                 title: FieldRef::Name,
@@ -561,6 +578,8 @@ mod tests {
                 tile: TileSize::Lg,
                 sort: None,
                 groups: None,
+                group_by: None,
+                summary: Vec::new(),
                 folders_first: true,
             }),
         ];

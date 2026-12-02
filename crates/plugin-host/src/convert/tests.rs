@@ -53,6 +53,7 @@ fn column_required_and_full() {
             align: Align::Start,
             padding: None,
             children: Vec::new(),
+            ..Layout::default()
         })
     );
 
@@ -70,6 +71,7 @@ fn column_required_and_full() {
             align: Align::Center,
             padding: Some(Space::Xs),
             children: vec![ViewNode::Divider, ViewNode::Spacer { grow: false }],
+            ..Layout::default()
         })
     );
 }
@@ -83,6 +85,7 @@ fn row_required_and_full() {
             align: Align::Start,
             padding: None,
             children: Vec::new(),
+            ..Layout::default()
         })
     );
     let full = table("row")
@@ -97,6 +100,7 @@ fn row_required_and_full() {
             align: Align::End,
             padding: Some(Space::Lg),
             children: vec![ViewNode::Divider],
+            ..Layout::default()
         })
     );
 }
@@ -111,6 +115,11 @@ fn container_required_and_full() {
             tone: SurfaceTone::None,
             border: false,
             child: Box::new(ViewNode::Divider),
+            size: Default::default(),
+            align_x: None,
+            align_y: None,
+            max_width: None,
+            radius: Default::default(),
         }
     );
     let full = table("container")
@@ -125,6 +134,11 @@ fn container_required_and_full() {
             tone: SurfaceTone::Raised,
             border: true,
             child: Box::new(ViewNode::Spacer { grow: true }),
+            size: Default::default(),
+            align_x: None,
+            align_y: None,
+            max_width: None,
+            radius: Default::default(),
         }
     );
 }
@@ -138,6 +152,7 @@ fn scrollable_required_and_full() {
             id: None,
             direction: ScrollDirection::Vertical,
             child: Box::new(ViewNode::Divider),
+            size: Default::default(),
         }
     );
     let full = table("scrollable")
@@ -150,6 +165,7 @@ fn scrollable_required_and_full() {
             id: Some(id("scroll")),
             direction: ScrollDirection::Horizontal,
             child: Box::new(ViewNode::Divider),
+            size: Default::default(),
         }
     );
 }
@@ -184,6 +200,7 @@ fn text_required_and_full() {
             tone: Tone::Default,
             weight: Weight::Regular,
             wrap: true,
+            sizing: Default::default(),
         }
     );
     let full = table("text")
@@ -200,6 +217,7 @@ fn text_required_and_full() {
             tone: Tone::Success,
             weight: Weight::Bold,
             wrap: false,
+            sizing: Default::default(),
         }
     );
 }
@@ -291,6 +309,7 @@ fn button_required_and_full() {
             icon: None,
             style: ButtonStyle::Secondary,
             on_press: None,
+            size: Default::default(),
         }
     );
     let full = table("button")
@@ -310,6 +329,7 @@ fn button_required_and_full() {
             icon: Some(IconName::Folder),
             style: ButtonStyle::Primary,
             on_press: Some(action()),
+            size: Default::default(),
         }
     );
     assert!(
@@ -510,6 +530,7 @@ fn table_required_and_full() {
             label: Some("Name".to_owned()),
             width: NonZeroU16::new(2).expect("width"),
             align: ColumnAlign::End,
+            ..ColumnSpec::default()
         }],
         sort: Some(SortSpec {
             by: FieldRef::Size,
@@ -521,6 +542,7 @@ fn table_required_and_full() {
             ids: vec![view_model::action::SessionId::new("e1")],
         }]),
         folders_first: false,
+        ..TableSpec::default()
     };
     assert_eq!(
         convert(&full).expect("table full").node,
@@ -554,6 +576,8 @@ fn grid_required_and_full() {
             tile: TileSize::Md,
             sort: None,
             groups: None,
+            group_by: None,
+            summary: Vec::new(),
             folders_first: true,
         })
     );
@@ -577,6 +601,8 @@ fn grid_required_and_full() {
             dir: SortDir::Asc,
         }),
         groups: Some(Vec::new()),
+        group_by: None,
+        summary: Vec::new(),
         folders_first: false,
     };
     assert_eq!(
@@ -595,6 +621,7 @@ fn table_spec(columns: Vec<ColumnSpec>) -> TableSpec {
         sort: None,
         groups: None,
         folders_first: true,
+        ..TableSpec::default()
     }
 }
 
@@ -1028,6 +1055,7 @@ fn view_node_strategy() -> impl Strategy<Value = ViewNode> {
         tone: Tone::Default,
         weight: Weight::Regular,
         wrap: true,
+        sizing: Default::default(),
     });
     let spacer = any::<bool>().prop_map(|grow| ViewNode::Spacer { grow });
     let icon = prop::sample::select(IconName::ALL.to_vec()).prop_map(|name| ViewNode::Icon {
@@ -1051,6 +1079,7 @@ fn view_node_strategy() -> impl Strategy<Value = ViewNode> {
                 align: Align::Start,
                 padding: None,
                 children,
+                ..Layout::default()
             })
         })
     })

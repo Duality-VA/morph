@@ -198,6 +198,7 @@ fn a_bool_grid_title_falls_back_to_the_display_name() {
         sort: None,
         groups: None,
         folders_first: true,
+        ..GridSpec::default()
     };
     let config = TemplateConfig {
         kind: TemplateKind::Grid,
@@ -263,6 +264,7 @@ fn tree_and_grid_render_their_entries() {
         sort: None,
         groups: None,
         folders_first: true,
+        ..GridSpec::default()
     };
     let grid_config = TemplateConfig {
         kind: TemplateKind::Grid,
@@ -569,6 +571,7 @@ fn table_node(groups: Option<Vec<Group>>) -> ViewNode {
         sort: None,
         groups,
         folders_first: true,
+        ..TableSpec::default()
     })
 }
 
@@ -578,6 +581,7 @@ fn column(children: Vec<ViewNode>) -> ViewNode {
         align: Align::Start,
         padding: None,
         children,
+        ..Layout::default()
     })
 }
 
@@ -660,6 +664,7 @@ fn a_template_inside_a_scrollable_is_drawn_at_a_fixed_size_with_a_note() {
             id: None,
             direction,
             child: Box::new(table_node(None)),
+            size: Default::default(),
         };
         let (area, notes) = render_area(definition);
         assert!(

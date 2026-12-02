@@ -3,7 +3,8 @@
 use crate::action::Action;
 use crate::field::{ElementId, Fraction};
 use crate::icon::IconName;
-use crate::template::{GridSpec, TableSpec};
+use crate::layout::{CornerRadius, MaxWidth, Sizing};
+use crate::template::{CardsSpec, GridSpec, TableSpec};
 use crate::tokens::{Space, SurfaceTone, TextSize, Tone, Weight};
 
 /// One node of a view definition. Non-exhaustive so Should primitives are additive.
@@ -24,6 +25,16 @@ pub enum ViewNode {
         border: bool,
         /// The container's child.
         child: Box<ViewNode>,
+        /// The node's size.
+        size: Sizing,
+        /// An explicit cross-axis alignment.
+        align_x: Option<Align>,
+        /// An explicit main-axis alignment.
+        align_y: Option<Align>,
+        /// The largest width.
+        max_width: Option<MaxWidth>,
+        /// The corner radius.
+        radius: CornerRadius,
     },
     /// A scrollable viewport.
     Scrollable {
@@ -33,6 +44,8 @@ pub enum ViewNode {
         direction: ScrollDirection,
         /// The scrollable's child.
         child: Box<ViewNode>,
+        /// The node's size.
+        size: Sizing,
     },
     /// Flexible space.
     Spacer {
@@ -53,6 +66,8 @@ pub enum ViewNode {
         weight: Weight,
         /// Whether to wrap long lines.
         wrap: bool,
+        /// The node's layout size.
+        sizing: Sizing,
     },
     /// An icon.
     Icon {
@@ -87,6 +102,8 @@ pub enum ViewNode {
         style: ButtonStyle,
         /// The action to emit.
         on_press: Option<Action>,
+        /// The node's size.
+        size: Sizing,
     },
     /// A text input.
     Input {
@@ -129,6 +146,8 @@ pub enum ViewNode {
     Tree(TableSpec),
     /// A grid template.
     Grid(GridSpec),
+    /// A cards template.
+    Cards(CardsSpec),
 }
 
 /// The layout of a row or column container.
@@ -142,6 +161,29 @@ pub struct Layout {
     pub padding: Option<Space>,
     /// The children.
     pub children: Vec<ViewNode>,
+    /// The node's size.
+    pub size: Sizing,
+    /// An explicit horizontal alignment.
+    pub align_x: Option<Align>,
+    /// An explicit vertical alignment.
+    pub align_y: Option<Align>,
+    /// The largest width.
+    pub max_width: Option<MaxWidth>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            gap: None,
+            align: Align::Start,
+            padding: None,
+            children: Vec::new(),
+            size: Sizing::default(),
+            align_x: None,
+            align_y: None,
+            max_width: None,
+        }
+    }
 }
 
 /// Cross-axis alignment.
@@ -285,10 +327,12 @@ mod tests {
                     tone: Tone::Default,
                     weight: Weight::Regular,
                     wrap: false,
+                    sizing: Default::default(),
                 },
                 ViewNode::Divider,
                 ViewNode::Spacer { grow: true },
             ],
+            ..Layout::default()
         };
 
         assert!(matches!(ViewNode::Column(layout), ViewNode::Column(_)));
