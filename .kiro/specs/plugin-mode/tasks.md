@@ -431,7 +431,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `crates/view-model/src/group.rs`.
     - **Validates: Requirements 22.2**
 
-  - [ ] 3.8 [Backend] Convert column formats, rules, computed columns, `visible` and `folders`
+  - [x] 3.8 [Backend] Convert column formats, rules, computed columns, `visible` and `folders`
     - New `crates/plugin-host/src/convert/template_props.rs`: `format`, `rules`, `rule_test`, `computed`, `check_computed_refs` with the signatures of the design's "Signatures: converter and renderers"; they return `Err(Rejection)` only for a Lua read error or a budget breach.
     - `convert/elements.rs` `columns` reads `format`, `decimals`, `currency`, `rules`, `visible`, `folders`, `from`, `key`, `default`; `WarningReason` gains `InvalidToken`, `RuleDropped`, `TooMany`, `GroupsWin`, `UnknownComputed`, `Ignored`; every fault of the design's validation table warns and keeps the rest of the Definition; a `sort.by` of an unknown `computed.<key>` warns and leaves the sort unset; old properties keep their rejection.
     - `ElementType::properties` lists the new keys so unknown and misspelt keys still warn.

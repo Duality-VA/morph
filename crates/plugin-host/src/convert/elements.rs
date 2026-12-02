@@ -9,12 +9,13 @@ use view_model::field::{ElementId, FieldRef, Fraction};
 use view_model::icon::IconName;
 use view_model::node::{Align, ButtonStyle, Layout, ScrollDirection, SelectOption, ViewNode};
 use view_model::template::{
-    ColumnAlign, ColumnSpec, GridSpec, Group, SortDir, SortSpec, TableSpec, TileSize,
+    ColumnAlign, ColumnSpec, FolderCell, GridSpec, Group, SortDir, SortSpec, TableSpec, TileSize,
 };
 use view_model::tokens::{Space, SurfaceTone, TextSize, Tone, Weight};
 
 use super::path::ElementPath;
 use super::source::{KeyShape, Shape, Source};
+use super::template_props;
 
 /// The most Elements one Definition may hold (Requirement 13.1).
 pub(crate) const ELEMENT_LIMIT: usize = crate::limits::DEFINITION_MAX_NODES;
@@ -45,6 +46,18 @@ pub(crate) enum WarningReason {
     NameColumnMoved,
     /// A `name` column was inserted at index 0.
     NameColumnInserted,
+    /// A value outside its token set or range; `detail` holds the value found.
+    InvalidToken,
+    /// A Cell_Rule without exactly one condition or without an effect.
+    RuleDropped,
+    /// More items than the limit; `detail` holds the count found.
+    TooMany,
+    /// `groups` and `group_by` were both set; `groups` was used.
+    GroupsWin,
+    /// A `computed.<key>` reference that names no Computed_Column.
+    UnknownComputed,
+    /// A property the Element accepts, but not in this combination.
+    Ignored,
 }
 
 /// One non-fatal conversion warning.
@@ -78,7 +91,7 @@ pub(crate) struct Rejection {
 }
 
 impl Rejection {
-    fn at(path: &ElementPath, message: impl Into<String>) -> Self {
+    pub(super) fn at(path: &ElementPath, message: impl Into<String>) -> Self {
         let message = message.into();
         Self {
             path: path.clone(),
@@ -245,7 +258,7 @@ pub(crate) fn convert<S: Source>(root: &S) -> Result<Converted, Rejection> {
     })
 }
 
-fn type_name<S: Source>(source: &S) -> &'static str {
+pub(super) fn type_name<S: Source>(source: &S) -> &'static str {
     match source.shape() {
         Shape::Nil => "nil",
         Shape::Bool(_) => "boolean",
@@ -292,15 +305,27 @@ fn value_type_name<S: Source>(source: &S) -> &'static str {
     }
 }
 
-struct Walker {
-    elements: usize,
+pub(super) struct Walker {
+    pub(super) elements: usize,
     ids: HashMap<String, ElementPath>,
     template_seen: bool,
-    warnings: Vec<Warning>,
+    pub(super) warnings: Vec<Warning>,
 }
 
 impl Walker {
-    fn warn(
+    /// Charges one node against the Definition budget (Requirement 27.3).
+    pub(super) fn count(&mut self, path: &ElementPath) -> Result<(), Rejection> {
+        self.elements += 1;
+        if self.elements > ELEMENT_LIMIT {
+            return Err(Rejection::at(
+                path,
+                format!("a Definition may have at most {ELEMENT_LIMIT} Elements"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn warn(
         &mut self,
         path: &ElementPath,
         key: impl Into<String>,
@@ -982,14 +1007,16 @@ impl Walker {
     ) -> Result<TableSpec, Rejection> {
         let mut columns = self.columns(table, path)?;
         self.ensure_name_first(path, &mut columns)?;
-        Ok(TableSpec {
+        let mut spec = TableSpec {
             columns,
             sort: self.sort(table, path)?,
             groups: self.groups(table, path)?,
             group_by: None,
             summary: Vec::new(),
             folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
-        })
+        };
+        template_props::check_computed_refs(self, path, &mut spec);
+        Ok(spec)
     }
 
     fn grid_spec<S: Source>(
@@ -1047,6 +1074,7 @@ impl Walker {
         // allocation is capped with it: a table of plugin-chosen key counts
         // cannot drive a large Rust allocation (Requirement 13.1).
         let mut result = Vec::with_capacity(sequence.length.min(ELEMENT_LIMIT));
+        let mut computed_keys: HashSet<String> = HashSet::new();
         for index in 1..=sequence.length {
             let column = columns
                 .index(index as i64)
@@ -1060,7 +1088,55 @@ impl Walker {
                     ),
                 ));
             };
-            let field = self.required_field_ref(&column_table, path, "field", index)?;
+            let column_label = format!("columns[{index}]");
+            let from_present = !matches!(
+                column_table
+                    .get("from")
+                    .map_err(|error| Rejection::at(path, error.0))?
+                    .shape(),
+                Shape::Nil
+            );
+            let computed =
+                template_props::computed(self, &column_table, path, index, &column_label)?;
+            if computed.is_none() && from_present {
+                // An invalid `from` drops the column and keeps the rest.
+                continue;
+            }
+            let (field, computed) = match computed {
+                Some((key, spec)) => {
+                    let has_field = !matches!(
+                        column_table
+                            .get("field")
+                            .map_err(|error| Rejection::at(path, error.0))?
+                            .shape(),
+                        Shape::Nil
+                    );
+                    if has_field {
+                        self.warn(
+                            path,
+                            format!("{column_label}.field"),
+                            WarningReason::Ignored,
+                            None,
+                        );
+                    }
+                    let key = if computed_keys.insert(key.as_str().to_owned()) {
+                        key
+                    } else {
+                        self.warn(
+                            path,
+                            format!("{column_label}.key"),
+                            WarningReason::InvalidToken,
+                            Some(key.as_str().to_owned()),
+                        );
+                        template_props::unique_key(&mut computed_keys, index)
+                    };
+                    (FieldRef::Computed(key), Some(spec))
+                }
+                None => (
+                    self.required_field_ref(&column_table, path, "field", index)?,
+                    None,
+                ),
+            };
             let label = self.checked_string(
                 &column_table,
                 path,
@@ -1136,10 +1212,84 @@ impl Walker {
                 None => default_align(&field),
             };
             let width = width.unwrap_or_else(|| default_width(&field));
+            let format = template_props::format(self, &column_table, path, &column_label)?;
+            let rules = template_props::rules(self, &column_table, path, &column_label)?;
+            if computed.is_some() && rules.is_empty() {
+                self.warn(
+                    path,
+                    format!("{column_label}.rules"),
+                    WarningReason::RuleDropped,
+                    None,
+                );
+            }
+            let visible = template_props::boolean(
+                self,
+                &column_table,
+                path,
+                "visible",
+                &format!("{column_label}.visible"),
+            )?
+            .unwrap_or(true);
+            let visible = if !visible && matches!(field, FieldRef::Name) {
+                self.warn(
+                    path,
+                    format!("{column_label}.visible"),
+                    WarningReason::Ignored,
+                    None,
+                );
+                true
+            } else {
+                visible
+            };
+            let folders_present = !matches!(
+                column_table
+                    .get("folders")
+                    .map_err(|error| Rejection::at(path, error.0))?
+                    .shape(),
+                Shape::Nil
+            );
+            let folders = match template_props::token(
+                self,
+                &column_table,
+                path,
+                "folders",
+                &format!("{column_label}.folders"),
+                &["default", "count"],
+            )? {
+                Some(name) if name == "count" => {
+                    if matches!(field, FieldRef::Size) {
+                        FolderCell::Count
+                    } else {
+                        self.warn(
+                            path,
+                            format!("{column_label}.folders"),
+                            WarningReason::Ignored,
+                            None,
+                        );
+                        FolderCell::Default
+                    }
+                }
+                _ => {
+                    if folders_present && !matches!(field, FieldRef::Size) {
+                        self.warn(
+                            path,
+                            format!("{column_label}.folders"),
+                            WarningReason::Ignored,
+                            None,
+                        );
+                    }
+                    FolderCell::Default
+                }
+            };
             for key in keys_of(&column_table).map_err(|error| Rejection::at(path, error))? {
                 if let KeyShape::Str(bytes) = key {
                     let name = String::from_utf8_lossy(&bytes).into_owned();
-                    if !["field", "label", "width", "align"].contains(&name.as_str()) {
+                    if ![
+                        "field", "from", "key", "label", "width", "align", "format", "decimals",
+                        "currency", "rules", "visible", "folders", "default",
+                    ]
+                    .contains(&name.as_str())
+                    {
                         self.warn(
                             path,
                             format!("columns[{index}].{name}"),
@@ -1154,7 +1304,11 @@ impl Walker {
                 label,
                 width: NonZeroU16::new(width).unwrap_or(NonZeroU16::MIN),
                 align,
-                ..ColumnSpec::default()
+                format,
+                rules,
+                visible,
+                folders,
+                computed,
             });
         }
         Ok(result)
@@ -1449,12 +1603,12 @@ tokens!(
 
 /// The sequence part of one table: the integer keys `1..=n`.
 #[derive(Clone, Copy, Debug, Default)]
-struct Sequence {
-    length: usize,
+pub(super) struct Sequence {
+    pub(super) length: usize,
 }
 
 impl Sequence {
-    fn from_keys(keys: &[KeyShape]) -> Self {
+    pub(super) fn from_keys(keys: &[KeyShape]) -> Self {
         let integers: HashSet<i64> = keys
             .iter()
             .filter_map(|key| match key {
@@ -1470,7 +1624,7 @@ impl Sequence {
     }
 }
 
-fn keys_of<S: Source>(source: &S) -> Result<Vec<KeyShape>, String> {
+pub(super) fn keys_of<S: Source>(source: &S) -> Result<Vec<KeyShape>, String> {
     source
         .keys()
         .map_err(|error| format!("the table cannot be read: {}", error.0))

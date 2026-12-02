@@ -625,6 +625,295 @@ fn table_spec(columns: Vec<ColumnSpec>) -> TableSpec {
     }
 }
 
+// --- Task 3.8: column formats, rules, computed columns -------------------
+
+fn column_table(fields: &[(&str, OwnedSource)]) -> OwnedSource {
+    let mut column = OwnedSource::table();
+    for (key, value) in fields {
+        column = column.with(key, value.clone());
+    }
+    column
+}
+
+fn table_with(column: OwnedSource) -> OwnedSource {
+    table("table").with(
+        "columns",
+        OwnedSource::table()
+            .with_index(1, OwnedSource::table().with("field", string("name")))
+            .with_index(2, column.with("field", OwnedSource::string("size"))),
+    )
+}
+
+#[test]
+fn column_formats_read_their_own_keys_only() {
+    let money = convert(&table_with(column_table(&[
+        ("format", string("money")),
+        ("currency", string("EUR")),
+    ])))
+    .expect("money");
+    let ViewNode::Table(spec) = money.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].format,
+        Some(view_model::template::ColumnFormat::Money {
+            currency: view_model::template::Currency::new("EUR"),
+        })
+    );
+    assert!(money.warnings.is_empty(), "{:?}", money.warnings);
+
+    let number = convert(&table_with(column_table(&[
+        ("format", string("number")),
+        ("decimals", OwnedSource::integer(1)),
+    ])))
+    .expect("number");
+    let ViewNode::Table(spec) = number.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].format,
+        Some(view_model::template::ColumnFormat::Number { decimals: 1 })
+    );
+
+    let bad = convert(&table_with(column_table(&[
+        ("format", string("nope")),
+        ("decimals", OwnedSource::integer(9)),
+    ])))
+    .expect("bad token");
+    let ViewNode::Table(spec) = bad.node else {
+        panic!("a table");
+    };
+    assert_eq!(spec.columns[1].format, None);
+    assert!(
+        bad.warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::InvalidToken)
+    );
+
+    let ignored = convert(&table_with(column_table(&[
+        ("format", string("text")),
+        ("currency", string("EUR")),
+    ])))
+    .expect("ignored");
+    let ViewNode::Table(spec) = ignored.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].format,
+        Some(view_model::template::ColumnFormat::Text)
+    );
+    assert!(
+        ignored
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::Ignored)
+    );
+}
+
+#[test]
+fn cell_rules_keep_the_first_well_formed_eight() {
+    let rule = OwnedSource::table()
+        .with("lt", OwnedSource::integer(0))
+        .with("tone", string("danger"));
+    let bad = OwnedSource::table()
+        .with("lt", OwnedSource::integer(0))
+        .with("gt", OwnedSource::integer(1))
+        .with("tone", string("danger"));
+    let empty = OwnedSource::table().with("lt", OwnedSource::integer(0));
+    let mut rules = OwnedSource::table().with_index(1, rule.clone());
+    rules = rules.with_index(2, bad);
+    rules = rules.with_index(3, empty);
+    for index in 4..=10 {
+        rules = rules.with_index(index, rule.clone());
+    }
+    let converted = convert(&table_with(column_table(&[("rules", rules)]))).expect("rules");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(spec.columns[1].rules.len(), 6);
+    assert!(
+        spec.columns[1]
+            .rules
+            .iter()
+            .all(|rule| rule.effect.tone == Some(view_model::tokens::Tone::Danger))
+    );
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::RuleDropped)
+    );
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::TooMany)
+    );
+}
+
+#[test]
+fn a_computed_column_takes_a_key_and_a_default() {
+    let rules = OwnedSource::table().with_index(
+        1,
+        OwnedSource::table()
+            .with("lt", OwnedSource::integer(0))
+            .with("text", string("Negative")),
+    );
+    let column = OwnedSource::table()
+        .with("type", OwnedSource::string("table"))
+        .with("key", string("status"))
+        .with("from", string("fields.amount"))
+        .with("rules", rules)
+        .with("default", OwnedSource::table().with("text", string("Open")));
+    let converted = convert(
+        &table("table").with(
+            "columns",
+            OwnedSource::table()
+                .with_index(1, column.clone().with("field", OwnedSource::string("name"))),
+        ),
+    )
+    .expect("computed");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].field,
+        FieldRef::Computed(view_model::field::FieldName::new("status").expect("key"))
+    );
+    let computed = spec.columns[1].computed.as_ref().expect("computed");
+    assert_eq!(
+        computed.from,
+        FieldRef::Scraped(view_model::field::FieldName::new("amount").expect("field"))
+    );
+    assert_eq!(computed.default.text.as_deref(), Some("Open"));
+    assert_eq!(spec.columns[1].rules.len(), 1);
+
+    // A duplicate key is replaced with the positional fallback.
+    let second = OwnedSource::table()
+        .with("type", OwnedSource::string("table"))
+        .with("key", string("status"))
+        .with("from", string("fields.due"));
+    let converted = convert(
+        &table("table").with(
+            "columns",
+            OwnedSource::table()
+                .with_index(1, column.clone())
+                .with_index(2, second.with("field", OwnedSource::string("name"))),
+        ),
+    )
+    .expect("duplicate");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[2].field,
+        FieldRef::Computed(view_model::field::FieldName::new("c2").expect("key"))
+    );
+
+    // A `from` that names another computed column drops the column.
+    let bad = own_table()
+        .with("key", string("bad"))
+        .with("from", string("computed.status"));
+    let converted =
+        convert(&table("table").with("columns", OwnedSource::table().with_index(1, bad)))
+            .expect("unknown computed");
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::UnknownComputed)
+    );
+}
+
+fn own_table() -> OwnedSource {
+    OwnedSource::table().with("type", OwnedSource::string("table"))
+}
+
+#[test]
+fn visible_and_folders_follow_their_rules() {
+    let hidden_name = convert(
+        &table("table").with(
+            "columns",
+            OwnedSource::table().with_index(
+                1,
+                OwnedSource::table()
+                    .with("field", string("name"))
+                    .with("visible", OwnedSource::boolean(false)),
+            ),
+        ),
+    )
+    .expect("name");
+    let ViewNode::Table(spec) = hidden_name.node else {
+        panic!("a table");
+    };
+    assert!(spec.columns[0].visible);
+    assert!(
+        hidden_name
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::Ignored)
+    );
+
+    let counted =
+        convert(&table_with(column_table(&[("folders", string("count"))]))).expect("count");
+    let ViewNode::Table(spec) = counted.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].folders,
+        view_model::template::FolderCell::Count
+    );
+
+    let wrong = convert(
+        &table("table").with(
+            "columns",
+            OwnedSource::table().with_index(
+                1,
+                OwnedSource::table()
+                    .with("field", string("modified"))
+                    .with("folders", string("count")),
+            ),
+        ),
+    )
+    .expect("wrong field");
+    let ViewNode::Table(spec) = wrong.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].folders,
+        view_model::template::FolderCell::Default
+    );
+    assert!(
+        wrong
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::Ignored)
+    );
+}
+
+#[test]
+fn a_sort_by_an_unknown_computed_key_is_unset() {
+    let converted = convert(
+        &table_with(column_table(&[])).with(
+            "sort",
+            OwnedSource::table()
+                .with("by", string("computed.missing"))
+                .with("dir", string("asc")),
+        ),
+    )
+    .expect("sort");
+    let ViewNode::Table(spec) = converted.node else {
+        panic!("a table");
+    };
+    assert_eq!(spec.sort, None);
+    assert!(
+        converted
+            .warnings
+            .iter()
+            .any(|warning| warning.reason == super::elements::WarningReason::UnknownComputed)
+    );
+}
+
 // --- Rejections -----------------------------------------------------------
 
 #[test]

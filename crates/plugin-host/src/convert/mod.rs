@@ -8,6 +8,7 @@ pub(crate) mod action;
 pub(crate) mod elements;
 pub(crate) mod path;
 pub(crate) mod source;
+pub(crate) mod template_props;
 
 pub(crate) use elements::convert;
 

@@ -1584,6 +1584,16 @@ fn warning_reason(reason: &WarningReason) -> String {
         }
         WarningReason::NameColumnMoved => "the `name` column was moved first".to_owned(),
         WarningReason::NameColumnInserted => "a `name` column was inserted first".to_owned(),
+        WarningReason::InvalidToken => "a value outside its token set was ignored".to_owned(),
+        WarningReason::RuleDropped => "a cell rule was dropped".to_owned(),
+        WarningReason::TooMany => "extra items over the limit were ignored".to_owned(),
+        WarningReason::GroupsWin => {
+            "`groups` and `group_by` were both set; `groups` was used".to_owned()
+        }
+        WarningReason::UnknownComputed => {
+            "a `computed.<key>` reference names no computed column".to_owned()
+        }
+        WarningReason::Ignored => "the property does not apply here and was ignored".to_owned(),
     }
 }
 
