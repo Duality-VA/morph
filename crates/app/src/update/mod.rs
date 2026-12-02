@@ -293,6 +293,21 @@ fn handle_request(state: &mut AppState, request: HostRequest) -> Vec<Command> {
         HostRequest::FilterChanged(name) => folder::filter_changed(state, name),
         HostRequest::SwitchView(id) => views::switch_view(state, &id),
         HostRequest::SelectAll => selection::select_all(state),
+        // The context menu's Open: the focused entry when it is selected,
+        // else the first selected one, sent as the same `host.open` a
+        // double-click sends.
+        HostRequest::OpenSelection => {
+            let target = state
+                .selection
+                .focus()
+                .filter(|id| state.selection.contains(id))
+                .or_else(|| state.selection.ids().iter().next())
+                .cloned();
+            match target {
+                Some(id) => views::deliver(state, view_model::action::Action::open(id)),
+                None => Vec::new(),
+            }
+        }
         HostRequest::ClearSelection => selection::clear(state),
         HostRequest::Copy => clipboard::copy(state),
         HostRequest::Cut => clipboard::cut(state),

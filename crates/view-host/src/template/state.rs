@@ -41,8 +41,25 @@ pub struct TemplateState {
     bands: BandLayout,
     built_from: u64,
     emitted_notes: HashSet<NoteKey>,
+    /// The ids a drag selection adds to, from its first move until release:
+    /// the old selection when Ctrl is held, otherwise nothing.
+    marquee_base: Option<BTreeSet<SessionId>>,
+    /// Where the last right-click landed, in window coordinates.
+    context_at: (u16, u16),
 }
 
+impl TemplateState {
+    /// The frame message that opens the right-click menu where it landed.
+    fn context_menu(&self, on_entry: bool) -> TemplateOutput {
+        TemplateOutput::Frame(FrameMessage::OpenContextMenu(
+            crate::frame::state::ContextMenu {
+                x: self.context_at.0,
+                y: self.context_at.1,
+                on_entry,
+            },
+        ))
+    }
+}
 impl TemplateState {
     /// Creates the state for a View_Instance's first Template_Node.
     pub fn create(
@@ -71,6 +88,8 @@ impl TemplateState {
             bands: BandLayout::default(),
             built_from: 0,
             emitted_notes: HashSet::new(),
+            marquee_base: None,
+            context_at: (0, 0),
         };
         state.rebuild(store);
         state.built_from = store.revision();
@@ -236,6 +255,66 @@ impl TemplateState {
             TemplateMessage::Viewport(_) => {}
             // The Shell answers a row button press, from the Definition.
             TemplateMessage::RowButton { .. } => {}
+            TemplateMessage::Marquee { ids, additive } => {
+                let base = self.marquee_base.get_or_insert_with(|| {
+                    if additive {
+                        selection.ids().clone()
+                    } else {
+                        BTreeSet::new()
+                    }
+                });
+                let mut chosen = base.clone();
+                chosen.extend(
+                    ids.iter()
+                        .filter(|id| self.display.entry_ids.contains(id))
+                        .cloned(),
+                );
+                // The first entry the rectangle touches anchors a later
+                // Shift+click; the last is where the keyboard continues.
+                let next = Selection::from_parts(chosen, ids.first().cloned(), ids.last().cloned());
+                if next != *selection {
+                    outputs.push(TemplateOutput::Selection(next));
+                }
+            }
+            TemplateMessage::MarqueeEnded => self.marquee_base = None,
+            // Any right-click opens the empty-space menu; one that hit an
+            // entry is upgraded by the `ContextPress` that follows.
+            TemplateMessage::ContextAt { x, y } => {
+                let clamp = |value: f32| value.clamp(0.0, f32::from(u16::MAX)) as u16;
+                self.context_at = (clamp(x), clamp(y));
+                outputs.push(TemplateOutput::Frame(FrameMessage::RegionPressed(
+                    FocusRegion::ViewArea,
+                )));
+                outputs.push(self.context_menu(false));
+            }
+            TemplateMessage::ContextPress(row) => match row {
+                crate::template::RowHit::Entry(id) if self.display.entry_ids.contains(&id) => {
+                    // Right-clicking inside the selection keeps it, so a
+                    // group can be cut or copied; outside it, the entry
+                    // becomes the selection.
+                    if !selection.contains(&id) {
+                        push_if_changed(
+                            &mut outputs,
+                            selection,
+                            &self.display.entry_ids,
+                            Gesture::Select {
+                                id,
+                                mode: SelectMode::Replace,
+                            },
+                        );
+                    }
+                    outputs.push(self.context_menu(true));
+                }
+                crate::template::RowHit::Void => {
+                    push_if_changed(
+                        &mut outputs,
+                        selection,
+                        &self.display.entry_ids,
+                        Gesture::Clear,
+                    );
+                }
+                _ => {}
+            },
             TemplateMessage::PointerDown => {
                 self.type_ahead.clear();
                 outputs.push(TemplateOutput::Frame(FrameMessage::RegionPressed(
@@ -389,6 +468,8 @@ impl TemplateState {
             bands: BandLayout::default(),
             built_from: 0,
             emitted_notes: HashSet::new(),
+            marquee_base: None,
+            context_at: (0, 0),
         }
     }
 

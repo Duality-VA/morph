@@ -36,7 +36,7 @@ pub enum EscapeAction {
 pub fn resolve_escape(state: &FrameState) -> EscapeAction {
     if state.dialog.is_some() {
         EscapeAction::CloseDialog
-    } else if state.popover.is_some() {
+    } else if state.popover.is_some() || state.context_menu.is_some() {
         EscapeAction::ClosePopover
     } else if state.diagnostics.open {
         EscapeAction::CloseDiagnostics
@@ -212,7 +212,17 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         }
         FrameMessage::ClosePopover => {
             state.popover = None;
+            state.context_menu = None;
             Vec::new()
+        }
+        FrameMessage::OpenContextMenu(menu) => {
+            state.popover = None;
+            state.context_menu = Some(menu);
+            Vec::new()
+        }
+        FrameMessage::ContextChosen(item) => {
+            state.context_menu = None;
+            context_command(state, item)
         }
         FrameMessage::ConsumePress => Vec::new(),
         FrameMessage::CancelOperation => {
@@ -486,6 +496,7 @@ fn apply_escape(state: &mut FrameState) -> Vec<Effect> {
         }
         EscapeAction::ClosePopover => {
             state.popover = None;
+            state.context_menu = None;
             Vec::new()
         }
         EscapeAction::CloseDiagnostics => {
@@ -665,6 +676,30 @@ fn navigate(state: &FrameState, control: ToolbarControl, target: NavTarget) -> V
         vec![Effect::Request(HostRequest::Navigate(target))]
     } else {
         Vec::new()
+    }
+}
+
+/// Runs one context-menu command through the same checks as its toolbar
+/// button or shortcut, so the menu can never do what the toolbar refuses.
+fn context_command(state: &mut FrameState, item: crate::frame::state::ContextItem) -> Vec<Effect> {
+    use crate::frame::state::ContextItem;
+    match item {
+        ContextItem::Open => {
+            if state.pane.selection.count >= 1 {
+                vec![Effect::Request(HostRequest::OpenSelection)]
+            } else {
+                Vec::new()
+            }
+        }
+        ContextItem::Cut => action(state, ToolbarControl::Cut, HostRequest::Cut),
+        ContextItem::Copy => action(state, ToolbarControl::Copy, HostRequest::Copy),
+        ContextItem::Paste => action(state, ToolbarControl::Paste, HostRequest::Paste),
+        ContextItem::Rename => action(state, ToolbarControl::Rename, HostRequest::Rename),
+        ContextItem::Delete => action(state, ToolbarControl::Delete, HostRequest::Trash),
+        ContextItem::NewFolder => action(state, ToolbarControl::NewFolder, HostRequest::NewFolder),
+        ContextItem::Refresh => action(state, ToolbarControl::Refresh, HostRequest::Refresh),
+        ContextItem::ToggleHidden => toggle_hidden(state),
+        ContextItem::SelectAll => vec![Effect::Request(HostRequest::SelectAll)],
     }
 }
 

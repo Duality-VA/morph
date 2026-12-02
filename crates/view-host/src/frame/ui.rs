@@ -186,8 +186,247 @@ fn frame_content<'a, M: Clone + 'a>(
         }
     }
 
-    // Menus are drawn by their toolbar controls (see `frame::dropdown`).
+    // Toolbar menus are drawn by their controls (see `frame::dropdown`);
+    // the right-click menu opens wherever the pointer was.
+    if state.context_menu.is_some() {
+        let menu = context_menu_layer(state, assets, palette).map(map);
+        return stack(vec![base, menu])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     base
+}
+
+/// Height of one context-menu row.
+const MENU_ROW: f32 = 28.0;
+/// Height of one context-menu separator, its margins included.
+const MENU_SEPARATOR: f32 = 9.0;
+/// Width of the context menu.
+const MENU_WIDTH: f32 = 230.0;
+
+/// One line of the context menu.
+enum MenuLine {
+    Item {
+        item: crate::frame::state::ContextItem,
+        icon: IconName,
+        label: &'static str,
+        shortcut: Option<&'static str>,
+        enabled: bool,
+    },
+    Separator,
+}
+
+/// The lines of the menu for an entry or for empty space.
+fn context_lines(state: &FrameState, on_entry: bool) -> Vec<MenuLine> {
+    use crate::frame::state::ContextItem;
+    let control = |item: ContextItem,
+                   control: ToolbarControl,
+                   icon: IconName,
+                   label: &'static str| MenuLine::Item {
+        item,
+        icon,
+        label,
+        shortcut: toolbar::shortcut(control),
+        enabled: toolbar::is_enabled(control, state),
+    };
+    if on_entry {
+        vec![
+            MenuLine::Item {
+                item: ContextItem::Open,
+                icon: IconName::FolderOpen,
+                label: "Open",
+                shortcut: Some("Enter"),
+                enabled: state.pane.selection.count >= 1,
+            },
+            MenuLine::Separator,
+            control(ContextItem::Cut, ToolbarControl::Cut, IconName::Cut, "Cut"),
+            control(
+                ContextItem::Copy,
+                ToolbarControl::Copy,
+                IconName::Copy,
+                "Copy",
+            ),
+            control(
+                ContextItem::Paste,
+                ToolbarControl::Paste,
+                IconName::Paste,
+                "Paste",
+            ),
+            MenuLine::Separator,
+            control(
+                ContextItem::Rename,
+                ToolbarControl::Rename,
+                IconName::Rename,
+                "Rename",
+            ),
+            control(
+                ContextItem::Delete,
+                ToolbarControl::Delete,
+                IconName::Trash,
+                "Delete",
+            ),
+        ]
+    } else {
+        let hidden_label = if state.settings.show_hidden {
+            "Hide hidden files"
+        } else {
+            "Show hidden files"
+        };
+        let select_all = crate::frame::keymap::KEYMAP
+            .iter()
+            .find(|binding| binding.command == crate::frame::keymap::FrameCommand::SelectAll)
+            .map(|binding| binding.label);
+        vec![
+            control(
+                ContextItem::NewFolder,
+                ToolbarControl::NewFolder,
+                IconName::NewFolder,
+                "New folder",
+            ),
+            control(
+                ContextItem::Paste,
+                ToolbarControl::Paste,
+                IconName::Paste,
+                "Paste",
+            ),
+            MenuLine::Separator,
+            control(
+                ContextItem::Refresh,
+                ToolbarControl::Refresh,
+                IconName::Refresh,
+                "Refresh",
+            ),
+            MenuLine::Item {
+                item: ContextItem::ToggleHidden,
+                icon: if state.settings.show_hidden {
+                    IconName::EyeOff
+                } else {
+                    IconName::Eye
+                },
+                label: hidden_label,
+                shortcut: toolbar::shortcut(ToolbarControl::ShowHidden),
+                enabled: true,
+            },
+            MenuLine::Item {
+                item: ContextItem::SelectAll,
+                icon: IconName::Check,
+                label: "Select all",
+                shortcut: select_all,
+                enabled: state.pane.listing.item_count > 0,
+            },
+        ]
+    }
+}
+
+/// The right-click menu over the whole window: a click anywhere outside the
+/// card closes it, and the card opens at the pointer, flipped up or left
+/// when it would run off the window.
+fn context_menu_layer<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let Some(menu) = state.context_menu else {
+        return Space::new().into();
+    };
+    Responsive::new(move |size| {
+        let lines = context_lines(state, menu.on_entry);
+        let pad = space(SpaceToken::Xs);
+        let height = lines
+            .iter()
+            .map(|line| match line {
+                MenuLine::Item { .. } => MENU_ROW,
+                MenuLine::Separator => MENU_SEPARATOR,
+            })
+            .sum::<f32>()
+            + 2.0 * pad
+            + 2.0;
+        let (x, y) = (f32::from(menu.x), f32::from(menu.y));
+        let left = if x + MENU_WIDTH > size.width {
+            (x - MENU_WIDTH).max(0.0)
+        } else {
+            x
+        };
+        let top = if y + height > size.height {
+            (y - height).max(0.0)
+        } else {
+            y
+        };
+
+        let rows = lines.into_iter().map(|line| match line {
+            MenuLine::Separator => {
+                container(rule::horizontal(1.0).style(theme::separator(palette)))
+                    .padding(Padding::from([4.0, 0.0]))
+                    .into()
+            }
+            MenuLine::Item {
+                item,
+                icon,
+                label,
+                shortcut,
+                enabled,
+            } => {
+                let ink = if enabled {
+                    col(palette, ColorToken::Text)
+                } else {
+                    theme::disabled(col(palette, ColorToken::TextMuted))
+                };
+                let muted = if enabled {
+                    col(palette, ColorToken::TextMuted)
+                } else {
+                    ink
+                };
+                let mut parts: Vec<Element<'a, FrameMessage>> = vec![
+                    icon_element(assets, icon, f32::from(metrics::POPOVER_ICON), muted),
+                    text(label)
+                        .size(px(state, TextSize::Sm))
+                        .color(ink)
+                        .width(Length::Fill)
+                        .into(),
+                ];
+                if let Some(shortcut) = shortcut {
+                    parts.push(
+                        text(shortcut)
+                            .size(px(state, TextSize::Xs))
+                            .color(muted)
+                            .into(),
+                    );
+                }
+                button(
+                    container(
+                        row(parts)
+                            .spacing(space(SpaceToken::Sm))
+                            .align_y(Alignment::Center),
+                    )
+                    .center_y(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(MENU_ROW))
+                .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+                .style(theme::toolbar_button(palette, false))
+                .on_press_maybe(enabled.then_some(FrameMessage::ContextChosen(item)))
+                .into()
+            }
+        });
+        let card = container(column(rows).width(Length::Fill))
+            .width(Length::Fixed(MENU_WIDTH))
+            .padding(pad)
+            .style(theme::popover(palette));
+        // Presses on the card must not reach the dismiss layer beneath it.
+        let card = mouse_area(card)
+            .on_press(FrameMessage::ConsumePress)
+            .on_right_press(FrameMessage::ConsumePress);
+        let placed = container(card).padding(Padding::default().left(left).top(top));
+        let dismiss = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(FrameMessage::ClosePopover)
+            .on_right_press(FrameMessage::ClosePopover);
+        stack(vec![dismiss.into(), placed.into()])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    })
+    .into()
 }
 
 fn palette(state: &FrameState, assets: &Assets) -> Palette {

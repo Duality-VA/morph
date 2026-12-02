@@ -33,6 +33,10 @@ pub enum FrameMessage {
     },
     /// The blank part of the path bar was pressed.
     PathBarBlankPressed,
+    /// A right-click asked for the context menu at this window position.
+    OpenContextMenu(crate::frame::state::ContextMenu),
+    /// A context-menu command was chosen.
+    ContextChosen(crate::frame::state::ContextItem),
     /// A mouse button was pressed anywhere while the path editor was open.
     PointerPressed,
     /// The pointer moved while a path bar was open.
@@ -154,6 +158,8 @@ pub enum HostRequest {
     DeletePermanently,
     /// Select everything.
     SelectAll,
+    /// Open the selection, as a double-click would.
+    OpenSelection,
     /// Clear the selection.
     ClearSelection,
     /// Switch to a view.

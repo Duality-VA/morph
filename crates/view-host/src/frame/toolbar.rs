@@ -199,7 +199,8 @@ pub fn tooltip(control: ToolbarControl) -> String {
     }
 }
 
-fn shortcut(control: ToolbarControl) -> Option<&'static str> {
+/// The keyboard shortcut label of a control, when it has one.
+pub(crate) fn shortcut(control: ToolbarControl) -> Option<&'static str> {
     let command = match control {
         ToolbarControl::Back => FrameCommand::Back,
         ToolbarControl::Forward => FrameCommand::Forward,

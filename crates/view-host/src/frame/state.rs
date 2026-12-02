@@ -71,6 +71,8 @@ pub struct FrameState {
     pub pointer_y: Option<u16>,
     /// Whether the sidebar is collapsed to its icon rail.
     pub sidebar_collapsed: bool,
+    /// The open right-click menu, if any.
+    pub context_menu: Option<ContextMenu>,
 }
 
 impl FrameState {
@@ -98,6 +100,7 @@ impl FrameState {
             window_maximized: false,
             pointer_y: None,
             sidebar_collapsed: false,
+            context_menu: None,
         }
     }
 
@@ -613,6 +616,43 @@ pub enum FocusRegion {
     PathBar,
     /// The view area.
     ViewArea,
+}
+
+/// A right-click menu: where it opened and what it is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextMenu {
+    /// The pointer position in window coordinates.
+    pub x: u16,
+    /// The pointer position in window coordinates.
+    pub y: u16,
+    /// Whether it opened on an entry (open, cut, copy, rename, delete) or on
+    /// empty space (new folder, paste, refresh, view options).
+    pub on_entry: bool,
+}
+
+/// One right-click menu command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextItem {
+    /// Open the selection.
+    Open,
+    /// Cut the selection.
+    Cut,
+    /// Copy the selection.
+    Copy,
+    /// Paste the clipboard here.
+    Paste,
+    /// Rename the selected entry.
+    Rename,
+    /// Move the selection to the trash.
+    Delete,
+    /// Create a folder here.
+    NewFolder,
+    /// Re-read the folder.
+    Refresh,
+    /// Show or hide hidden files.
+    ToggleHidden,
+    /// Select every entry.
+    SelectAll,
 }
 
 /// The open popover.

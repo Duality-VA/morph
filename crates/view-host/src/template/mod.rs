@@ -417,6 +417,26 @@ pub enum TemplateMessage {
         /// Whether this was the second click of a double-click.
         double: bool,
     },
+    /// A drag rectangle now touches these entries, in Display_Order.
+    Marquee {
+        /// The entries inside the rectangle.
+        ids: Vec<SessionId>,
+        /// Whether Ctrl was held when the drag began, so the rectangle adds
+        /// to the old selection instead of replacing it.
+        additive: bool,
+    },
+    /// The drag rectangle was released.
+    MarqueeEnded,
+    /// A right-click landed at this window position. A `ContextPress`
+    /// follows when it hit the body.
+    ContextAt {
+        /// Window x.
+        x: f32,
+        /// Window y.
+        y: f32,
+    },
+    /// What a right-click in the body hit.
+    ContextPress(RowHit),
     /// A column header was clicked.
     HeaderClicked(FieldRef),
     /// A tree chevron was toggled.

@@ -5,6 +5,8 @@ use std::ops::Range;
 use view_model::template::TileSize;
 use view_model::tokens::Density;
 
+use view_model::action::SessionId;
+
 use crate::template::display::{DisplayOrder, Row};
 
 /// One unit a template virtualises and hit-tests.
@@ -271,6 +273,60 @@ pub fn hit(
         }
         None => crate::template::RowHit::Void,
     }
+}
+
+/// The entries a drag rectangle touches, in Display_Order.
+///
+/// `top..bottom` and `left..right` are in the body's content coordinates,
+/// the same space [`hit`] uses. A table or tree row spans the full width, so
+/// only its vertical extent matters; a tile counts when its column overlaps
+/// the rectangle horizontally. Group_Headers are never selected.
+pub fn entries_in(
+    layout: &BandLayout,
+    order: &DisplayOrder,
+    (left, top): (f32, f32),
+    (right, bottom): (f32, f32),
+    tile_width: u32,
+) -> Vec<SessionId> {
+    let mut ids = Vec::new();
+    if !(top.is_finite() && bottom.is_finite() && left.is_finite() && right.is_finite()) {
+        return ids;
+    }
+    let top = top.max(0.0);
+    for index in 0..layout.len() {
+        let (Some(band_top), Some(height)) = (layout.top(index), layout.height(index)) else {
+            continue;
+        };
+        let band_top = band_top as f32;
+        let band_bottom = band_top + height as f32;
+        if band_bottom <= top {
+            continue;
+        }
+        if band_top >= bottom {
+            break;
+        }
+        match layout.band(index) {
+            Some(Band::Row { row }) => {
+                if let Some(Row::Entry { id, .. }) = order.rows.get(row) {
+                    ids.push(id.clone());
+                }
+            }
+            Some(Band::Tiles { first, len }) if tile_width > 0 => {
+                let width = tile_width as f32;
+                for column in 0..len {
+                    let tile_left = column as f32 * width;
+                    if tile_left < right
+                        && tile_left + width > left
+                        && let Some(id) = order.entry_ids.get(first + column)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ids
 }
 
 /// The new offset that shows a Band completely by the smallest move.

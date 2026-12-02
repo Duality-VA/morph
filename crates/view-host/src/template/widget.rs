@@ -274,7 +274,10 @@ fn body<'a, M: Clone + 'a>(
         order,
         layout,
         map,
-        state.tile_px().map_or(1, |(width, _)| width),
+        node.grid
+            .map(|grid| tile_px(grid.tile, ctx.density).0)
+            .unwrap_or(1),
+        col(ctx, ColorToken::Accent),
     ));
     let epoch = state.scroll_request().0;
     scrollable(body)
@@ -874,6 +877,15 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for TemplateView<'_, M> {
             shell.publish((self.map)(TemplateMessage::PointerDown));
         }
 
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+            && let Some(position) = cursor.position_over(layout.bounds())
+        {
+            shell.publish((self.map)(TemplateMessage::ContextAt {
+                x: position.x,
+                y: position.y,
+            }));
+        }
+
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -984,6 +996,40 @@ fn printable(key: &keyboard::Key) -> Option<char> {
 struct BodyState {
     mods: keyboard::Modifiers,
     previous_click: Option<mouse::Click>,
+    drag: Option<Drag>,
+}
+
+/// A left-button press that may become a drag selection.
+#[derive(Debug)]
+struct Drag {
+    /// Where the press landed, relative to the body.
+    origin: iced::Point,
+    /// Where the pointer is now, relative to the body.
+    current: iced::Point,
+    /// Whether the pointer has moved far enough to be a drag.
+    active: bool,
+    /// Whether Ctrl was held at the press.
+    additive: bool,
+    /// The entries last reported, so an unchanged rectangle sends nothing.
+    last: Vec<view_model::action::SessionId>,
+}
+
+/// How far the pointer must move before a press becomes a drag selection, so
+/// a slightly shaky click still reads as a click.
+const DRAG_THRESHOLD: f32 = 4.0;
+
+impl Drag {
+    /// The rectangle between the press and the pointer, in body coordinates.
+    fn rectangle(&self) -> Rectangle {
+        let left = self.origin.x.min(self.current.x);
+        let top = self.origin.y.min(self.current.y);
+        Rectangle {
+            x: left,
+            y: top,
+            width: (self.origin.x - self.current.x).abs(),
+            height: (self.origin.y - self.current.y).abs(),
+        }
+    }
 }
 
 struct BandBody<'a, M> {
@@ -992,6 +1038,7 @@ struct BandBody<'a, M> {
     layout: &'a BandLayout,
     map: &'a dyn Fn(TemplateMessage) -> M,
     tile_width: u32,
+    accent: Color,
 }
 
 impl<'a, M> BandBody<'a, M> {
@@ -1001,6 +1048,7 @@ impl<'a, M> BandBody<'a, M> {
         layout: &'a BandLayout,
         map: &'a dyn Fn(TemplateMessage) -> M,
         tile_width: u32,
+        accent: Color,
     ) -> Self {
         Self {
             content,
@@ -1008,6 +1056,7 @@ impl<'a, M> BandBody<'a, M> {
             layout,
             map,
             tile_width,
+            accent,
         }
     }
 }
@@ -1067,6 +1116,34 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
             cursor,
             viewport,
         );
+        // The drag rectangle: a faint accent fill with a crisp accent edge,
+        // drawn over the rows so the selected ones show through it.
+        if let Some(drag) = &tree.state.downcast_ref::<BodyState>().drag
+            && drag.active
+        {
+            use iced::advanced::Renderer as _;
+            let origin = layout.bounds().position();
+            let local = drag.rectangle();
+            let bounds = Rectangle {
+                x: origin.x + local.x,
+                y: origin.y + local.y,
+                ..local
+            };
+            let mut fill = self.accent;
+            fill.a = 0.15;
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border: Border {
+                        color: self.accent,
+                        width: 1.0,
+                        radius: 2.0.into(),
+                    },
+                    ..renderer::Quad::default()
+                },
+                Background::Color(fill),
+            );
+        }
     }
 
     fn operate(
@@ -1107,6 +1184,68 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
             viewport,
         );
 
+        // A drag runs from the press until the release, wherever the pointer
+        // goes; the scrollable hands the body a levitating cursor once the
+        // pointer leaves it, so `land` reads its position anyway.
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let origin = layout.bounds().position();
+                let body = tree.state.downcast_mut::<BodyState>();
+                if let Some(drag) = body.drag.as_mut()
+                    && let Some(point) = cursor.land().position()
+                {
+                    drag.current = iced::Point::new(point.x - origin.x, point.y - origin.y);
+                    if !drag.active && drag.origin.distance(drag.current) >= DRAG_THRESHOLD {
+                        drag.active = true;
+                    }
+                    if drag.active {
+                        let area = drag.rectangle();
+                        let ids = crate::template::band::entries_in(
+                            self.layout,
+                            self.order,
+                            (area.x, area.y),
+                            (area.x + area.width, area.y + area.height),
+                            self.tile_width,
+                        );
+                        if ids != drag.last {
+                            drag.last.clone_from(&ids);
+                            shell.publish((self.map)(TemplateMessage::Marquee {
+                                ids,
+                                additive: drag.additive,
+                            }));
+                        }
+                        shell.request_redraw();
+                        shell.capture_event();
+                        return;
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let Some(position) = cursor.position_in(layout.bounds()) {
+                    let row = hit(
+                        self.layout,
+                        self.order,
+                        position.x,
+                        position.y,
+                        self.tile_width,
+                    );
+                    shell.publish((self.map)(TemplateMessage::ContextPress(row)));
+                    shell.capture_event();
+                    return;
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let body = tree.state.downcast_mut::<BodyState>();
+                if let Some(drag) = body.drag.take()
+                    && drag.active
+                {
+                    shell.publish((self.map)(TemplateMessage::MarqueeEnded));
+                    shell.request_redraw();
+                }
+            }
+            _ => {}
+        }
+
         if shell.is_event_captured() {
             return;
         }
@@ -1125,6 +1264,13 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
                 position.y,
                 self.tile_width,
             );
+            body.drag = Some(Drag {
+                origin: position,
+                current: position,
+                active: false,
+                additive: body.mods.control(),
+                last: Vec::new(),
+            });
             shell.publish((self.map)(TemplateMessage::Press {
                 row,
                 mods: mods_from(body.mods),
