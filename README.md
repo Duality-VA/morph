@@ -221,7 +221,13 @@ bills and office fixtures under `tests/fixtures/demo/` exercise every kind. The
 `hash` and `zlib` namespaces round-trip against independent encoders. The CP5
 folder scrapers search with `fs.find`, return `file` fields, and draw posters
 through the bounded thumbnail cache; the `games/` fixture is one folder per
-invented game with a generated poster and descriptor. No window Acceptance_Run
+invented game with a generated poster and descriptor. The `projects` Starter
+reads git's own files through the `hidden_entries` permission and shows each
+repository's branch, short commit, last commit and a Dirty value of `yes`, `no`
+or `?`; the committed `tests/fixtures/demo/projects-src/` repositories cover a
+clean tree, a size change, a same-size content change, a detached HEAD, a
+packed-refs-only branch, an index v4, a git file inside and one pointing
+outside, and a plain folder. No window Acceptance_Run
 has been recorded for this change, so a capability is marked working only where
 a test or a run observed it.
 
@@ -232,8 +238,8 @@ a test or a run observed it.
 | Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows and Linux) |
 | Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows and Linux) for the fixture views; the manual run in the four shipped views is not recorded |
 
-Platforms observed for this change: Windows (1533 automated tests, 0 failures) and
-Linux (1541, 0 failures), both through the full workspace suite. No manual window
+Platforms observed for this change: Windows (2447 automated tests, 0 failures) and
+Linux (2469, 0 failures), both through the full workspace suite. No manual window
 Acceptance_Run has been recorded yet, so the POC acceptance steps that need a person
 at the window — Requirements 28.1, 28.3, 28.5–28.11 and 28.16 — are **not claimed**
 here, and the story is not marked accepted until they are recorded.
