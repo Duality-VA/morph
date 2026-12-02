@@ -14,6 +14,7 @@ const MAX_CURSORS: usize = 1_024;
 pub struct LocationSessionId(u64);
 
 impl LocationSessionId {
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn new(value: u64) -> Self {
         Self(value)
     }

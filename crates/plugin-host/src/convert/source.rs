@@ -5,7 +5,9 @@
 //! the test printer build without a Lua state.
 
 use std::borrow::Cow;
+#[cfg(any(test, feature = "test-hooks"))]
 use std::cell::RefCell;
+#[cfg(any(test, feature = "test-hooks"))]
 use std::rc::Rc;
 
 use mlua::{Table, Value};
@@ -137,6 +139,7 @@ impl Source for MluaSource {
 
 /// The value stored in one [`OwnedSource`] node.
 #[derive(Clone, Debug)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) enum OwnedValue {
     /// `nil`.
     Nil,
@@ -155,6 +158,7 @@ pub(crate) enum OwnedValue {
 }
 
 /// One owned node. Table entries are mutable so cycles are expressible.
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) struct OwnedNode {
     value: OwnedValue,
     entries: RefCell<Vec<(KeyShape, OwnedSource)>>,
@@ -162,8 +166,10 @@ pub(crate) struct OwnedNode {
 
 /// A [`Source`] over an owned tree.
 #[derive(Clone)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub struct OwnedSource(Rc<OwnedNode>);
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl std::fmt::Debug for OwnedSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0.value {
@@ -182,6 +188,7 @@ impl std::fmt::Debug for OwnedSource {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl OwnedSource {
     fn alloc(value: OwnedValue) -> Self {
         Self(Rc::new(OwnedNode {
@@ -265,6 +272,7 @@ impl OwnedSource {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl Source for OwnedSource {
     fn identity(&self) -> Option<usize> {
         Some(Rc::as_ptr(&self.0) as usize)
