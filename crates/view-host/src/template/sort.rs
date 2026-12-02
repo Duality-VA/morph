@@ -19,6 +19,8 @@ pub struct SortKey<'a> {
     pub spec: &'a SortSpec,
     /// Whether directories sort before other entries.
     pub folders_first: bool,
+    /// Whether the size column shows folder item counts.
+    pub size_as_count: bool,
 }
 
 /// Sorts entries into ascending Display_Order within one level.
@@ -36,7 +38,7 @@ pub fn compare(left: &StoreEntry, right: &StoreEntry, key: SortKey<'_>) -> Order
         return left_partition.cmp(&right_partition);
     }
 
-    let order = value_cmp(left, right, &key.spec.by)
+    let order = value_cmp(left, right, &key.spec.by, key.size_as_count)
         .then_with(|| natural::cmp(&left.name, &right.name))
         .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
         .then_with(|| left.id.cmp(&right.id));
@@ -49,6 +51,13 @@ pub fn compare(left: &StoreEntry, right: &StoreEntry, key: SortKey<'_>) -> Order
 }
 
 fn partition(entry: &StoreEntry, key: SortKey<'_>) -> u8 {
+    if key.size_as_count && matches!(key.spec.by, FieldRef::Size) {
+        return if entry.kind == EntryKind::Directory {
+            0
+        } else {
+            1
+        };
+    }
     let has_value = has_value(entry, &key.spec.by);
     if key.folders_first {
         match (entry.kind == EntryKind::Directory, has_value) {
@@ -70,14 +79,29 @@ fn has_value(entry: &StoreEntry, field: &FieldRef) -> bool {
         FieldRef::Size => entry.size.is_some(),
         FieldRef::Modified => entry.modified.is_some(),
         FieldRef::Created => entry.created.is_some(),
-        FieldRef::ChildCount | FieldRef::Computed(_) => false,
+        FieldRef::ChildCount => entry.child_count.is_some(),
+        FieldRef::Computed(_) => false,
         FieldRef::Scraped(name) => entry.fields.contains_key(name),
     }
 }
 
-fn value_cmp(left: &StoreEntry, right: &StoreEntry, field: &FieldRef) -> Ordering {
+fn value_cmp(
+    left: &StoreEntry,
+    right: &StoreEntry,
+    field: &FieldRef,
+    size_as_count: bool,
+) -> Ordering {
     match field {
         FieldRef::Name => natural::cmp(&left.name, &right.name),
+        FieldRef::Size if size_as_count => match (left.kind, right.kind) {
+            (EntryKind::Directory, EntryKind::Directory) => left
+                .child_count
+                .map(|count| count.n)
+                .cmp(&right.child_count.map(|count| count.n)),
+            (EntryKind::Directory, _) => Ordering::Less,
+            (_, EntryKind::Directory) => Ordering::Greater,
+            _ => left.size.cmp(&right.size),
+        },
         FieldRef::Size => left.size.cmp(&right.size),
         FieldRef::Modified => left.modified.cmp(&right.modified),
         FieldRef::Created => left.created.cmp(&right.created),
@@ -85,7 +109,13 @@ fn value_cmp(left: &StoreEntry, right: &StoreEntry, field: &FieldRef) -> Orderin
             natural::cmp_chars(KindLabel::of(left).chars(), KindLabel::of(right).chars())
         }
         FieldRef::Ext => natural::cmp(&left.ext, &right.ext),
-        FieldRef::ChildCount | FieldRef::Computed(_) => Ordering::Equal,
+        FieldRef::ChildCount => match (left.child_count, right.child_count) {
+            (Some(left), Some(right)) => left.n.cmp(&right.n).then(left.cut.cmp(&right.cut)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
+        FieldRef::Computed(_) => Ordering::Equal,
         FieldRef::Scraped(name) => match (left.fields.get(name), right.fields.get(name)) {
             (Some(left), Some(right)) => field_value_cmp(left, right),
             _ => Ordering::Equal,
@@ -150,6 +180,7 @@ mod tests {
             modified: None,
             created: None,
             fields: FieldSet::new(),
+            child_count: None,
         }
     }
 
@@ -171,6 +202,7 @@ mod tests {
         let key = SortKey {
             spec: &spec(FieldRef::Size, SortDir::Asc),
             folders_first: true,
+            size_as_count: false,
         };
 
         let order = sort(&entries, key);
@@ -186,6 +218,7 @@ mod tests {
         let key = SortKey {
             spec: &spec(FieldRef::Size, SortDir::Desc),
             folders_first: true,
+            size_as_count: false,
         };
         let order = sort(&entries, key);
         assert_eq!(
@@ -207,6 +240,7 @@ mod tests {
         let key = SortKey {
             spec: &spec(FieldRef::Ext, SortDir::Asc),
             folders_first: false,
+            size_as_count: false,
         };
         assert_eq!(
             sort(&[zip.clone(), pdf.clone()], key),
@@ -225,6 +259,7 @@ mod tests {
         let key = SortKey {
             spec: &spec(FieldRef::Scraped(field), SortDir::Asc),
             folders_first: false,
+            size_as_count: false,
         };
         assert_eq!(
             sort(&[b, a], key),
@@ -246,10 +281,12 @@ mod tests {
         let asc = SortKey {
             spec: &spec(FieldRef::Size, SortDir::Asc),
             folders_first: true,
+            size_as_count: false,
         };
         let desc = SortKey {
             spec: &spec(FieldRef::Size, SortDir::Desc),
             folders_first: true,
+            size_as_count: false,
         };
 
         let ascending = sort(&entries, asc);
@@ -326,6 +363,7 @@ mod tests {
                     modified,
                     created,
                     fields,
+                    child_count: None,
                 }
             })
     }
@@ -341,7 +379,11 @@ mod tests {
             dir in prop_oneof![Just(SortDir::Asc), Just(SortDir::Desc)],
             folders_first in any::<bool>(),
         ) {
-            let key = SortKey { spec: &spec(by, dir), folders_first };
+            let key = SortKey {
+                spec: &spec(by, dir),
+                folders_first,
+                size_as_count: false,
+            };
             for left in &entries {
                 for right in &entries {
                     let forward = compare(left, right, key);
@@ -379,7 +421,11 @@ mod tests {
             folders_first in any::<bool>(),
         ) {
             prop_assume!(entries.len() == keys.len());
-            let key = SortKey { spec: &spec(by, dir), folders_first };
+            let key = SortKey {
+                spec: &spec(by, dir),
+                folders_first,
+                size_as_count: false,
+            };
             let mut permuted: Vec<(u64, StoreEntry)> = keys.into_iter().zip(entries.iter().cloned()).collect();
             permuted.sort_unstable_by_key(|(key, _)| *key);
             let permuted: Vec<StoreEntry> = permuted.into_iter().map(|(_, entry)| entry).collect();
@@ -406,8 +452,16 @@ mod tests {
                     .len()
                     == entries.len()
             );
-            let asc = SortKey { spec: &spec(by.clone(), SortDir::Asc), folders_first };
-            let desc = SortKey { spec: &spec(by, SortDir::Desc), folders_first };
+            let asc = SortKey {
+                spec: &spec(by.clone(), SortDir::Asc),
+                folders_first,
+                size_as_count: false,
+            };
+            let desc = SortKey {
+                spec: &spec(by, SortDir::Desc),
+                folders_first,
+                size_as_count: false,
+            };
             let ascending = sort(&entries, asc);
             let descending = sort(&entries, desc);
 

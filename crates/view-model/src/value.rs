@@ -22,8 +22,42 @@ pub enum CellValue<'a> {
     List(&'a [String]),
     /// A byte count.
     Bytes(u64),
-    /// A folder entry count.
+    /// The built-in `child_count`.
     Count(ChildCount),
+    /// The built-in `kind`, as its display label.
+    Kind(KindText<'a>),
+}
+
+/// The `kind` field's label, borrowed from the entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindText<'a> {
+    /// A directory.
+    Folder,
+    /// A file whose extension is known.
+    ExtFile(&'a str),
+    /// A file without an extension.
+    File,
+    /// A symbolic link.
+    Link,
+    /// Anything else.
+    Other,
+}
+
+impl std::fmt::Display for KindText<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Folder => formatter.write_str("Folder"),
+            Self::File => formatter.write_str("File"),
+            Self::Link => formatter.write_str("Link"),
+            Self::Other => formatter.write_str("Other"),
+            Self::ExtFile(ext) => {
+                for character in ext.chars().flat_map(char::to_uppercase) {
+                    formatter.write_str(character.encode_utf8(&mut [0; 4]))?;
+                }
+                formatter.write_str(" file")
+            }
+        }
+    }
 }
 
 impl CellValue<'_> {

@@ -40,6 +40,8 @@ fn ctx<'a>(assets: &'a Assets, density: Density) -> RenderCtx<'a> {
         zone: FixedOffset::UTC,
         focus: FocusRegion::ViewArea,
         captures_input: false,
+        now_ms: 0,
+        scraping: false,
     }
 }
 
@@ -52,6 +54,8 @@ fn table_config<'a>(columns: &'a [ColumnSpec], groups: Option<&'a [Group]>) -> T
         sort: None,
         groups,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     }
 }
 
@@ -209,6 +213,8 @@ fn a_bool_grid_title_falls_back_to_the_display_name() {
         sort: None,
         groups: None,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     };
     let (state, _) = TemplateState::create(
         &config,
@@ -243,6 +249,8 @@ fn tree_and_grid_render_their_entries() {
         sort: None,
         groups: None,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     };
     let store = FixtureStore::store(vec![
         FixtureStore::dir("d", "docs"),
@@ -277,6 +285,8 @@ fn tree_and_grid_render_their_entries() {
         sort: None,
         groups: None,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     };
     let (grid_state, _) = TemplateState::create(
         &grid_config,
@@ -319,6 +329,8 @@ fn sort_mark_is_visible_for_the_sorted_column() {
         sort: Some(&sort),
         groups: None,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     };
     let store = FixtureStore::store(vec![FixtureStore::file("a", "alpha")]);
     let (state, _) = TemplateState::create(&config, &store, metrics());
@@ -480,6 +492,8 @@ fn a_tree_chevron_click_expands_the_folder() {
         sort: None,
         groups: None,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     };
     let store = FixtureStore::store(vec![
         FixtureStore::dir("d", "docs"),

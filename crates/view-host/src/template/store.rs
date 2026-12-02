@@ -25,6 +25,8 @@ pub struct StoreEntry {
     pub created: Option<i64>,
     /// The entry's scraped field values.
     pub fields: FieldSet,
+    /// The folder's item count, when the Shell knows it.
+    pub child_count: Option<view_model::value::ChildCount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +170,7 @@ impl FixtureStore {
             modified: None,
             created: None,
             fields: FieldSet::new(),
+            child_count: None,
         }
     }
 

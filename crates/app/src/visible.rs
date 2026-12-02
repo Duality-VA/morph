@@ -79,6 +79,7 @@ fn store_entry(id: &HostSessionId, entry: &Entry, fields: &FieldValues) -> Store
         modified: entry.modified_at.map(engine_core::Timestamp::as_millis),
         created: entry.created_at.map(engine_core::Timestamp::as_millis),
         fields: fields.get(id).cloned().unwrap_or_else(FieldSet::new),
+        child_count: None,
     }
 }
 

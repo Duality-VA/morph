@@ -457,13 +457,13 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - `crates/plugin-host/src/fs_api.rs`: `fs.count(dir_id, { max })` returning `{ count, cut }` in `update` and `scrape.run` only, the `fs.list` id checks (`OutOfScope` for a link, `NotDirectory` for a file), `max` 1–10,000 with `limits::FS_COUNT_MAX` as default, paging with the session's hidden rule, no Session_Ids issued, `Timeout` with no partial count when the `fs` budget ends.
     - _Requirements: 23.6_
 
-  - [ ] 3.13 [Backend] Resolve values and cells in the `view-host` template data code
+  - [x] 3.13 [Backend] Resolve values and cells in the `view-host` template data code
     - `crates/view-host/src/template/mod.rs`: `RenderCtx` and `TemplateConfig` gain `now_ms` and `scraping`. `template/store.rs`: `StoreEntry` gains `child_count: Option<ChildCount>`.
     - `template/kind.rs`: `pub fn value_of(entry, field) -> Option<CellValue>` and `pub fn cell(entry, column, at) -> Cell { content, tone, badge, misfit }` with the default-format table (no format reproduces today's `cell_text`; `folders = "count"` shows `1 item` / `<n> items` / `10,000+ items` for folders). Keep the old `cell_text` as a test-only oracle.
     - `template/sort.rs`: `has_value` and `value_cmp` arms for `ChildCount` and `Computed`; the `folders = "count"` size column sorts by `(kind partition, value)`. `state.rs` `keep` resets the user's sort when its field no longer resolves. `TemplateSpec::reads_child_count()` and `TemplateState::visible_entry_ids()`.
     - _Requirements: 20.2, 20.6, 22.1, 23.1, 23.5, 23.7_
 
-  - [ ] 3.14 [Backend] Write the property test for default formats
+  - [x] 3.14 [Backend] Write the property test for default formats
     - **Property 14: Default formats reproduce today's cell text**
     - In `crates/view-host/src/template/kind.rs`, against the test-only `cell_text` oracle.
     - **Validates: Requirements 20.2, 20.6, 27.2**

@@ -59,6 +59,8 @@ fn display_order_10000_under_budget() {
         sort: None,
         groups: None,
         folders_first: true,
+        now_ms: 0,
+        scraping: false,
     };
 
     let mut durations = Vec::with_capacity(20);
@@ -120,6 +122,8 @@ fn scroll_frame_10000_under_budget() {
             sort: Some(&sort),
             groups: None,
             folders_first: true,
+            now_ms: 0,
+            scraping: false,
         };
         let (mut state, _) = TemplateState::create(&config, &store, metrics(grid.map(|g| g.tile)));
         state.update(
@@ -136,6 +140,8 @@ fn scroll_frame_10000_under_budget() {
             zone: FixedOffset::UTC,
             focus: FocusRegion::ViewArea,
             captures_input: false,
+            now_ms: 0,
+            scraping: false,
         };
 
         let mut cache = user_interface::Cache::default();

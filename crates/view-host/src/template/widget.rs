@@ -28,7 +28,7 @@ use crate::template::kind::{CellContent, cell_text};
 use crate::template::state::TemplateState;
 use crate::template::store::{EntryStore, StoreEntry};
 use crate::template::{
-    RenderCtx, TEMPLATE_SCROLL_ID, TemplateConfig, TemplateKind, TemplateMessage, ViewportReport,
+    RenderCtx, TEMPLATE_SCROLL_ID, TemplateConfig, TemplateMessage, ViewportReport,
 };
 
 /// Draws a template.

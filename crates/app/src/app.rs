@@ -217,6 +217,8 @@ impl App {
             zone: FixedOffset::UTC,
             focus: self.state.frame.focus,
             captures_input: self.state.frame.captures_input(),
+            now_ms: 0,
+            scraping: false,
         };
         let slot = template_slot(
             &self.state.store,

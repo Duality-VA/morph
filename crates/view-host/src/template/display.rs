@@ -77,6 +77,10 @@ pub fn build(store: &EntryStore, state: &TemplateState) -> DisplayOrder {
     let key = SortKey {
         spec: &state.sort,
         folders_first: config.folders_first,
+        size_as_count: config.columns.iter().any(|column| {
+            matches!(column.field, FieldRef::Size)
+                && column.folders == view_model::template::FolderCell::Count
+        }),
     };
     let mut seen = HashSet::new();
 
@@ -302,6 +306,8 @@ mod tests {
             sort: None,
             groups,
             folders_first: true,
+            now_ms: 0,
+            scraping: false,
         };
         TemplateState::for_test(config, TemplateMetrics::new(Density::Comfortable, None))
     }
@@ -420,6 +426,7 @@ mod tests {
                     SortKey {
                         spec: &state.sort,
                         folders_first: true,
+                        size_as_count: false,
                     },
                 );
                 let mut first_names: HashMap<SessionId, String> = HashMap::new();

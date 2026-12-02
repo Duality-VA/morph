@@ -2,8 +2,10 @@
 
 use engine_core::dto::EntryKind;
 use view_model::field::FieldRef;
-use view_model::format::{self, ZoneOffsets};
-use view_model::value::FieldValue;
+use view_model::format::{self, FormatTime, Formatted, ZoneOffsets};
+use view_model::template::{ColumnSpec, FolderCell};
+use view_model::tokens::Tone;
+use view_model::value::{CellValue, ChildCount, FieldValue, KindText};
 
 use crate::template::store::StoreEntry;
 
@@ -113,6 +115,175 @@ pub enum CellContent {
     Badges(Vec<String>),
 }
 
+/// One drawn cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cell {
+    /// The content.
+    pub content: CellContent,
+    /// The rule's tone.
+    pub tone: Option<Tone>,
+    /// Whether the text is drawn inside a badge.
+    pub badge: bool,
+    /// Whether the column's format did not fit the value.
+    pub misfit: bool,
+}
+
+/// The `CellValue` of one field, borrowed from the entry.
+pub fn value_of<'e>(entry: &'e StoreEntry, field: &FieldRef) -> Option<CellValue<'e>> {
+    match field {
+        FieldRef::Name => Some(CellValue::Text(&entry.name)),
+        FieldRef::Size => entry.size.map(CellValue::Bytes),
+        FieldRef::Modified => entry.modified.map(CellValue::Time),
+        FieldRef::Created => entry.created.map(CellValue::Time),
+        FieldRef::Kind => Some(CellValue::Kind(match entry.kind {
+            EntryKind::Directory => KindText::Folder,
+            EntryKind::File if !entry.ext.is_empty() => KindText::ExtFile(&entry.ext),
+            EntryKind::File => KindText::File,
+            EntryKind::Symlink => KindText::Link,
+            _ => KindText::Other,
+        })),
+        FieldRef::Ext => Some(CellValue::Text(&entry.ext)),
+        FieldRef::ChildCount => match (entry.kind, entry.child_count) {
+            (EntryKind::Directory, Some(count)) => Some(CellValue::Count(count)),
+            _ => None,
+        },
+        FieldRef::Computed(_) => None,
+        FieldRef::Scraped(name) => entry.fields.get(name).map(|value| match value {
+            FieldValue::Text(text) => CellValue::Text(text),
+            FieldValue::Number(number) => CellValue::Number(*number),
+            FieldValue::Bool(value) => CellValue::Bool(*value),
+            FieldValue::Time(time) => CellValue::Time(*time),
+            FieldValue::List(items) => CellValue::List(items),
+        }),
+    }
+}
+
+/// Formats and rules one cell the way the template draws it.
+pub fn cell(entry: &StoreEntry, column: &ColumnSpec, at: FormatTime<'_>) -> Cell {
+    let own = value_of(entry, &column.field);
+    if let Some(computed) = &column.computed {
+        let from_value = value_of(entry, &computed.from);
+        let matched = view_model::rules::first_match(
+            &column.rules,
+            |field| match field {
+                Some(field) => value_of(entry, field),
+                None => from_value,
+            },
+            at.now_ms,
+        );
+        let (content, tone, badge) = match matched {
+            Some(index) => {
+                let effect = &column.rules[index].effect;
+                let content = match &effect.text {
+                    Some(text) => CellContent::Text(text.clone()),
+                    None => match value_of(entry, &computed.from) {
+                        Some(value) => content_of(entry, column, &value, &computed.from, at),
+                        None => CellContent::Empty,
+                    },
+                };
+                (content, effect.tone, effect.badge)
+            }
+            None => {
+                let effect = &computed.default;
+                let content = match &effect.text {
+                    Some(text) => CellContent::Text(text.clone()),
+                    None => CellContent::Empty,
+                };
+                (content, effect.tone, effect.badge)
+            }
+        };
+        return Cell {
+            content,
+            tone,
+            badge,
+            misfit: false,
+        };
+    }
+
+    let (mut content, misfit) = match &column.format {
+        Some(format) => match own {
+            Some(value) => match format::apply(format, &value, at) {
+                Formatted::Text(text) => (CellContent::Text(text), false),
+                Formatted::Misfit(text) => (CellContent::Text(text), true),
+            },
+            None => (CellContent::Empty, false),
+        },
+        None => (default_content(entry, column, at.zone), false),
+    };
+
+    let matched = view_model::rules::first_match(
+        &column.rules,
+        |field| match field {
+            Some(field) => value_of(entry, field),
+            None => own,
+        },
+        at.now_ms,
+    );
+    let mut tone = None;
+    let mut badge = false;
+    if let Some(effect) = matched.map(|index| &column.rules[index].effect) {
+        tone = effect.tone;
+        badge = effect.badge;
+        if let Some(text) = &effect.text
+            && !matches!(column.field, FieldRef::Name)
+        {
+            content = CellContent::Text(text.clone());
+        }
+    }
+    Cell {
+        content,
+        tone,
+        badge,
+        misfit,
+    }
+}
+
+fn content_of(
+    entry: &StoreEntry,
+    column: &ColumnSpec,
+    value: &CellValue<'_>,
+    field: &FieldRef,
+    at: FormatTime<'_>,
+) -> CellContent {
+    match &column.format {
+        Some(format) => match format::apply(format, value, at) {
+            Formatted::Text(text) | Formatted::Misfit(text) => CellContent::Text(text),
+        },
+        None => match field {
+            FieldRef::Size if column.folders == FolderCell::Count => {
+                match (entry.kind, entry.child_count) {
+                    (EntryKind::Directory, Some(count)) => CellContent::Text(count_text(count)),
+                    _ => cell_text(entry, field, at.zone),
+                }
+            }
+            _ => cell_text(entry, field, at.zone),
+        },
+    }
+}
+
+fn default_content(entry: &StoreEntry, column: &ColumnSpec, zone: &dyn ZoneOffsets) -> CellContent {
+    if matches!(column.field, FieldRef::Size)
+        && column.folders == FolderCell::Count
+        && entry.kind == EntryKind::Directory
+    {
+        return match entry.child_count {
+            Some(count) => CellContent::Text(count_text(count)),
+            None => CellContent::Empty,
+        };
+    }
+    cell_text(entry, &column.field, zone)
+}
+
+/// The folder-count cell text, with `+` when the count was cut.
+pub fn count_text(count: ChildCount) -> String {
+    let text = format::count(u64::from(count.n), "item");
+    if count.cut {
+        text.replacen(' ', "+ ", 1)
+    } else {
+        text
+    }
+}
+
 /// Formats one field reference for one entry.
 pub fn cell_text(entry: &StoreEntry, field: &FieldRef, zone: &dyn ZoneOffsets) -> CellContent {
     match field {
@@ -161,10 +332,10 @@ fn format_number(number: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_core::dto::EntryKind;
     use view_model::action::SessionId;
     use view_model::field::FieldName;
     use view_model::format::FixedOffset;
+    use view_model::template::ColumnAlign;
     use view_model::value::FieldSet;
 
     fn entry(kind: EntryKind, ext: &str) -> StoreEntry {
@@ -177,6 +348,7 @@ mod tests {
             modified: None,
             created: None,
             fields: FieldSet::new(),
+            child_count: None,
         }
     }
 
@@ -276,5 +448,206 @@ mod tests {
             cell_text(&file, &FieldRef::Scraped(missing), &FixedOffset::UTC),
             CellContent::Empty
         );
+    }
+
+    fn default_column(field: FieldRef) -> ColumnSpec {
+        ColumnSpec::of(
+            field,
+            std::num::NonZeroU16::new(1).expect("one"),
+            ColumnAlign::Start,
+        )
+    }
+
+    #[test]
+    fn a_count_format_renders_folders_with_the_item_noun() {
+        let mut folder = entry(EntryKind::Directory, "");
+        folder.child_count = Some(ChildCount { n: 1, cut: false });
+        let mut column = default_column(FieldRef::Size);
+        column.folders = FolderCell::Count;
+        let drawn = cell(
+            &folder,
+            &column,
+            FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: 0,
+            },
+        );
+        assert_eq!(drawn.content, CellContent::Text("1 item".to_owned()));
+
+        folder.child_count = Some(ChildCount {
+            n: 10_000,
+            cut: true,
+        });
+        let drawn = cell(
+            &folder,
+            &column,
+            FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: 0,
+            },
+        );
+        assert_eq!(drawn.content, CellContent::Text("10,000+ items".to_owned()));
+    }
+
+    #[test]
+    fn a_format_misfit_keeps_the_plain_text() {
+        let mut file = entry(EntryKind::File, "");
+        let title = FieldName::new("title").expect("valid field");
+        file.fields
+            .insert(title.clone(), FieldValue::Text("abc".to_owned()));
+        let mut column = default_column(FieldRef::Scraped(title));
+        column.format = Some(view_model::template::ColumnFormat::Money { currency: None });
+        let drawn = cell(
+            &file,
+            &column,
+            FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: 0,
+            },
+        );
+        assert!(drawn.misfit);
+        assert_eq!(drawn.content, CellContent::Text("abc".to_owned()));
+    }
+
+    #[test]
+    fn a_rule_sets_the_tone_badge_and_text() {
+        use view_model::rules::{CellRule, Condition, Num, RuleEffect, RuleTest};
+
+        let mut file = entry(EntryKind::File, "");
+        let amount = FieldName::new("amount").expect("valid field");
+        file.fields
+            .insert(amount.clone(), FieldValue::Number(-12.5));
+        let mut column = default_column(FieldRef::Scraped(amount));
+        column.rules = vec![CellRule {
+            test: RuleTest {
+                field: None,
+                condition: Condition::Lt(Num::new(0.0).expect("finite")),
+            },
+            effect: RuleEffect {
+                tone: Some(Tone::Danger),
+                badge: true,
+                text: Some("Overdue".to_owned()),
+            },
+        }];
+        let drawn = cell(
+            &file,
+            &column,
+            FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: 0,
+            },
+        );
+        assert_eq!(drawn.content, CellContent::Text("Overdue".to_owned()));
+        assert_eq!(drawn.tone, Some(Tone::Danger));
+        assert!(drawn.badge);
+    }
+
+    #[test]
+    fn a_computed_cell_uses_the_matching_rule_or_its_default() {
+        use view_model::rules::{CellRule, Condition, RuleEffect, RuleTest};
+        use view_model::template::ComputedSpec;
+
+        let mut file = entry(EntryKind::File, "");
+        let paid = FieldName::new("paid").expect("valid field");
+        file.fields.insert(paid.clone(), FieldValue::Bool(true));
+        let mut column = default_column(FieldRef::Computed(
+            FieldName::new("status").expect("valid field"),
+        ));
+        column.computed = Some(ComputedSpec {
+            from: FieldRef::Name,
+            default: RuleEffect {
+                text: Some("Open".to_owned()),
+                ..Default::default()
+            },
+        });
+        column.rules = vec![
+            CellRule {
+                test: RuleTest {
+                    field: Some(FieldRef::Scraped(paid)),
+                    condition: Condition::Equals(view_model::rules::Literal::Bool(true)),
+                },
+                effect: RuleEffect {
+                    tone: Some(Tone::Success),
+                    text: Some("Paid".to_owned()),
+                    ..Default::default()
+                },
+            },
+            CellRule {
+                test: RuleTest {
+                    field: None,
+                    condition: Condition::Contains("report".to_owned()),
+                },
+                effect: RuleEffect {
+                    tone: Some(Tone::Danger),
+                    text: Some("Overdue".to_owned()),
+                    ..Default::default()
+                },
+            },
+        ];
+        let drawn = cell(
+            &file,
+            &column,
+            FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: 0,
+            },
+        );
+        assert_eq!(drawn.content, CellContent::Text("Paid".to_owned()));
+        assert_eq!(drawn.tone, Some(Tone::Success));
+
+        file.fields.clear();
+        let drawn = cell(
+            &file,
+            &column,
+            FormatTime {
+                zone: &FixedOffset::UTC,
+                now_ms: 0,
+            },
+        );
+        assert_eq!(drawn.content, CellContent::Text("Overdue".to_owned()));
+        assert_eq!(drawn.tone, Some(Tone::Danger));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+        // Feature: plugin-mode, Property 14: Default formats reproduce today's cell text
+        #[test]
+        fn default_formats_reproduce_cell_text(
+            name in "[a-zA-Z0-9 ._-]{0,24}",
+            size in proptest::option::of(0_u64..1_000_000_000),
+            modified in proptest::option::of(-1_000_000_000_i64..2_000_000_000),
+            field in proptest::sample::select(vec![
+                FieldRef::Name,
+                FieldRef::Size,
+                FieldRef::Modified,
+                FieldRef::Created,
+                FieldRef::Kind,
+                FieldRef::Ext,
+            ]),
+        ) {
+            let mut file = StoreEntry {
+                id: SessionId::new("e1"),
+                name: name.clone(),
+                kind: EntryKind::File,
+                ext: "txt".to_owned(),
+                size,
+                modified,
+                created: modified,
+                fields: FieldSet::new(),
+                child_count: None,
+            };
+            let column = default_column(field);
+            let at = FormatTime { zone: &FixedOffset::UTC, now_ms: 0 };
+            let value = cell(&file, &column, at);
+            let oracle = cell_text(&file, &column.field, at.zone);
+            proptest::prop_assert_eq!(value.content, oracle);
+            proptest::prop_assert!(!value.misfit);
+
+            file.kind = EntryKind::Directory;
+            let value = cell(&file, &column, at);
+            let oracle = cell_text(&file, &column.field, at.zone);
+            proptest::prop_assert_eq!(value.content, oracle);
+        }
     }
 }

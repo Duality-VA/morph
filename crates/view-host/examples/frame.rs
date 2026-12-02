@@ -1062,6 +1062,8 @@ impl Example {
             zone: FixedOffset::UTC,
             focus: self.frame.focus,
             captures_input: self.frame.captures_input(),
+            now_ms: 0,
+            scraping: false,
         };
         let state = self.template_state.as_ref();
         let selection = &self.selection;

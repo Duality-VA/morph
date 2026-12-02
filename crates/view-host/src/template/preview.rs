@@ -233,6 +233,7 @@ mod tests {
             modified: None,
             created: None,
             fields: FieldSet::new(),
+            child_count: None,
         }
     }
 

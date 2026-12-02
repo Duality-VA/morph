@@ -111,6 +111,12 @@ impl TemplateState {
         }
         self.plugin_sort = new_sort;
         self.config = TemplateSpec::from_config(node);
+        if !self.config.field_is_visible(&self.sort.by) {
+            self.sort = self.plugin_sort.clone().unwrap_or(SortSpec {
+                by: FieldRef::Name,
+                dir: SortDir::Asc,
+            });
+        }
         self.metrics = metrics;
         self.emitted_notes.clear();
         self.rebuild(store);
@@ -126,6 +132,36 @@ impl TemplateState {
 
     /// Ends a View_Instance's state.
     pub fn discard(self) {}
+
+    /// Records the render time and scrape state the next rebuild uses.
+    pub fn set_now(&mut self, now_ms: i64, scraping: bool) {
+        self.config.set_now(now_ms, scraping);
+    }
+
+    /// The entries of the visible bands, in Display_Order (Requirement 23.3).
+    pub fn visible_entry_ids(&self) -> Vec<SessionId> {
+        use crate::template::band::Band;
+
+        let range = crate::template::band::visible_range(self.offset, self.viewport, &self.bands);
+        let mut ids = Vec::new();
+        for index in range {
+            match self.bands.band(index) {
+                Some(Band::Row { row }) => {
+                    if let Some(Row::Entry { id, .. }) = self.display.rows.get(row) {
+                        ids.push(id.clone());
+                    }
+                }
+                Some(Band::Tiles { first, len }) => {
+                    let end = (first + len).min(self.display.entry_ids.len());
+                    if first < end {
+                        ids.extend(self.display.entry_ids[first..end].iter().cloned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        ids
+    }
 
     /// Rebuilds the Band layout after a density change.
     pub fn set_metrics(
@@ -748,6 +784,8 @@ mod tests {
             sort,
             groups,
             folders_first: true,
+            now_ms: 0,
+            scraping: false,
         }
     }
 
@@ -760,6 +798,8 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: true,
+            now_ms: 0,
+            scraping: false,
         }
     }
 
@@ -1115,6 +1155,8 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: true,
+            now_ms: 0,
+            scraping: false,
         }
     }
 

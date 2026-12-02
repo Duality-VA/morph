@@ -8,7 +8,9 @@ use view_model::format::FixedOffset;
 use view_model::node::ViewNode;
 use view_model::palette::Palette;
 use view_model::selection::Selection;
-use view_model::template::{CardsSpec, ColumnSpec, GridSpec, Group, SortSpec, TileSize};
+use view_model::template::{
+    CardsSpec, ColumnSpec, FolderCell, GridSpec, Group, SortSpec, TileSize,
+};
 use view_model::tokens::{Density, FontScale, row_height_px};
 
 use crate::assets::Assets;
@@ -76,6 +78,10 @@ pub struct TemplateConfig<'a> {
     pub groups: Option<&'a [Group]>,
     /// Whether folders sort first.
     pub folders_first: bool,
+    /// The render time in epoch milliseconds.
+    pub now_ms: i64,
+    /// Whether a scrape is still filling fields.
+    pub scraping: bool,
 }
 
 impl Default for TemplateConfig<'_> {
@@ -88,6 +94,8 @@ impl Default for TemplateConfig<'_> {
             sort: None,
             groups: None,
             folders_first: false,
+            now_ms: 0,
+            scraping: false,
         }
     }
 }
@@ -120,6 +128,10 @@ pub struct TemplateSpec {
     pub groups: Option<Vec<Group>>,
     /// Whether folders sort first.
     pub folders_first: bool,
+    /// The render time in epoch milliseconds.
+    pub now_ms: i64,
+    /// Whether a scrape is still filling fields.
+    pub scraping: bool,
 }
 
 impl TemplateSpec {
@@ -133,7 +145,67 @@ impl TemplateSpec {
             sort: config.sort.cloned(),
             groups: config.groups.map(|groups| groups.to_vec()),
             folders_first: config.folders_first,
+            now_ms: config.now_ms,
+            scraping: config.scraping,
         }
+    }
+
+    /// Records the render time and scrape state a rebuild uses.
+    pub fn set_now(&mut self, now_ms: i64, scraping: bool) {
+        self.now_ms = now_ms;
+        self.scraping = scraping;
+    }
+
+    /// Whether any visible column resolves `field`.
+    pub fn field_is_visible(&self, field: &FieldRef) -> bool {
+        if self.kind.is_tiles() {
+            return true;
+        }
+        self.columns
+            .iter()
+            .any(|column| column.visible && &column.field == field)
+    }
+
+    /// Whether the template reads `child_count` anywhere.
+    pub fn reads_child_count(&self) -> bool {
+        fn is_count(field: &FieldRef) -> bool {
+            matches!(field, FieldRef::ChildCount)
+        }
+        let rules = |rules: &[view_model::rules::CellRule]| {
+            rules
+                .iter()
+                .any(|rule| rule.test.field.as_ref().is_some_and(is_count))
+        };
+        let columns = self.columns.iter().any(|column| {
+            is_count(&column.field)
+                || column.folders == FolderCell::Count
+                || rules(&column.rules)
+                || column
+                    .computed
+                    .as_ref()
+                    .is_some_and(|computed| is_count(&computed.from))
+        });
+        let sort = self.sort.as_ref().is_some_and(|sort| is_count(&sort.by));
+        let grid = self.grid.as_ref().is_some_and(|grid| {
+            is_count(&grid.title)
+                || grid.subtitle.as_ref().is_some_and(is_count)
+                || grid.badges.as_ref().is_some_and(is_count)
+                || grid.group_by.as_ref().is_some_and(|by| is_count(&by.field))
+        });
+        let cards = self.cards.as_ref().is_some_and(|cards| {
+            is_count(&cards.title)
+                || cards.subtitle.as_ref().is_some_and(is_count)
+                || cards.fields.iter().any(|field| is_count(&field.field))
+                || cards
+                    .badge
+                    .as_ref()
+                    .is_some_and(|badge| is_count(&badge.field))
+                || cards
+                    .group_by
+                    .as_ref()
+                    .is_some_and(|by| is_count(&by.field))
+        });
+        columns || sort || grid || cards
     }
 
     /// The grid's or cards' tile size, or `None` for a table or tree.
@@ -191,6 +263,8 @@ mod tests {
             sort: Some(&sort),
             groups: Some(&groups),
             folders_first: false,
+            now_ms: 0,
+            scraping: false,
         };
 
         let spec = TemplateSpec::from_config(&config);
@@ -210,6 +284,8 @@ mod tests {
             sort: None,
             groups: None,
             folders_first: true,
+            now_ms: 0,
+            scraping: false,
         };
         assert_eq!(table.tile_size(), None);
     }
@@ -367,6 +443,10 @@ pub struct RenderCtx<'a> {
     pub focus: FocusRegion,
     /// Whether a dialog captures input.
     pub captures_input: bool,
+    /// The render time in epoch milliseconds.
+    pub now_ms: i64,
+    /// Whether a scrape is still filling fields.
+    pub scraping: bool,
 }
 
 /// Borrows the configuration of a Template_Node.
@@ -380,6 +460,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,
+            now_ms: 0,
+            scraping: false,
         }),
         ViewNode::Tree(spec) => Some(TemplateConfig {
             kind: TemplateKind::Tree,
@@ -389,6 +471,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,
+            now_ms: 0,
+            scraping: false,
         }),
         ViewNode::Grid(spec) => Some(TemplateConfig {
             kind: TemplateKind::Grid,
@@ -398,6 +482,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,
+            now_ms: 0,
+            scraping: false,
         }),
         ViewNode::Cards(spec) => Some(TemplateConfig {
             kind: TemplateKind::Cards,
@@ -407,6 +493,8 @@ pub fn config_from(node: &ViewNode) -> Option<TemplateConfig<'_>> {
             sort: spec.sort.as_ref(),
             groups: spec.groups.as_deref(),
             folders_first: spec.folders_first,
+            now_ms: 0,
+            scraping: false,
         }),
         _ => None,
     }

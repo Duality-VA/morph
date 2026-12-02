@@ -143,6 +143,7 @@ fn plain(value: &CellValue<'_>, zone: &dyn ZoneOffsets) -> String {
         CellValue::List(items) => items.join(", "),
         CellValue::Bytes(bytes) => bytes.to_string(),
         CellValue::Count(count) => count.n.to_string(),
+        CellValue::Kind(kind) => kind.to_string(),
     }
 }
 

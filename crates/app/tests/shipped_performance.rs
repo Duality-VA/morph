@@ -433,6 +433,8 @@ fn scroll_frame_median() -> Duration {
         zone: FixedOffset::UTC,
         focus: FocusRegion::ViewArea,
         captures_input: false,
+        now_ms: 0,
+        scraping: false,
     };
     let identity = |message: TemplateMessage| message;
     let mut renderer = block_on(Renderer::new(

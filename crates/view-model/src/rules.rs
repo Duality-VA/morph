@@ -152,6 +152,7 @@ fn equals(literal: &Literal, value: &CellValue<'_>) -> bool {
     match (literal, value) {
         (Literal::Text(text), CellValue::Text(value)) => text == value,
         (Literal::Text(text), CellValue::List(items)) => items.iter().any(|item| item == text),
+        (Literal::Text(text), CellValue::Kind(kind)) => text == &kind.to_string(),
         (Literal::Number(number), value) => {
             value.as_number().is_some_and(|value| value == number.get())
         }
@@ -181,6 +182,7 @@ fn contains(needle: &str, value: &CellValue<'_>) -> bool {
         CellValue::List(items) => items
             .iter()
             .any(|item| item.to_lowercase().contains(&needle)),
+        CellValue::Kind(kind) => kind.to_string().to_lowercase().contains(&needle),
         _ => false,
     }
 }
