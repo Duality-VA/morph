@@ -229,6 +229,49 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.settings_window = None;
             Vec::new()
         }
+        FrameMessage::SetReopenTabs(on) => {
+            state.settings.reopen_tabs = on;
+            Vec::new()
+        }
+        FrameMessage::SetSquareCorners(square) => {
+            state.settings.square_corners = square;
+            Vec::new()
+        }
+        // A press shows the tab at once and arms a drag; the tab only moves
+        // once the pointer reaches another tab.
+        FrameMessage::TabPressed(index) => {
+            state.tab_drag = Some(index);
+            if index != state.active_tab && index < state.tabs.len() {
+                vec![Effect::Request(HostRequest::SwitchTab(index))]
+            } else {
+                Vec::new()
+            }
+        }
+        // The application owns the order and sends it back as `Tabs`, so the
+        // dragged tab is followed to the index it now has.
+        FrameMessage::TabEntered(index) => match state.tab_drag {
+            Some(from) if from != index && index < state.tabs.len() => {
+                state.tab_drag = Some(index);
+                vec![Effect::Request(HostRequest::MoveTab { from, to: index })]
+            }
+            _ => Vec::new(),
+        },
+        FrameMessage::TabDragEnded => {
+            state.tab_drag = None;
+            Vec::new()
+        }
+        FrameMessage::TabClosed(index) => {
+            if state.tabs.len() > 1 && index < state.tabs.len() {
+                vec![Effect::Request(HostRequest::CloseTab(index))]
+            } else {
+                Vec::new()
+            }
+        }
+        FrameMessage::NewTab => vec![Effect::Request(HostRequest::NewTab)],
+        FrameMessage::OpenEntryInNewTab(id) => vec![Effect::Request(HostRequest::OpenInNewTab {
+            entry: Some(id),
+            background: true,
+        })],
         // A drag keeps the pointer's offset from the card's corner, so the
         // card moves with the pointer instead of jumping to it.
         FrameMessage::SettingsDragStarted { x, y } => {
@@ -577,6 +620,26 @@ fn apply_command(state: &mut FrameState, command: FrameCommand) -> Vec<Effect> {
             state.focus = previous_region(state.focus);
             vec![Effect::BlurFields]
         }
+        FrameCommand::NewTab => vec![Effect::Request(HostRequest::NewTab)],
+        FrameCommand::CloseTab => {
+            if state.tabs.len() > 1 {
+                vec![Effect::Request(HostRequest::CloseTab(state.active_tab))]
+            } else {
+                Vec::new()
+            }
+        }
+        FrameCommand::NextTab | FrameCommand::PreviousTab => {
+            let count = state.tabs.len();
+            if count < 2 {
+                return Vec::new();
+            }
+            let next = if command == FrameCommand::NextTab {
+                (state.active_tab + 1) % count
+            } else {
+                (state.active_tab + count - 1) % count
+            };
+            vec![Effect::Request(HostRequest::SwitchTab(next))]
+        }
     }
 }
 
@@ -787,6 +850,16 @@ fn context_command(state: &mut FrameState, item: crate::frame::state::ContextIte
                 Vec::new()
             }
         }
+        ContextItem::OpenInNewTab => {
+            if state.pane.selection.count == 1 && state.pane.selection.folders == 1 {
+                vec![Effect::Request(HostRequest::OpenInNewTab {
+                    entry: None,
+                    background: false,
+                })]
+            } else {
+                Vec::new()
+            }
+        }
         ContextItem::Cut => action(state, ToolbarControl::Cut, HostRequest::Cut),
         ContextItem::Copy => action(state, ToolbarControl::Copy, HostRequest::Copy),
         ContextItem::Paste => action(state, ToolbarControl::Paste, HostRequest::Paste),
@@ -841,6 +914,9 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
                     NavKind::Forward => {
                         state.pane.history.forward(previous);
                     }
+                    // The application already put this tab's own history in
+                    // place, so the switch records nothing.
+                    NavKind::Switch => {}
                 }
             }
 
@@ -899,6 +975,10 @@ fn apply_host_update(state: &mut FrameState, update: HostUpdate) -> Vec<Effect> 
             state.status_note = Some(StatusNote { text, raised_at });
         }
         HostUpdate::Diagnostics(rows) => state.diagnostics.set_rows(rows),
+        HostUpdate::Tabs { titles, active } => {
+            state.active_tab = active.min(titles.len().saturating_sub(1));
+            state.tabs = titles;
+        }
     }
 
     effects

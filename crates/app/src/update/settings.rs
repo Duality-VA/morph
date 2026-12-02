@@ -181,12 +181,16 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
         }
     }
 
+    crate::update::tabs::remember_session(state, &settings);
     if state.location.is_none() {
         // The first Location opens with these Filters, and `open_location`
-        // pushes them to the host.
+        // pushes them to the host. The saved tabs, if any, open then too.
         return commands;
     }
-    commands.extend(crate::update::folder::rebuild_filters(state));
+    let mut commands = crate::update::folder::rebuild_filters(state);
+    // Settings that arrive after the first Location opened restore the saved
+    // tabs now.
+    commands.extend(crate::update::tabs::restore_pending(state));
     commands
 }
 
@@ -202,6 +206,12 @@ pub fn after_frame_change(state: &mut AppState) -> Vec<Command> {
     // A display change must not reset the assistant table or the open_with key.
     next.assistant = state.settings.assistant.clone();
     next.open_with = state.settings.open_with.clone();
+    // The session follows the switch: kept while it is on, dropped when off.
+    if next.reopen_tabs {
+        let (tabs, active) = crate::update::tabs::session(state);
+        next.tabs = tabs;
+        next.active_tab = active;
+    }
     state.settings = next;
 
     if state.frame.sidebar_dragging {

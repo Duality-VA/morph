@@ -141,10 +141,18 @@ pub enum CaptionIcon {
     Restore,
     /// Close the window.
     Close,
+    /// Open a new tab.
+    NewTab,
 }
 
 impl CaptionIcon {
-    const ALL: [Self; 4] = [Self::Minimize, Self::Maximize, Self::Restore, Self::Close];
+    const ALL: [Self; 5] = [
+        Self::Minimize,
+        Self::Maximize,
+        Self::Restore,
+        Self::Close,
+        Self::NewTab,
+    ];
 
     fn bytes(self) -> &'static [u8] {
         macro_rules! caption_bytes {
@@ -162,6 +170,7 @@ impl CaptionIcon {
             Self::Maximize => caption_bytes!("maximize"),
             Self::Restore => caption_bytes!("restore"),
             Self::Close => caption_bytes!("close"),
+            Self::NewTab => caption_bytes!("new-tab"),
         }
     }
 }

@@ -33,6 +33,14 @@ pub struct Settings {
     pub assistant: AssistantSettings,
     /// The application used for an Open_With_Action (Requirement 50.3).
     pub open_with: OpenWithSettings,
+    /// Whether the last session's tabs reopen on the next start.
+    pub reopen_tabs: bool,
+    /// Whether the interface and the window use square corners.
+    pub square_corners: bool,
+    /// The open tabs' folders, kept only while `reopen_tabs` is on.
+    pub tabs: Vec<String>,
+    /// The index of the open tab among `tabs`.
+    pub active_tab: usize,
 }
 
 /// The `[open_with]` table. The Settings screen field belongs to the settings
@@ -54,6 +62,10 @@ impl Default for Settings {
             show_hidden: false,
             assistant: AssistantSettings::default(),
             open_with: OpenWithSettings::default(),
+            reopen_tabs: false,
+            square_corners: false,
+            tabs: Vec::new(),
+            active_tab: 0,
         }
     }
 }
@@ -87,6 +99,8 @@ impl Settings {
             density: Density::from(self.density),
             sidebar_width: SidebarWidth::clamped(self.sidebar_width),
             show_hidden: self.show_hidden,
+            reopen_tabs: self.reopen_tabs,
+            square_corners: self.square_corners,
         }
     }
 
@@ -105,6 +119,10 @@ impl Settings {
             show_hidden,
             assistant: AssistantSettings::default(),
             open_with: OpenWithSettings::default(),
+            reopen_tabs: display.reopen_tabs,
+            square_corners: display.square_corners,
+            tabs: Vec::new(),
+            active_tab: 0,
         }
     }
 }
@@ -348,6 +366,7 @@ mod tests {
                     show_hidden,
                     assistant,
                     open_with: OpenWithSettings::default(),
+                    ..Settings::default()
                 },
             )
     }

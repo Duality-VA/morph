@@ -303,7 +303,7 @@ fn setting_row<'a>(
     .style(move |_| ContainerStyle {
         background: Some(Background::Color(fill)),
         border: Border {
-            radius: f32::from(radius_px(Radius::Md)).into(),
+            radius: crate::theme::corner(f32::from(radius_px(Radius::Md))).into(),
             ..Border::default()
         },
         ..ContainerStyle::default()
@@ -410,20 +410,55 @@ fn appearance<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, Fr
             "How tall the rows in the file list are.",
             density.into(),
         ),
+        setting_row(
+            state,
+            palette,
+            "Corners",
+            "Rounded or square corners on cards, rows and buttons. The window's own corners follow on the next start.",
+            row![
+                segment(
+                    state,
+                    palette,
+                    "Rounded",
+                    !settings.square_corners,
+                    FrameMessage::SetSquareCorners(false),
+                ),
+                segment(
+                    state,
+                    palette,
+                    "Square",
+                    settings.square_corners,
+                    FrameMessage::SetSquareCorners(true),
+                ),
+            ]
+            .spacing(2.0)
+            .into(),
+        ),
     ]
 }
 
 fn files<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, FrameMessage>> {
     let shown = state.settings.show_hidden;
-    vec![setting_row(
-        state,
-        palette,
-        "Show hidden files",
-        "Lists files and folders the system marks as hidden. Ctrl+H toggles it anywhere.",
-        toggler(shown)
-            .on_toggle(|_| FrameMessage::Toolbar(ToolbarControl::ShowHidden))
-            .into(),
-    )]
+    vec![
+        setting_row(
+            state,
+            palette,
+            "Show hidden files",
+            "Lists files and folders the system marks as hidden. Ctrl+H toggles it anywhere.",
+            toggler(shown)
+                .on_toggle(|_| FrameMessage::Toolbar(ToolbarControl::ShowHidden))
+                .into(),
+        ),
+        setting_row(
+            state,
+            palette,
+            "Reopen tabs on start",
+            "Opens the tabs you had when Morph closed. Off starts with one tab on Home.",
+            toggler(state.settings.reopen_tabs)
+                .on_toggle(FrameMessage::SetReopenTabs)
+                .into(),
+        ),
+    ]
 }
 
 /// What a command does, in the words the shortcuts page shows.
@@ -447,6 +482,10 @@ fn command_label(command: FrameCommand) -> &'static str {
         FrameCommand::Escape => "Close, cancel or clear",
         FrameCommand::FocusNext => "Next area",
         FrameCommand::FocusPrevious => "Previous area",
+        FrameCommand::NewTab => "New tab",
+        FrameCommand::CloseTab => "Close tab",
+        FrameCommand::NextTab => "Next tab",
+        FrameCommand::PreviousTab => "Previous tab",
     }
 }
 
@@ -473,7 +512,7 @@ fn shortcuts<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, Fra
                         border: Border {
                             color: border,
                             width: 1.0,
-                            radius: f32::from(radius_px(Radius::Sm)).into(),
+                            radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
                         },
                         ..ContainerStyle::default()
                     }),

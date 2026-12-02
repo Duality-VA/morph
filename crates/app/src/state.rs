@@ -491,6 +491,13 @@ pub struct AppState {
     /// The generation of the current folder-size walk. A walk stops as soon
     /// as this moves on, and a reply from an older walk is ignored.
     pub folder_size_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Every tab, in strip order. The open tab's slot is stale: its live
+    /// state is the rest of `AppState`, and it is written back on a switch.
+    pub tabs: Vec<crate::update::tabs::TabSlot>,
+    /// The index of the open tab.
+    pub active_tab: usize,
+    /// The saved session's tabs, waiting for the first Location to open.
+    pub pending_tabs: Option<(Vec<VfsPath>, usize)>,
     /// Engine ids the Shell will select once `Runtime::entries()` holds them
     /// (Requirement 18.6, 19.3).
     pub pending_select: Vec<engine_core::EntryId>,
@@ -558,6 +565,9 @@ impl AppState {
             selection_sent: view_host::frame::state::SelectionSummary::default(),
             measured_folders: Vec::new(),
             folder_size_generation: std::sync::Arc::default(),
+            tabs: vec![crate::update::tabs::TabSlot::default()],
+            active_tab: 0,
+            pending_tabs: None,
             pending_select: Vec::new(),
             settings_stored: Settings::default(),
         }

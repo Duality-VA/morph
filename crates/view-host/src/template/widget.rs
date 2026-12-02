@@ -630,7 +630,7 @@ fn row_style<'a>(
             border: Border {
                 color: if focused { edge } else { Color::TRANSPARENT },
                 width: if focused { 1.0 } else { 0.0 },
-                radius: ROW_RADIUS.into(),
+                radius: crate::theme::corner(ROW_RADIUS).into(),
             },
             ..container::Style::default()
         }
@@ -1120,7 +1120,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
                 renderer::Quad {
                     bounds,
                     border: Border {
-                        radius: ROW_RADIUS.into(),
+                        radius: crate::theme::corner(ROW_RADIUS).into(),
                         ..Border::default()
                     },
                     ..renderer::Quad::default()
@@ -1250,6 +1250,14 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {
                         shell.capture_event();
                         return;
                     }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                if let Some(position) = cursor.position_in(layout.bounds()) {
+                    let row = self.target(position);
+                    shell.publish((self.map)(TemplateMessage::MiddlePress(row)));
+                    shell.capture_event();
+                    return;
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {

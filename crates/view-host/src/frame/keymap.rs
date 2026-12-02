@@ -132,7 +132,7 @@ pub fn is_assistant_toggle(chord: KeyChord) -> bool {
 }
 
 /// The whole map, one row per binding, in `view.md` §4.7 order.
-pub static KEYMAP: [KeyBinding; 19] = [
+pub static KEYMAP: [KeyBinding; 23] = [
     KeyBinding {
         chord: KeyChord {
             key: KeyName::ArrowLeft,
@@ -323,6 +323,46 @@ pub static KEYMAP: [KeyBinding; 19] = [
         repeats: true,
         label: "Shift+Tab",
     },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('t'),
+            mods: CTRL,
+        },
+        command: FrameCommand::NewTab,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+T",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('w'),
+            mods: CTRL,
+        },
+        command: FrameCommand::CloseTab,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+W",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Tab,
+            mods: CTRL,
+        },
+        command: FrameCommand::NextTab,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+Tab",
+    },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Tab,
+            mods: CTRL_SHIFT,
+        },
+        command: FrameCommand::PreviousTab,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: "Ctrl+Shift+Tab",
+    },
 ];
 
 /// Looks up a chord with an exact key and modifier match.
@@ -351,7 +391,7 @@ mod tests {
 
     #[test]
     fn keymap_has_the_nineteen_documented_rows() {
-        assert_eq!(KEYMAP.len(), 19);
+        assert_eq!(KEYMAP.len(), 23);
         assert_eq!(
             KEYMAP
                 .iter()

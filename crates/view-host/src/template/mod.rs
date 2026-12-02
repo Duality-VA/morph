@@ -437,6 +437,8 @@ pub enum TemplateMessage {
     },
     /// What a right-click in the body hit.
     ContextPress(RowHit),
+    /// What a middle-click in the body hit.
+    MiddlePress(RowHit),
     /// A column header was clicked.
     HeaderClicked(FieldRef),
     /// A tree chevron was toggled.

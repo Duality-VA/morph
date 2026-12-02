@@ -75,6 +75,12 @@ pub struct FrameState {
     pub context_menu: Option<ContextMenu>,
     /// The Settings window, while it is open.
     pub settings_window: Option<SettingsWindow>,
+    /// The open tabs' titles, in order; the application sends them.
+    pub tabs: Vec<String>,
+    /// The index of the tab on screen.
+    pub active_tab: usize,
+    /// The tab being dragged to a new place, while the button is held.
+    pub tab_drag: Option<usize>,
 }
 
 impl FrameState {
@@ -104,6 +110,9 @@ impl FrameState {
             sidebar_collapsed: false,
             context_menu: None,
             settings_window: None,
+            tabs: vec!["New tab".to_owned()],
+            active_tab: 0,
+            tab_drag: None,
         }
     }
 
@@ -168,6 +177,10 @@ pub struct DisplaySettings {
     pub sidebar_width: SidebarWidth,
     /// Whether hidden files are shown.
     pub show_hidden: bool,
+    /// Whether the last session's tabs reopen on the next start.
+    pub reopen_tabs: bool,
+    /// Whether the interface draws square corners instead of rounded ones.
+    pub square_corners: bool,
 }
 
 impl Default for DisplaySettings {
@@ -178,6 +191,8 @@ impl Default for DisplaySettings {
             density: Density::Comfortable,
             sidebar_width: SidebarWidth::default(),
             show_hidden: false,
+            reopen_tabs: false,
+            square_corners: false,
         }
     }
 }
@@ -749,6 +764,8 @@ impl NewFileKind {
 pub enum ContextItem {
     /// Open the selection.
     Open,
+    /// Open the selected folder in a new tab.
+    OpenInNewTab,
     /// Cut the selection.
     Cut,
     /// Copy the selection.

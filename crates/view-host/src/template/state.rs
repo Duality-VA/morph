@@ -311,6 +311,15 @@ impl TemplateState {
                     outputs.push(self.context_menu(true));
                 }
             }
+            // A middle-click on an entry opens it in a background tab; the
+            // application keeps only folders.
+            TemplateMessage::MiddlePress(row) => {
+                if let crate::template::RowHit::Entry(id) = row
+                    && self.display.entry_ids.contains(&id)
+                {
+                    outputs.push(TemplateOutput::Frame(FrameMessage::OpenEntryInNewTab(id)));
+                }
+            }
             TemplateMessage::PointerDown => {
                 self.type_ahead.clear();
                 outputs.push(TemplateOutput::Frame(FrameMessage::RegionPressed(

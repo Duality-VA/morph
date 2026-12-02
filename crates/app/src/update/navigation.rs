@@ -78,6 +78,8 @@ pub fn go(state: &mut AppState, target: VfsPath, how: NavKind) -> Vec<Command> {
         state,
         HostUpdate::Navigated { location, how },
     ));
+    // The open tab's title follows its folder.
+    commands.extend(crate::update::tabs::publish(state));
     commands
 }
 
@@ -236,6 +238,10 @@ pub fn roots_replied(state: &mut AppState, result: engine_core::Result<Vec<Root>
 pub fn maybe_start(state: &mut AppState) -> Vec<Command> {
     if state.location.is_some() || !state.roots_ready || !state.plugins_ready() {
         return Vec::new();
+    }
+    // A saved session opens its own tabs instead of Home.
+    if state.pending_tabs.is_some() {
+        return crate::update::tabs::restore_pending(state);
     }
 
     let home = state

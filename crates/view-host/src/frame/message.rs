@@ -37,6 +37,22 @@ pub enum FrameMessage {
     SettingsSection(crate::frame::state::SettingsSection),
     /// The Settings window was closed.
     SettingsClosed,
+    /// The "Reopen tabs on start" switch was changed.
+    SetReopenTabs(bool),
+    /// Square corners (`true`) or rounded ones were chosen.
+    SetSquareCorners(bool),
+    /// A tab was pressed: it becomes the open tab, and a drag may follow.
+    TabPressed(usize),
+    /// While a tab is dragged, the pointer moved onto this tab.
+    TabEntered(usize),
+    /// The mouse button was released after a tab drag.
+    TabDragEnded,
+    /// A tab's close button, or a middle-click on it.
+    TabClosed(usize),
+    /// The new-tab button.
+    NewTab,
+    /// A middle-click on an entry: open it in a new tab behind this one.
+    OpenEntryInNewTab(view_model::action::SessionId),
     /// The Settings title bar was pressed; the card is at this corner now.
     SettingsDragStarted {
         /// The card's left edge.
@@ -190,6 +206,27 @@ pub enum HostRequest {
     SelectAll,
     /// Open the selection, as a double-click would.
     OpenSelection,
+    /// Open a tab on the Home location and show it.
+    NewTab,
+    /// Show the tab at this index.
+    SwitchTab(usize),
+    /// Close the tab at this index.
+    CloseTab(usize),
+    /// Move a tab to a new place in the strip.
+    MoveTab {
+        /// Where it was.
+        from: usize,
+        /// Where it goes.
+        to: usize,
+    },
+    /// Open a folder in a new tab: `entry`, or the selected folder when
+    /// `None`. A background tab is added behind the open one.
+    OpenInNewTab {
+        /// The entry to open; the selection when `None`.
+        entry: Option<view_model::action::SessionId>,
+        /// Whether the new tab stays behind the open one.
+        background: bool,
+    },
     /// Clear the selection.
     ClearSelection,
     /// Switch to a view.
@@ -330,6 +367,13 @@ pub enum HostUpdate {
     },
     /// Replace the diagnostics rows.
     Diagnostics(Vec<DiagnosticRow>),
+    /// The tabs changed: their titles in order and the open one's index.
+    Tabs {
+        /// Each tab's title.
+        titles: Vec<String>,
+        /// The open tab.
+        active: usize,
+    },
 }
 
 /// How a navigation happened.
@@ -341,6 +385,9 @@ pub enum NavKind {
     Back,
     /// Forward.
     Forward,
+    /// Another tab was shown: the history is that tab's own, so nothing is
+    /// recorded.
+    Switch,
 }
 
 /// Side effects the Iced shell performs after `reduce`.
@@ -445,4 +492,12 @@ pub enum FrameCommand {
     FocusNext,
     /// Focus the previous region.
     FocusPrevious,
+    /// Open a new tab.
+    NewTab,
+    /// Close the open tab.
+    CloseTab,
+    /// Show the next tab.
+    NextTab,
+    /// Show the previous tab.
+    PreviousTab,
 }

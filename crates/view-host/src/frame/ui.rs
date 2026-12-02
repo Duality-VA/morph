@@ -62,6 +62,7 @@ pub fn view<'a, M: Clone + 'a>(
     view_area: Element<'a, M>,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
 ) -> Element<'a, M> {
+    theme::set_square_corners(state.settings.square_corners);
     let palette = palette(state, assets);
     let corner = window_corner(state);
     // The window is transparent, so any widget that paints no background
@@ -128,7 +129,7 @@ fn frame_content<'a, M: Clone + 'a>(
         bottom,
         left: inset,
     };
-    let radius = f32::from(metrics::VIEW_RADIUS);
+    let radius = crate::theme::corner(f32::from(metrics::VIEW_RADIUS));
     let surface = col(palette, ColorToken::Surface);
     // The list sits a few pixels inside the card, so a row's rounded
     // selection and hover never meet the outline or its curved corners.
@@ -364,6 +365,13 @@ fn context_lines(state: &FrameState, on_entry: bool) -> Vec<MenuLine> {
                 label: "Open",
                 shortcut: Some("Enter"),
                 enabled: state.pane.selection.count >= 1,
+            },
+            MenuLine::Item {
+                item: ContextItem::OpenInNewTab,
+                icon: IconName::Folder,
+                label: "Open in new tab",
+                shortcut: None,
+                enabled: state.pane.selection.count == 1 && state.pane.selection.folders == 1,
             },
         ]
     } else {
@@ -759,32 +767,20 @@ pub(crate) fn icon_element<'a>(
 
 /// The custom title bar that replaces the operating system's.
 ///
-/// It shares the toolbar's surface so the two read as one header. The title
-/// is centred on the window; the stretch around it drags the window and a
-/// double-click toggles maximise, as a native bar does.
+/// It shares the toolbar's surface so the two read as one header. The tabs
+/// start at the left, the new-tab button follows them, and the rest of the
+/// bar drags the window; a double-click there toggles maximise, as a native
+/// bar does.
 fn title_bar_view<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
-    // The caption buttons take this much on the right. Padding the title by
-    // the same amount on the left centres it on the whole window, not on the
-    // space the buttons leave.
-    let buttons_width = 3.0 * f32::from(metrics::CAPTION_BUTTON_WIDTH);
-    let drag_area = mouse_area(
-        container(
-            text("Morph")
-                .font(BOLD)
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::Text)),
-        )
-        .padding(Padding::default().left(buttons_width))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .on_press(FrameMessage::Window(WindowAction::Drag))
-    .on_double_click(FrameMessage::Window(WindowAction::ToggleMaximize));
-
+    let drag_area: Element<'a, FrameMessage> =
+        Responsive::new(move |size| tab_strip(state, assets, palette, size.width))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
     let (maximize_icon, maximize_tip) = if state.window_maximized {
         (CaptionIcon::Restore, "Restore")
     } else {
@@ -839,6 +835,158 @@ fn title_bar_view<'a>(
         ..ContainerStyle::default()
     })
     .into()
+}
+
+/// Height of a tab, centred in the title bar like the caption buttons.
+const TAB_HEIGHT: f32 = 28.0;
+/// The gap above a tab in the title bar, which the first tab also keeps
+/// from the window's left edge.
+fn tab_gap() -> f32 {
+    (f32::from(metrics::TITLE_BAR_HEIGHT) - TAB_HEIGHT) / 2.0
+}
+/// The widest a tab grows, and the narrowest it shrinks to when crowded.
+const TAB_MAX: f32 = 200.0;
+const TAB_MIN: f32 = 96.0;
+
+/// The tabs, the new-tab button, and the window-drag stretch after them.
+///
+/// Tabs share the space equally up to `TAB_MAX` and shrink together when
+/// many are open, as in Explorer. A press shows a tab and arms a drag:
+/// moving onto another tab moves it there. A middle-click closes it.
+fn tab_strip<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    available: f32,
+) -> Element<'a, FrameMessage> {
+    let count = state.tabs.len().max(1);
+    let new_tab = f32::from(metrics::TOOLBAR_BUTTON);
+    // Keep at least a caption button's width of bar free for dragging.
+    let room =
+        available - new_tab - f32::from(metrics::CAPTION_BUTTON_WIDTH) - space(SpaceToken::Sm);
+    let width = (room / count as f32).clamp(TAB_MIN, TAB_MAX);
+    let closable = state.tabs.len() > 1;
+    let mut items: Vec<Element<'a, FrameMessage>> = state
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, title)| {
+            tab(
+                state,
+                assets,
+                palette,
+                index,
+                title,
+                width,
+                index == state.active_tab,
+                closable,
+            )
+        })
+        .collect();
+    let plus = svg(assets.caption_handle(CaptionIcon::NewTab))
+        .width(Length::Fixed(f32::from(metrics::POPOVER_ICON)))
+        .height(Length::Fixed(f32::from(metrics::POPOVER_ICON)))
+        .style(move |_, _| SvgStyle {
+            color: Some(col(palette, ColorToken::TextMuted)),
+        });
+    items.push(
+        tooltip(
+            button(container(plus).center(Length::Fill))
+                .width(Length::Fixed(new_tab))
+                .height(Length::Fixed(TAB_HEIGHT))
+                .padding(Padding::from(0))
+                .style(theme::toolbar_button(palette, false))
+                .on_press(FrameMessage::NewTab),
+            text("New tab (Ctrl+T)").size(px(state, TextSize::Sm)),
+            tooltip::Position::Bottom,
+        )
+        .gap(space(SpaceToken::Xs))
+        .padding(space(SpaceToken::Xs))
+        .style(theme::tooltip(palette))
+        .delay(crate::frame::metrics::TOOLTIP_DELAY)
+        .into(),
+    );
+    let drag = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .on_press(FrameMessage::Window(WindowAction::Drag))
+        .on_double_click(FrameMessage::Window(WindowAction::ToggleMaximize));
+    items.push(drag.into());
+    container(
+        row(items)
+            .spacing(2.0)
+            .align_y(Alignment::Center)
+            .height(Length::Fill),
+    )
+    // The first tab sits as far from the window's left edge as from its top,
+    // so the gap is the same on both sides of the corner.
+    .padding(Padding::default().left(tab_gap()))
+    .height(Length::Fill)
+    .into()
+}
+
+/// One tab: the folder icon, the folder's name, and a close button.
+#[allow(clippy::too_many_arguments)]
+fn tab<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    index: usize,
+    title: &'a str,
+    width: f32,
+    active: bool,
+    closable: bool,
+) -> Element<'a, FrameMessage> {
+    let mut parts: Vec<Element<'a, FrameMessage>> = vec![
+        icon_element(
+            assets,
+            IconName::Folder,
+            f32::from(metrics::STATUS_ICON),
+            col(palette, ColorToken::Accent),
+        ),
+        // No colour of its own: the label follows the tab style, full text on
+        // the open tab and muted on the others.
+        text(title.to_owned())
+            .size(px(state, TextSize::Sm))
+            .wrapping(iced::widget::text::Wrapping::None)
+            .width(Length::Fill)
+            .into(),
+    ];
+    if closable {
+        parts.push(
+            button(
+                container(icon_element(
+                    assets,
+                    IconName::Close,
+                    12.0,
+                    col(palette, ColorToken::TextMuted),
+                ))
+                .center(Length::Fill),
+            )
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(18.0))
+            .padding(Padding::from(0))
+            .style(theme::toolbar_button(palette, false))
+            .on_press(FrameMessage::TabClosed(index))
+            .into(),
+        );
+    }
+    let face = button(
+        container(
+            row(parts)
+                .spacing(space(SpaceToken::Sm))
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill)
+        .clip(true),
+    )
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(TAB_HEIGHT))
+    .padding(Padding::from([0.0, space(SpaceToken::Sm)]).right(space(SpaceToken::Xs)))
+    .style(theme::tab(palette, active))
+    .on_press(FrameMessage::TabPressed(index));
+    mouse_area(face)
+        .on_middle_press(FrameMessage::TabClosed(index))
+        .on_enter(FrameMessage::TabEntered(index))
+        .into()
 }
 
 /// One caption button.
@@ -1332,7 +1480,7 @@ fn ellipsis_menu<'a>(
         border: Border {
             color: col(palette, ColorToken::Border),
             width: 1.0,
-            radius: f32::from(radius_px(Radius::Md)).into(),
+            radius: crate::theme::corner(f32::from(radius_px(Radius::Md))).into(),
         },
         text_color: col(palette, ColorToken::Text),
         selected_text_color: col(palette, ColorToken::Text),
@@ -1375,10 +1523,27 @@ fn sidebar_view<'a>(
             ));
         }
         if !homes.is_empty() && !devices.is_empty() {
+            // A short rounded dash centred on the rail, not a line run edge to
+            // edge: it reads as a deliberate break between the groups and
+            // lines up with the icons above and below it.
+            let mark = col(palette, ColorToken::Border);
             children.push(
-                container(rule::horizontal(1).style(theme::separator(palette)))
-                    .padding(Padding::from([space(SpaceToken::Xs), 0.0]))
-                    .into(),
+                container(
+                    container(Space::new())
+                        .width(Length::Fixed(20.0))
+                        .height(Length::Fixed(2.0))
+                        .style(move |_| ContainerStyle {
+                            background: Some(Background::Color(mark)),
+                            border: Border {
+                                radius: 1.0.into(),
+                                ..Border::default()
+                            },
+                            ..ContainerStyle::default()
+                        }),
+                )
+                .center_x(Length::Fill)
+                .padding(Padding::from([space(SpaceToken::Sm), 0.0]))
+                .into(),
             );
         }
         for index in &devices {
@@ -1406,7 +1571,7 @@ fn sidebar_view<'a>(
             }
         }
         if !devices.is_empty() {
-            children.push(section_header(state, "Devices", palette, true));
+            children.push(section_header(state, "Drives", palette, true));
             for index in devices {
                 children.push(place_row(
                     state,
@@ -2064,6 +2229,11 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
         Subscription::none()
     };
 
+    let tab_drag = if state.tab_drag.is_some() {
+        event::listen_with(tab_release_event)
+    } else {
+        Subscription::none()
+    };
     let settings = if state.settings_window.is_some() {
         event::listen_with(crate::frame::settings_ui::pointer_event)
     } else {
@@ -2077,7 +2247,20 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
         notifications,
         submenu,
         settings,
+        tab_drag,
     ])
+}
+
+fn tab_release_event(
+    event: Event,
+    _status: event::Status,
+    _window: iced::window::Id,
+) -> Option<FrameMessage> {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    )
+    .then_some(FrameMessage::TabDragEnded)
 }
 
 fn press_event(

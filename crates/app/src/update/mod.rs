@@ -16,6 +16,7 @@ mod recovery;
 mod scrape;
 pub mod selection;
 pub(crate) mod settings;
+pub mod tabs;
 pub mod teardown;
 mod tree;
 pub(crate) mod views;
@@ -286,13 +287,28 @@ fn apply_effects(state: &mut AppState, effects: Vec<Effect>) -> Vec<Command> {
 fn handle_request(state: &mut AppState, request: HostRequest) -> Vec<Command> {
     match request {
         HostRequest::Navigate(target) => navigation::navigate(state, target),
-        HostRequest::Refresh => folder::refresh(state),
+        // A Refresh the user asks for (toolbar, F5, context menu) also drops
+        // the selection, as Explorer does. Refreshes the Shell runs itself,
+        // such as after creating a folder, go through `folder::refresh` and
+        // keep it.
+        HostRequest::Refresh => {
+            let mut commands = selection::clear(state);
+            commands.extend(folder::refresh(state));
+            commands
+        }
         HostRequest::ShowHiddenChanged(show_hidden) => {
             folder::show_hidden_changed(state, show_hidden)
         }
         HostRequest::FilterChanged(name) => folder::filter_changed(state, name),
         HostRequest::SwitchView(id) => views::switch_view(state, &id),
         HostRequest::SelectAll => selection::select_all(state),
+        HostRequest::NewTab => tabs::new_tab(state),
+        HostRequest::SwitchTab(index) => tabs::switch(state, index),
+        HostRequest::CloseTab(index) => tabs::close(state, index),
+        HostRequest::MoveTab { from, to } => tabs::move_tab(state, from, to),
+        HostRequest::OpenInNewTab { entry, background } => {
+            tabs::open_in_new_tab(state, entry, background)
+        }
         // The context menu's Open: the focused entry when it is selected,
         // else the first selected one, sent as the same `host.open` a
         // double-click sends.

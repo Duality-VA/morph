@@ -41,11 +41,33 @@ fn background(color: Color) -> Background {
     Background::Color(color)
 }
 
+/// Whether the interface draws square corners instead of rounded ones.
+///
+/// Every style function reads it through [`corner`], so one setting changes
+/// every card, row, button and menu. The frame sets it at the start of each
+/// view, before anything is drawn; there is one window, so one flag serves.
+static SQUARE_CORNERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Chooses square corners (`true`) or rounded ones for everything drawn next.
+pub fn set_square_corners(square: bool) {
+    SQUARE_CORNERS.store(square, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A corner radius, or none when square corners are chosen. Shapes that are
+/// round by nature (a circular handle, a dot) do not go through this.
+pub fn corner(radius: f32) -> f32 {
+    if SQUARE_CORNERS.load(std::sync::atomic::Ordering::Relaxed) {
+        0.0
+    } else {
+        radius
+    }
+}
+
 fn rounded(color: Color, width: f32, radius: Radius) -> Border {
     Border {
         color,
         width,
-        radius: f32::from(radius_px(radius)).into(),
+        radius: corner(f32::from(radius_px(radius))).into(),
     }
 }
 
@@ -83,6 +105,41 @@ pub fn toolbar_button(
             text_color: text,
             // Rounded so hover and pressed fills read as soft pills, not tiles.
             border: rounded(Color::TRANSPARENT, 0.0, Radius::Md),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The style of a tab in the title bar.
+///
+/// The open tab is a rounded card in the view's own background colour with
+/// the same hairline outline, so it reads as the top of the view it shows.
+/// The other tabs are clear with muted labels and take the usual soft hover.
+pub fn tab(palette: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (fill, text, edge) = if active {
+            (
+                Some(ColorToken::Background),
+                ColorToken::Text,
+                Some(ColorToken::Border),
+            )
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    (Some(ColorToken::SurfaceAlt), ColorToken::Text, None)
+                }
+                _ => (None, ColorToken::TextMuted, None),
+            }
+        };
+        button::Style {
+            background: fill.map(|token| background(color(palette.get(token)))),
+            text_color: color(palette.get(text)),
+            border: rounded(
+                edge.map_or(Color::TRANSPARENT, |token| color(palette.get(token))),
+                if edge.is_some() { 1.0 } else { 0.0 },
+                Radius::Md,
+            ),
             shadow: Shadow::default(),
             snap: true,
         }
@@ -274,7 +331,7 @@ pub fn issues_badge(palette: Palette) -> impl Fn(&Theme, button::Status) -> butt
             background: Some(background(color(palette.get(fill)))),
             text_color: color(palette.get(ColorToken::Warning)),
             border: Border {
-                radius: f32::from(radius_px(Radius::Md)).into(),
+                radius: crate::theme::corner(f32::from(radius_px(Radius::Md))).into(),
                 ..Border::default()
             },
             shadow: Shadow::default(),
@@ -289,7 +346,7 @@ pub fn progress(palette: Palette) -> impl Fn(&Theme) -> progress_bar::Style {
         background: background(color(palette.get(ColorToken::SurfaceAlt))),
         bar: background(color(palette.get(ColorToken::Accent))),
         border: Border {
-            radius: f32::from(radius_px(Radius::Sm)).into(),
+            radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
             ..Border::default()
         },
     }
@@ -351,7 +408,7 @@ pub fn primitive_button(
             background: fill.map(|token| background(color(palette.get(token)))),
             text_color: color(palette.get(text)),
             border: Border {
-                radius: f32::from(radius_px(Radius::Sm)).into(),
+                radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
                 ..Border::default()
             },
             shadow: Shadow::default(),
@@ -378,7 +435,7 @@ pub fn danger_button(palette: Palette) -> impl Fn(&Theme, button::Status) -> but
             background: Some(background(color(palette.get(fill)))),
             text_color: color(palette.get(text)),
             border: Border {
-                radius: f32::from(radius_px(Radius::Sm)).into(),
+                radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
                 ..Border::default()
             },
             shadow: Shadow::default(),
@@ -452,7 +509,7 @@ pub fn tone_progress(palette: Palette, tone: Tone) -> impl Fn(&Theme) -> progres
             background: background(color(palette.get(ColorToken::SurfaceAlt))),
             bar: background(color(palette.get(bar))),
             border: Border {
-                radius: f32::from(radius_px(Radius::Sm)).into(),
+                radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
                 ..Border::default()
             },
         }

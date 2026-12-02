@@ -298,6 +298,16 @@ impl App {
             text_color: theme.palette().text,
         }
     }
+    /// The window title: the open tab's folder, then the app, as the
+    /// taskbar shows it.
+    fn title(&self) -> String {
+        let frame = &self.state.frame;
+        match frame.tabs.get(frame.active_tab) {
+            Some(tab) => format!("{tab} - Morph"),
+            None => "Morph".to_owned(),
+        }
+    }
+
     /// The window theme, from the display settings and the platform mode.
     fn theme(&self) -> iced::Theme {
         let mode = self
@@ -415,7 +425,7 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
         App::update,
         App::view,
     )
-    .title("Morph")
+    .title(App::title)
     .theme(App::theme)
     .style(App::style)
     .subscription(App::subscription)
@@ -431,7 +441,9 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
         // through the whole window once it was maximised, so the rounded
         // corners come from Windows instead (`window_platform_specific`).
         transparent: false,
-        platform_specific: window_platform_specific(),
+        platform_specific: window_platform_specific(square_corners(
+            &shell.config_dir.settings_file,
+        )),
         ..Default::default()
     })
     .exit_on_close_request(false)
@@ -447,13 +459,32 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
     outcome
 }
 
+/// Whether the stored settings ask for square corners.
+///
+/// The window's corners are fixed when it opens, before the settings are
+/// loaded the usual way, so the file is read here once. Any problem with it
+/// means the default, rounded; the normal load still reports it.
+fn square_corners(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| crate::settings::parse(&text).ok())
+        .is_some_and(|settings| settings.square_corners)
+}
+
 /// Windows 11 rounds the corners of an undecorated window when asked, and
-/// squares them again when it is maximised. Other platforms keep the default.
-fn window_platform_specific() -> iced::window::settings::PlatformSpecific {
+/// squares them again when it is maximised; square corners ask it not to
+/// round at all. Other platforms keep the default.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn window_platform_specific(square: bool) -> iced::window::settings::PlatformSpecific {
     #[cfg(windows)]
     {
+        use iced::window::settings::platform::CornerPreference;
         iced::window::settings::PlatformSpecific {
-            corner_preference: iced::window::settings::platform::CornerPreference::Round,
+            corner_preference: if square {
+                CornerPreference::DoNotRound
+            } else {
+                CornerPreference::Round
+            },
             ..Default::default()
         }
     }
