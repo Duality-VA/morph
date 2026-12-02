@@ -244,8 +244,8 @@ a test or a run observed it.
 | Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows and Linux) |
 | Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows and Linux) for the fixture views; the manual run in the four shipped views is not recorded |
 
-Platforms observed for this change: Windows (2447 automated tests, 0 failures) and
-Linux (2469, 0 failures), both through the full workspace suite. No manual window
+Platforms observed for this change: Windows (2503 automated tests, 0 failures) and
+Linux (2525, 0 failures), both through the full workspace suite. No manual window
 Acceptance_Run has been recorded yet, so the POC acceptance steps that need a person
 at the window — Requirements 28.1, 28.3, 28.5–28.11 and 28.16 — are **not claimed**
 here, and the story is not marked accepted until they are recorded.
