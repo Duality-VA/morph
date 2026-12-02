@@ -567,6 +567,15 @@ fn write_bills(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The ZIP options every generated container uses, so its central directory is
+/// byte-equal on Linux and Windows.
+fn fixed_zip_options() -> Result<zip::write::SimpleFileOptions, Box<dyn std::error::Error>> {
+    let time = zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0)?;
+    Ok(zip::write::SimpleFileOptions::default()
+        .last_modified_time(time)
+        .system(zip::System::Unix))
+}
+
 /// Rewrites a ZIP container with one fixed timestamp, so the workbook bytes
 /// are equal across generator runs.
 fn normalize_zip(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -783,7 +792,7 @@ fn write_pdf(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn write_docx(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let file = fs::File::create(path)?;
     let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default();
+    let options = fixed_zip_options()?;
     let document = concat!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
@@ -813,7 +822,7 @@ fn write_docx(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn write_zip(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let file = fs::File::create(path)?;
     let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default();
+    let options = fixed_zip_options()?;
     for (name, text) in [("notes/a.txt", "alpha\n"), ("notes/b.txt", "beta\n")] {
         writer.start_file(name, options)?;
         writer.write_all(text.as_bytes())?;
