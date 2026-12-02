@@ -5,28 +5,37 @@ from any phase. `host.api_version` and `host.platform` are values, not calls.
 
 # Primitives
 
-Every primitive takes one table. The common keys are `title`, `tooltip` and
-`on_press` where the primitive can be pressed.
+Every primitive takes one table. A Definition may hold one template.
 
 | Constructor | Keys |
 |---|---|
-| `ui.column { ... }` | `children`, `spacing`, `width`, `align` |
-| `ui.row { ... }` | `children`, `spacing`, `width`, `align` |
-| `ui.container { ... }` | `child`, `padding`, `tone`, `border` |
-| `ui.scrollable { ... }` | `child`, `direction` |
+| `ui.column { ... }` | `gap`, `padding`, `align`, `width`, `height`, `align_x`, `align_y`, `max_width` |
+| `ui.row { ... }` | the same keys as `column` |
+| `ui.container { ... }` | `padding`, `tone`, `border`, `width`, `height`, `align_x`, `align_y`, `max_width`, `radius` |
+| `ui.scrollable { ... }` | `id`, `direction`, `width`, `height` |
 | `ui.spacer { ... }` | `grow` |
 | `ui.divider()` | none |
-| `ui.text { ... }` | `text`, `size`, `tone`, `weight` |
+| `ui.text { ... }` | `value`, `size`, `tone`, `weight`, `wrap`, `width`, `height` |
 | `ui.icon { ... }` | `name`, `size`, `tone` |
-| `ui.badge { ... }` | `text`, `tone` |
-| `ui.progress { ... }` | `value` |
-| `ui.button { ... }` | `label`, `kind`, `on_press` |
-| `ui.input { ... }` | `id`, `value`, `placeholder` |
-| `ui.toggle { ... }` | `id`, `label`, `value` |
-| `ui.select { ... }` | `id`, `options`, `value` |
-| `ui.table { ... }` | see `templates` |
-| `ui.tree { ... }` | see `templates` |
-| `ui.grid { ... }` | see `templates` |
+| `ui.badge { ... }` | `label`, `tone` |
+| `ui.progress { ... }` | `value`, `tone` |
+| `ui.button { ... }` | `label`, `icon`, `style`, `on_press`, `width`, `height` |
+| `ui.input { ... }` | `id`, `value`, `placeholder`, `on_change`, `on_submit` |
+| `ui.toggle { ... }` | `id`, `label`, `value`, `on_toggle` |
+| `ui.select { ... }` | `id`, `options`, `value`, `on_select` |
+| `ui.table { ... }`, `ui.tree { ... }`, `ui.grid { ... }`, `ui.cards { ... }` | see `templates` |
 
-`children` is a list of primitives. A `tone` is one of `default`, `muted`,
-`accent`, `success`, `warning`, `danger` or `info`.
+`children` is the sequence part of a `column`, `row`, `container` or
+`scrollable`. Tones are `default`, `muted`, `accent`, `success`, `warning`,
+`danger` and `info`.
+
+## Layout props
+
+`width` and `height` are `"fill"`, `"shrink"` or `{ portion = 1..12 }`.
+`align_x` and `align_y` are `"start"`, `"center"` or `"end"`. `max_width` is
+`"sm"` (320), `"md"` (480), `"lg"` (640) or `"xl"` (960) logical pixels.
+`radius` is `"none"`, `"sm"` (4) or `"md"` (6).
+
+A value outside its set warns and is ignored; it never rejects the view. `align`
+on a column or row is the cross axis, and an explicit `align_x` on a column or
+`align_y` on a row wins over it.

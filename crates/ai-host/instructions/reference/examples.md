@@ -7,18 +7,6 @@ Each block below is complete, working code tagged with its name.
 `example: folder-item-count`
 
 ```lua
-local function count(folder_id)
-    local total = 0
-    local offset = 0
-    while true do
-        local page = fs.list(folder_id, { offset = offset, limit = 1000 })
-        if not page then return 0 end
-        total = total + #page.entries
-        if page.cursor == nil or page.cursor == offset then return total end
-        offset = page.cursor
-    end
-end
-
 return {
     views = {
         {
@@ -28,19 +16,62 @@ return {
             matches = function(ctx) return 50 end,
             init = function(ctx) return {} end,
             render = function(state, data)
-                local rows = {}
-                for _, entry in ipairs(data.entries) do
-                    local items = ""
-                    if entry.kind == "dir" then
-                        items = tostring(count(entry.id))
-                    end
-                    table.insert(rows, { entry.name, entry.kind, items })
-                end
                 return ui.table {
                     columns = {
                         { label = "Name", field = "name" },
-                        { label = "Kind", field = "kind" },
-                        { label = "Items", field = "fields.items" },
+                        { label = "Size", field = "size", folders = "count" },
+                        { label = "Items", field = "child_count" },
+                    },
+                    summary = {
+                        { label = "Folders", aggregate = "count" },
+                    },
+                }
+            end,
+        },
+    },
+}
+```
+
+## Computed status and cards
+
+`example: computed-status-cards`
+
+```lua
+return {
+    views = {
+        {
+            id = "status",
+            title = "Overdue notes",
+            icon = "table",
+            matches = function(ctx) return 40 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.table {
+                    columns = {
+                        { label = "Name", field = "name" },
+                        { label = "Due", field = "fields.due", format = "date" },
+                        { key = "status", label = "Status", from = "fields.due",
+                          rules = {
+                              { before_now = true, text = "Overdue", tone = "danger" },
+                          },
+                          default = { text = "Open", tone = "muted" } },
+                    },
+                    sort = { by = "computed.status", dir = "asc" },
+                }
+            end,
+        },
+        {
+            id = "cards",
+            title = "Notes as cards",
+            icon = "grid",
+            matches = function(ctx) return 30 end,
+            init = function(ctx) return {} end,
+            render = function(state, data)
+                return ui.cards {
+                    title = "name",
+                    fields = {
+                        { field = "fields.tag", label = "Tag" },
+                        { field = "modified", label = "Modified", format = "date" },
                     },
                 }
             end,

@@ -502,6 +502,13 @@ The Shell starts `AssistantRuntime` as a `Command` at boot and pumps its
 response pump. `AssistantHandle::send` only queues, so it is safe on the
 user-interface thread.
 
+Child_Counts follow the same command/reply shape: when the active template
+reads `child_count`, the Shell queues visible folders first and runs at most
+four `Command::CountChildren` jobs on the Tokio runtime. Each job pages the Vfs
+with the Location's hidden rule up to 10,000 entries; a `Modified`, `Renamed`,
+`Removed` or `RescanRequired` event invalidates the cached count, and leaving
+the Location bumps the generation so late replies are dropped.
+
 ```text
 Update_Function ── AssistantRequest ──▶ AssistantRuntime (Tokio)
       ▲                                        │

@@ -58,7 +58,8 @@ name them (`tone = "muted"`) and never see the values.
 | Text size | `xs` 11, `sm` 12, `md` 13 (base), `lg` 15, `xl` 18 | Logical pixels at 100 %, rounded half up; each is multiplied by the font-scale setting; line height is 1.3× |
 | Weight | `regular`, `bold` | |
 | Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 | Pixels, on a 4 px grid |
-| Radius | `sm` 4, `md` 6 | Pixels |
+| Radius | `none` 0, `sm` 4, `md` 6 | Pixels |
+| Max width | `sm` 320, `md` 480, `lg` 640, `xl` 960 | Logical pixels, not scaled by font scale |
 | Row height | compact 24, comfortable 32 | Pixels, from the density setting |
 
 The light and dark palette values are:
@@ -435,10 +436,38 @@ resolves any held id, including the children of an expanded folder, and each
 occurrence in the Display_Order, so a faulty store cannot duplicate a row.
 
 **Field references.** Strings naming what to show: `name`, `size`, `modified`,
-`created`, `kind`, `ext`, or `fields.<name>` for a scraped field, where `<name>`
-matches `[a-z][a-z0-9_]*` and is at most 64 bytes. Values are
+`created`, `kind`, `ext`, `child_count`, `fields.<name>` for a scraped field, or
+`computed.<key>` for a computed column of the same template. `<name>` matches
+`[a-z][a-z0-9_]*` and is at most 64 bytes. Values are
 formatted by type: sizes like `fmt.size`, times like `fmt.date`, lists as tags,
 booleans as a check mark. A missing scraped value shows nothing, not an error.
+`child_count` shows a folder's item count and is empty until the Shell knows it.
+
+**Formats, rules and visibility (F3).** A column takes `format` (`text`, `size`,
+`count`, `date`, `relative`, `number(decimals)`, `money(currency)`, `percent`),
+`rules`, `visible` and `folders = "count"`. The first matching rule supplies the
+tone, an optional badge and optional text; a mismatched format shows the plain
+text and files one Render_Note. `visible = false` keeps the column in the spec
+for sorting but drops it from the header and cells. `folders = "count"` replaces
+a folder's size with `1 item`, `n items` or `10,000+ items`, and the size column
+then sorts folders by count and files by size in two runs.
+
+**Computed columns (F3).** A column with `key` and `from` is computed. Its rules
+read `from`, and `default` is shown when none matches. Sorting uses
+`(rule index, from value)` and is precomputed once per entry.
+
+**Host groups (F3).** `group_by = "fields.vendor"` or
+`group_by = { field = "modified", bucket = "month" }` builds groups in ascending
+key order: text by natural order, numbers numerically, booleans `No` then `Yes`,
+times by day, `month` or `year`. Entries that do not fit the bucket and keys
+past the 200-group cap go to a trailing `Other` group. Explicit `groups` wins
+when both are set. A changed `group_by` or new store revision rebuilds the
+groups without a `render` call.
+
+**Summary strip (F3).** `summary` holds at most six items over the displayed
+entries: `count`, `sum`, `min`, `max` or `avg`, with an optional `format` and a
+`where` condition. `–` means no entry contributed; a scraped item shows `…`
+while scraping. The strip sits above the header and takes no height when empty.
 
 **Sorting.**
 
@@ -705,6 +734,11 @@ set from the text and icon `Tone` values (`default`, `muted`, `accent`, `danger`
   | a template inside a vertical `scrollable` | Fixed height of 24 × row height | A virtualised template needs a bounded viewport |
   | a template inside a horizontal `scrollable` | Fixed width of 640 px | A virtualised template needs a bounded viewport |
   | a second or later template in one Definition | The placeholder box | One template owns focus, selection and type-ahead |
+  | main-axis `align_y` on a shrinking `column`, or `align_x` on a shrinking `row` | start | There is no spare space to align within |
+  | `width = "fill"` or a portion inside a horizontal `scrollable` | shrink | The scroll axis is unbounded |
+  | `height = "fill"` or a portion inside a vertical `scrollable` | shrink | The scroll axis is unbounded |
+  | a portion whose parent is not a `row` (width) or `column` (height) | fill | A portion shares only the parent's main axis |
+  | `max_width` inside a horizontal `scrollable` | ignored | The width is unbounded |
 
   The template's own scrollable uses the id `morph.template-body`. It lies
   outside the `morph.view.` namespace plugin ids map into, so no plugin id can

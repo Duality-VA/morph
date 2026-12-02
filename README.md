@@ -209,7 +209,11 @@ notes, with a front-matter scraper and by-tag grouping.
 
 Automated tests on Windows and Linux observe the plugin loading, the three
 default-explorer views, the notes selection and cards, the scans, the goldens, and the
-boundary and selection flows. No window Acceptance_Run has been recorded for this
+boundary and selection flows. The CP3 view API — column formats, Cell_Rules,
+computed columns, `group_by`, the Summary_Strip, `ui.cards`, layout props and
+folder item counts — is covered by converter and data-layer tests; the drawing
+side is still being wired, so item counts refresh when a folder's own modified
+time changes. No window Acceptance_Run has been recorded for this
 change, so a capability is marked working only where a test or a run observed it.
 
 | Capability | Status |

@@ -357,7 +357,7 @@ mod tests {
                 Some((GroupKey::Number(crate::rules::Num::new(f64::from(key))?), key.to_string()))
             });
             prop_assert!(groups.len() <= MAX_GROUPS + 1);
-            prop_assert_eq!(cut, keys.iter().flatten().count() > 0 && groups.len() == MAX_GROUPS + 1 && keys.iter().flatten().map(|key| *key).collect::<std::collections::BTreeSet<_>>().len() > MAX_GROUPS);
+            prop_assert_eq!(cut, keys.iter().flatten().count() > 0 && groups.len() == MAX_GROUPS + 1 && keys.iter().flatten().copied().collect::<std::collections::BTreeSet<_>>().len() > MAX_GROUPS);
             let mut seen = std::collections::HashSet::new();
             for group in &groups {
                 for id in &group.ids {

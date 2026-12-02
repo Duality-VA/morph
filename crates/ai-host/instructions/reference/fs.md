@@ -30,4 +30,13 @@ Every `fs.*` call counts against the scrape read budget and the per-call time.
 A folder id passed to `fs.list` must name a folder; a folder entry itself can be
 listed even when it is a folder.
 
+## `fs.count(folder_id, options)`
+
+Counts a folder's entries without issuing ids. `max` is 1 to 10,000 (default
+10,000). Returns `{ count = n, cut = bool }`, or `nil` and an error table. A link
+is `OutOfScope` and a file is `NotDirectory`. On timeout there is no partial
+count.
+
+<!-- limit: fs.count.max -->10000
+
 <!-- limit: scrape.read_bytes -->4194304

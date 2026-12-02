@@ -382,9 +382,13 @@ Order: v1 scrapes in listing order. Scraping visible entries first is a Should (
 - The host converts the returned tables into a typed `ViewNode` tree and
   validates it: unknown element types reject the whole definition with a
   diagnostic naming the element. Unknown properties warn and are ignored.
-- A definition contains **at most one template** (table, tree, or grid). The
-  template owns keyboard focus, selection gestures, and type-ahead for the view,
-  so two templates would compete for them.
+- A definition contains **at most one template** (table, tree, grid or cards).
+  The template owns keyboard focus, selection gestures, and type-ahead for the
+  view, so two templates would compete for them.
+- Templates accept data-bound upgrades: column `format`, Cell_Rules, computed
+  columns, `visible`, `folders = "count"`, `group_by`, `summary`, `ui.cards`
+  and the Layout_Props. A malformed new property warns and is dropped; old
+  properties keep their reject-on-fault behaviour.
 - Plugins style with **tokens only**: `tone = "muted"`, `size = "lg"`,
   `gap = "md"`. There are no raw colours, pixel sizes, or fonts, so every view
   keeps Morph's design language (`view.md` §3).
@@ -432,10 +436,10 @@ host, so the frame stays truthful even when the view is selective.
 
 | Namespace | Functions | Notes |
 |---|---|---|
-| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope` |
-| `ui` | Templates `table`, `tree`, `grid`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
+| `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })`, `count(dir_id, { max })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope`. `count` returns `{ count, cut }`, `max` 1 to 10,000, and issues no ids |
+| `ui` | Templates `table`, `tree`, `grid`, `cards`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
 | `action` | `open(id)`, `select(ids)` | Build reserved host actions |
-| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike |
+| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)`, `number(value, decimals)`, `money(value, currency)`, `percent(value)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike |
 | `log` | `info`, `warn`, `error` | To the plugin's diagnostic buffer. `print` is redirected here |
 | `host` | `api_version`, `platform` | Read-only facts |
 
@@ -677,6 +681,28 @@ properties above.
 - **Property 5 extension (derived ids).** `derive_id` and `fork_id` always
   return a valid plugin id of at most 64 characters that is not already taken,
   for any display name and any source id.
+
+CP3 adds these properties:
+
+- **Property 13 (numeric formats).** `number`, `money` and `percent` round
+  half away from zero, never print `-0`, and round-trip through
+  `parse_grouped` below 10^15.
+- **Property 14 (default formats).** A column without `format` reproduces
+  today's `cell_text` for every field reference.
+- **Property 15 (first rule wins).** A cell takes the effect of the minimum
+  matching rule index, and a computed column sorts by `(rule index, from)`.
+- **Property 16 (grouping).** Every displayed entry appears in exactly one
+  `group_by` group, within the 200-group cap.
+- **Property 17 (summary).** `count`, `sum`, `min`, `max` and `avg` equal a
+  plain reference loop over the displayed entries.
+- **Property 18 (Child_Counts).** At most four counts run, visible folders
+  first, stale generations are dropped, and `cut` is set exactly at the cap.
+- **Property 19 (layout props).** Tokens outside their set are warned and
+  ignored; the renderer maps only `FillPortion(1..=12)` and the four
+  `max_width` values.
+- **Property 20 (converter totality).** Arbitrary new-property values never
+  panic the converter; malformed ones warn and drop, and the shipped goldens
+  convert unchanged.
 
 ## 23. Related documents
 

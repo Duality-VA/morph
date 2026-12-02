@@ -20,9 +20,9 @@ use super::path::ElementPath;
 use super::source::{Shape, Source};
 
 /// The most rules one column or card field may have.
-pub(super) const RULE_LIMIT: usize = 8;
+pub(super) const RULE_LIMIT: usize = crate::limits::VIEW_RULES_PER_COLUMN;
 /// The most values one `one_of` condition may hold.
-pub(super) const ONE_OF_LIMIT: usize = 16;
+pub(super) const ONE_OF_LIMIT: usize = crate::limits::VIEW_ONE_OF_VALUES;
 /// The most bytes one rule's effect text may hold.
 pub(super) const RULE_TEXT_BYTES: usize = 64;
 
@@ -350,6 +350,10 @@ pub(super) fn check_computed_refs(
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "`c1` is a valid field name by construction"
+)]
 fn fallback_key(index: usize) -> FieldName {
     FieldName::new(&format!("c{index}")).unwrap_or_else(|_| {
         // `c` followed by a 1-based index always satisfies FieldName.
@@ -772,9 +776,9 @@ fn raw_integer<S: Source>(
 }
 
 /// The most summary items one template may show.
-pub(super) const SUMMARY_LIMIT: usize = 6;
+pub(super) const SUMMARY_LIMIT: usize = crate::limits::VIEW_SUMMARY_ITEMS;
 /// The most card fields one cards template may show.
-pub(super) const CARD_FIELD_LIMIT: usize = 6;
+pub(super) const CARD_FIELD_LIMIT: usize = crate::limits::VIEW_CARD_FIELDS;
 /// The most bytes one summary label may hold.
 pub(super) const SUMMARY_LABEL_BYTES: usize = 64;
 

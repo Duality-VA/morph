@@ -129,6 +129,7 @@ pub(crate) struct TestCall {
 /// The result of converting a Definition through the real Lua path.
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum TestConversion {
     /// The converted tree.
     Node(view_model::node::ViewNode),

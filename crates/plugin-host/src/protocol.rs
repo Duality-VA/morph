@@ -181,6 +181,7 @@ pub struct ScoreReport {
 /// The successful result of a request.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Reply {
     /// The entry script loaded and returned a table.
     Loaded,

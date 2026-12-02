@@ -10,6 +10,16 @@ pub const FS_LIST_DEFAULT_LIMIT: i64 = 500;
 pub const FS_LIST_MAX_LIMIT: i64 = 1_000;
 /// Folders `fs.count` may count in one call.
 pub const FS_COUNT_MAX: i64 = 10_000;
+/// Cell rules one column or card field may hold.
+pub const VIEW_RULES_PER_COLUMN: usize = 8;
+/// Values one `one_of` condition may hold.
+pub const VIEW_ONE_OF_VALUES: usize = 16;
+/// Card fields one cards template may show.
+pub const VIEW_CARD_FIELDS: usize = 6;
+/// Summary items one template may show.
+pub const VIEW_SUMMARY_ITEMS: usize = 6;
+/// Groups a `group_by` build may create.
+pub const VIEW_GROUPS_MAX: usize = 200;
 /// Bytes `fs.read` returns in one call.
 pub const FS_READ_MAX_BYTES: i64 = 1024 * 1024;
 /// Milliseconds one `fs.*` call may take.

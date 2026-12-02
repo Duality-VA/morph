@@ -79,6 +79,7 @@ pub struct ScrapeProbe {
 
 /// What a preview job produced.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum PreviewOutcome {
     /// The draft compiled and loaded.
     Validated {

@@ -34,6 +34,15 @@ fn expected_limits() -> BTreeMap<&'static str, u64> {
         ("data.max_entries", limits::DATA_MAX_ENTRIES as u64),
         ("scrape.entry_ms", limits::SCRAPE_ENTRY_MS),
         ("scrape.max_entries", limits::SCRAPE_MAX_ENTRIES as u64),
+        ("fs.count.max", limits::FS_COUNT_MAX as u64),
+        (
+            "view.rules_per_column",
+            limits::VIEW_RULES_PER_COLUMN as u64,
+        ),
+        ("view.one_of_values", limits::VIEW_ONE_OF_VALUES as u64),
+        ("view.card_fields", limits::VIEW_CARD_FIELDS as u64),
+        ("view.summary_items", limits::VIEW_SUMMARY_ITEMS as u64),
+        ("view.groups_max", limits::VIEW_GROUPS_MAX as u64),
     ])
 }
 

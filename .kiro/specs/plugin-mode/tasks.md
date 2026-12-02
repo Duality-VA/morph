@@ -509,7 +509,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - New `crates/plugin-host/tests/fs_count.rs` with the in-memory Vfs for `fs.count`, and `crates/app/src/child_count.rs` for the counter (at most 4 in flight, visible first, stale generations dropped, `+` exactly when cut, `1 item` / `<n> items`).
     - **Validates: Requirements 23.2, 23.3, 23.5, 23.6**
 
-  - [ ] 3.23 [Backend] Add the `cards` Starter and the CP3 API_Reference topics
+  - [x] 3.23 [Backend] Add the `cards` Starter and the CP3 API_Reference topics
     - New `crates/app/starters/cards/` (`ui.cards` with name, size and modified, `matches` 50); the Starter test of task 1.34 covers it; `create_plugin` accepts `cards`.
     - `crates/ai-host/instructions/reference/`: `templates`, `primitives` and `fmt` topics for every F3 key and token, with limit markers for 8 rules, 16 `one_of` values, 6 card fields, 6 summary items, 200 groups and `fs.count` 10,000; `fs` gains `fs.count`; `examples` gains a computed status column with a danger tone and a cards view, and the item-count example becomes `{ field = "size", folders = "count" }` plus a `child_count` column. Update `plugin-summary.md` within 8 KiB.
     - New goldens for the Starters and for each example, one per template kind.
@@ -520,7 +520,7 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - Confirm the shipped goldens (`default-explorer-details`, `-icons`, `-tree`, `notes-cards-by-tag`, `notes-cards-no-grouping`) and `tests/golden/view.json` pass without `MORPH_UPDATE_GOLDEN`, and that the default explorer starts no Child_Count.
     - _Requirements: 23.2, 27.2, 43.2_
 
-  - [ ] 3.25 [Backend] Write the CP3 documentation
+  - [x] 3.25 [Backend] Write the CP3 documentation
     - `docs/specs/plugin.md` §10.1 (`ui.cards`, the column, rule, `group_by`, summary and layout keys, warn-and-drop for new properties), §11 (`fs.count`, `fmt.number`, `fmt.money`, `fmt.percent`), §19 (Properties 10, 13–20).
     - `docs/specs/view.md` §3.1 (`max_width` tokens, `none` radius), §6.1 and §6.4 (formats, Cell_Rules, Computed_Columns, `group_by` with the 200-group cap, `visible`, `child_count`, `folders = "count"`, the cards size table, the Summary_Strip), §7 (layout substitution rows).
     - `.kiro/steering/plugin-boundary.md`: `fs.count` and its phases. `docs/specs/integration.md` §15: the Child_Count queue and its runtime. `README.md`: the CP3 view features, and that item counts refresh when a folder's own modified time changes.

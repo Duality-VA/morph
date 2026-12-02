@@ -255,6 +255,7 @@ fn push_entry(order: &mut DisplayOrder, entry: &StoreEntry, depth: u8, chevron: 
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     store: &EntryStore,
     order: &mut DisplayOrder,
