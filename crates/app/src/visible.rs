@@ -31,12 +31,17 @@ pub struct Visible {
 /// `view_model::action::SessionId`, and the only place scraped values of
 /// [`FieldValues`] reach a `StoreEntry` (Requirement 21.1).
 #[must_use]
-pub fn visible(entries: &LocationEntries, filters: &Filters, fields: &FieldValues) -> Visible {
+pub fn visible(
+    entries: &LocationEntries,
+    filters: &Filters,
+    fields: &FieldValues,
+    counts: &crate::child_count::ChildCounts,
+) -> Visible {
     let location: Vec<StoreEntry> = entries
         .location
         .iter()
         .filter(|(_, entry)| passes(entry, filters))
-        .map(|(id, entry)| store_entry(id, entry, fields))
+        .map(|(id, entry)| store_entry(id, entry, fields, counts))
         .collect();
 
     let children = entries
@@ -46,7 +51,7 @@ pub fn visible(entries: &LocationEntries, filters: &Filters, fields: &FieldValue
             let visible: Vec<StoreEntry> = group
                 .iter()
                 .filter(|(_, entry)| passes(entry, filters))
-                .map(|(id, entry)| store_entry(id, entry, fields))
+                .map(|(id, entry)| store_entry(id, entry, fields, counts))
                 .collect();
             (SessionId::from(folder.clone()), visible)
         })
@@ -69,7 +74,12 @@ pub fn passes(entry: &Entry, filters: &Filters) -> bool {
 }
 
 /// Converts one engine entry into the plain value a template reads.
-fn store_entry(id: &HostSessionId, entry: &Entry, fields: &FieldValues) -> StoreEntry {
+fn store_entry(
+    id: &HostSessionId,
+    entry: &Entry,
+    fields: &FieldValues,
+    counts: &crate::child_count::ChildCounts,
+) -> StoreEntry {
     StoreEntry {
         id: SessionId::from(id.clone()),
         name: entry.display_name.clone(),
@@ -79,7 +89,7 @@ fn store_entry(id: &HostSessionId, entry: &Entry, fields: &FieldValues) -> Store
         modified: entry.modified_at.map(engine_core::Timestamp::as_millis),
         created: entry.created_at.map(engine_core::Timestamp::as_millis),
         fields: fields.get(id).cloned().unwrap_or_else(FieldSet::new),
-        child_count: None,
+        child_count: counts.get(id, entry.modified_at.map(engine_core::Timestamp::as_millis)),
     }
 }
 
@@ -157,7 +167,12 @@ mod tests {
                 show_hidden,
                 name: query.clone(),
             };
-            let computed = visible(&shell, &filters, &FieldValues::default());
+            let computed = visible(
+                &shell,
+                &filters,
+                &FieldValues::default(),
+                &crate::child_count::ChildCounts::default(),
+            );
 
             let expected: Vec<SessionId> = entries
                 .iter()
@@ -178,7 +193,12 @@ mod tests {
             prop_assert_eq!(computed.item_count, computed.location.len() as u64);
             prop_assert_eq!(
                 computed.clone(),
-                super::visible(&shell, &filters, &FieldValues::default())
+                super::visible(
+                    &shell,
+                    &filters,
+                    &FieldValues::default(),
+                    &crate::child_count::ChildCounts::default(),
+                )
             );
         }
     }

@@ -138,6 +138,11 @@ impl TemplateState {
         self.config.set_now(now_ms, scraping);
     }
 
+    /// Whether the active template reads `child_count`.
+    pub fn reads_child_count(&self) -> bool {
+        self.config.reads_child_count()
+    }
+
     /// The entries of the visible bands, in Display_Order (Requirement 23.3).
     pub fn visible_entry_ids(&self) -> Vec<SessionId> {
         use crate::template::band::Band;

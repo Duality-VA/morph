@@ -274,13 +274,12 @@ fn template_definition(
     same_instance: bool,
     definition: &ViewNode,
 ) -> Vec<Command> {
-    let Some(config) = first_template(definition) else {
+    let Some(mut config) = first_template(definition) else {
         return Vec::new();
     };
-    let metrics = TemplateMetrics::new(
-        state.frame.settings.density,
-        config.grid.map(|grid| grid.tile),
-    );
+    config.now_ms = crate::command::now_millis();
+    config.scraping = state.frame.scrape.is_some();
+    let metrics = TemplateMetrics::new(state.frame.settings.density, config.tile_size());
 
     if same_instance && state.template.is_some() {
         let outputs = {

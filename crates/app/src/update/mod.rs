@@ -179,6 +179,11 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             reopen,
             result,
         } => tree::child_listed(state, generation, dir, path, reopen, result),
+        Reply::ChildrenCounted {
+            generation,
+            id,
+            result,
+        } => folder::child_counted(state, generation, id, result),
         Reply::Created {
             generation,
             name,

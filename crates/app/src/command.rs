@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use engine_core::{ProviderId, Vfs, VfsPath, WatchOptions};
+use engine_core::{ListOptions, ProviderId, Vfs, VfsPath, WatchOptions};
 use plugin_host::{FsAccess, Responses, RuntimeConfig};
 use tokio::sync::mpsc::UnboundedSender;
 use view_host::Effect;
+use view_model::value::ChildCount;
 
 use crate::assistant::commands::SecretDraft;
 use crate::message::{Msg, Reply};
@@ -123,6 +124,17 @@ pub enum Command {
         /// the template is told to stay expanded once its children arrive
         /// (Requirement 13.6).
         reopen: bool,
+    },
+    /// Count a folder's entries, cut at the Child_Count maximum.
+    CountChildren {
+        /// The Child_Counts generation the request belongs to.
+        generation: u64,
+        /// The folder's Session_Id.
+        id: plugin_host::SessionId,
+        /// The folder to list.
+        path: VfsPath,
+        /// Whether the Location's hidden rule includes hidden entries.
+        include_hidden: bool,
     },
     /// Run the view area's restore operations as widget tasks
     /// (Requirement 12.1).
@@ -690,6 +702,21 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     dir,
                     path,
                     reopen,
+                    result,
+                }));
+            });
+        }
+        Command::CountChildren {
+            generation,
+            id,
+            path,
+            include_hidden,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = count_entries(&ctx.vfs, &path, include_hidden).await;
+                let _ = sink.send(Msg::Reply(Reply::ChildrenCounted {
+                    generation,
+                    id,
                     result,
                 }));
             });
@@ -1467,7 +1494,44 @@ async fn remembered(
 }
 
 /// The wall clock in milliseconds since the Unix epoch.
-fn now_millis() -> i64 {
+/// Pages a folder and counts its entries, cut at the Child_Count maximum.
+async fn count_entries(
+    vfs: &Arc<dyn Vfs>,
+    path: &VfsPath,
+    include_hidden: bool,
+) -> Result<ChildCount, engine_core::EngineError> {
+    let max = plugin_host::limits::FS_COUNT_MAX as u32;
+    let mut cursor = None;
+    let mut count = 0_u32;
+    loop {
+        let page = vfs
+            .list(
+                path,
+                ListOptions {
+                    include_hidden,
+                    follow_symlinks: false,
+                    cursor,
+                    limit: Some(1_000),
+                },
+            )
+            .await?;
+        let room = max - count;
+        if page.entries.len() as u32 > room {
+            return Ok(ChildCount { n: max, cut: true });
+        }
+        count += page.entries.len() as u32;
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(ChildCount {
+        n: count,
+        cut: false,
+    })
+}
+
+pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()

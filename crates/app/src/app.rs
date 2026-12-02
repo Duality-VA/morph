@@ -217,8 +217,8 @@ impl App {
             zone: FixedOffset::UTC,
             focus: self.state.frame.focus,
             captures_input: self.state.frame.captures_input(),
-            now_ms: 0,
-            scraping: false,
+            now_ms: crate::command::now_millis(),
+            scraping: self.state.frame.scrape.is_some(),
         };
         let slot = template_slot(
             &self.state.store,

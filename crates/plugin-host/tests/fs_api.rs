@@ -11,6 +11,7 @@ use plugin_host::{
     FsAccess, LocationEvent, Phase, PluginId, Responses, Runtime, RuntimeConfig, SessionId,
     TestValue,
 };
+use proptest::prelude::*;
 
 use support::Harness;
 
@@ -481,4 +482,55 @@ fn a_missing_fs_function_raises() {
         .test_call(&plugin, Phase::Update, "missing")
         .expect_err("missing function must raise");
     assert!(error.to_string().contains("fs.not_a_function"), "{error}");
+}
+
+// Feature: plugin-mode, Property 18: Child_Counts are capped and shown consistently
+proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
+
+    #[test]
+    fn count_is_capped_by_max(files in 0usize..30, max in 1i64..40) {
+        let mut builder = FakePlatform::builder().dir("root").dir("root/sub");
+        for index in 0..files {
+            builder = builder.file(format!("root/sub/f{index}.txt"), b"x");
+        }
+        let harness = Harness::fake(builder.build());
+        let (mut runtime, mut responses) = start(Some(harness.access.clone()));
+        let location = harness.path("root");
+        runtime.open_location(location.clone());
+        runtime
+            .add_page(page(
+                location,
+                vec![entry(
+                    harness.path("root/sub"),
+                    "sub",
+                    EntryKind::Directory,
+                    false,
+                )],
+            ))
+            .expect("page");
+        let plugin = choose(&mut runtime, &mut responses);
+        let sub = id_by_name(&data(&runtime, &plugin), "sub");
+        let result = call(
+            &runtime,
+            &plugin,
+            Phase::Update,
+            "count",
+            &[
+                string_arg(sub.as_str()),
+                options(&[("max", TestValue::Integer(max))]),
+            ],
+        );
+        let result = value_of(&result).expect("a count table");
+        let count = match field(result, "count") {
+            Some(TestValue::Integer(count)) => *count,
+            other => panic!("not an integer: {other:?}"),
+        };
+        let cut = match field(result, "cut") {
+            Some(TestValue::Bool(cut)) => *cut,
+            other => panic!("not a boolean: {other:?}"),
+        };
+        prop_assert_eq!(count, (files as i64).min(max));
+        prop_assert_eq!(cut, files as i64 > max);
+    }
 }

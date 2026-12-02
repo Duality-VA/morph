@@ -8,6 +8,7 @@
 
 use engine_core::{ChangeEvent, DirectoryPage, EngineError, VfsPath};
 use plugin_host::LocationEntries;
+use view_host::template::TemplateState;
 use view_host::view_area::model::ListingPhase;
 use view_host::{HostUpdate, ListingSummary, WatchState};
 
@@ -118,6 +119,7 @@ pub fn leave_location(state: &mut AppState) -> Vec<Command> {
     // Leaving discards every stored scraped value (Requirement 21.5) and the
     // template of the old Location (Requirement 11.9).
     state.fields.clear();
+    state.child_counts.reset();
     views::discard_template(state);
 
     let mut commands = apply_host_update(state, HostUpdate::Watch(WatchState::Inactive));
@@ -218,14 +220,37 @@ fn reload_entries(state: &mut AppState) -> bool {
 
 /// Rebuilds the store from the Shell_Entry_List already in `AppState`.
 fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
-    let visible = visible::visible(&state.entries, &state.filters, &state.fields);
+    let wanted = state
+        .template
+        .as_ref()
+        .is_some_and(TemplateState::reads_child_count);
+    state.child_counts.set_wanted(wanted);
+    state.child_counts.set_vfs_hidden(state.filters.show_hidden);
+    let visible_ids = state
+        .template
+        .as_ref()
+        .map(TemplateState::visible_entry_ids)
+        .unwrap_or_default();
+    let visible = visible::visible(
+        &state.entries,
+        &state.filters,
+        &state.fields,
+        &state.child_counts,
+    );
     state.store.set_entries(visible.location);
     for (folder, children) in visible.children {
         state.store.set_children(folder, children);
     }
+    let all: Vec<(plugin_host::SessionId, &engine_core::Entry)> = state
+        .entries
+        .location
+        .iter()
+        .map(|(id, entry)| (id.clone(), entry))
+        .collect();
+    let mut commands = state.child_counts.demand(&visible_ids, &all);
     // The Selection follows the entries: a dead id leaves it and a renamed
     // one was already replaced (Requirements 15.4, 15.5, 15.12).
-    let mut commands = crate::update::selection::prune(state);
+    commands.extend(crate::update::selection::prune(state));
     commands.extend(crate::update::selection::resolve_pending(state));
 
     // A Cut Clipboard dims its entries again after every rebuild
@@ -242,6 +267,70 @@ fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
     // 21.2), and the drawer follows any new diagnostic (Requirement 12.5).
     commands.extend(views::refresh_template(state));
     commands.extend(diagnostics::refresh(state));
+    commands
+}
+
+/// Drops the cached counts a watch event can change (Requirement 23.4).
+fn invalidate_counts(state: &mut AppState, event: &ChangeEvent) {
+    let all = |state: &AppState| -> Vec<plugin_host::SessionId> {
+        let mut ids: Vec<plugin_host::SessionId> = state
+            .entries
+            .location
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        for (_, group) in &state.entries.children {
+            ids.extend(group.iter().map(|(id, _)| id.clone()));
+        }
+        ids
+    };
+    let matching =
+        |state: &AppState, target: &engine_core::EntryId| -> Vec<plugin_host::SessionId> {
+            let mut ids = Vec::new();
+            for (id, entry) in &state.entries.location {
+                if &entry.id == target {
+                    ids.push(id.clone());
+                }
+            }
+            for (_, group) in &state.entries.children {
+                for (id, entry) in group {
+                    if &entry.id == target {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+            ids
+        };
+    let ids = match event {
+        ChangeEvent::RescanRequired { .. } => all(state),
+        ChangeEvent::Created { entry } | ChangeEvent::Modified { entry } => {
+            matching(state, &entry.id)
+        }
+        ChangeEvent::Removed { id, .. } => matching(state, id),
+        ChangeEvent::Renamed {
+            old_id, new_entry, ..
+        } => {
+            let mut ids = matching(state, old_id);
+            ids.extend(matching(state, &new_entry.id));
+            ids
+        }
+        _ => Vec::new(),
+    };
+    let ids: std::collections::HashSet<plugin_host::SessionId> = ids.into_iter().collect();
+    for id in ids {
+        state.child_counts.invalidate(&id);
+    }
+}
+
+/// Stores one folder's Child_Count and starts the next queued folder.
+pub fn child_counted(
+    state: &mut AppState,
+    generation: u64,
+    id: plugin_host::SessionId,
+    result: Result<view_model::value::ChildCount, EngineError>,
+) -> Vec<Command> {
+    let mut commands = state.child_counts.finished(id, generation, result);
+    commands.extend(rebuild_from_entries(state));
     commands
 }
 
@@ -377,6 +466,7 @@ pub fn watch_event(state: &mut AppState, generation: u64, event: ChangeEvent) ->
 
     let renamed = tree::renamed_expanded(state, &event);
     let selected_rename = selected_rename(state, &event);
+    invalidate_counts(state, &event);
     let rescan = matches!(event, ChangeEvent::RescanRequired { .. });
     let events = match state.plugin.as_mut() {
         Some(plugin) => match plugin.apply_event(event.clone()) {

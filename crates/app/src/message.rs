@@ -163,6 +163,15 @@ pub enum Reply {
         /// The page or the engine error.
         result: Result<DirectoryPage>,
     },
+    /// A folder's Child_Count answered.
+    ChildrenCounted {
+        /// The Child_Counts generation the request belongs to.
+        generation: u64,
+        /// The counted folder's Session_Id.
+        id: plugin_host::SessionId,
+        /// The count or the engine error.
+        result: std::result::Result<view_model::value::ChildCount, engine_core::EngineError>,
+    },
     /// A `create_dir` answered (Requirement 18.2).
     Created {
         /// The load generation the request belongs to.

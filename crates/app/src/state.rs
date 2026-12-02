@@ -406,6 +406,8 @@ pub struct AppState {
     pub filters: Filters,
     /// Scraped field values, keyed by Session_Id.
     pub fields: FieldValues,
+    /// Child_Counts of the open Location's folders.
+    pub child_counts: crate::child_count::ChildCounts,
     /// The Places and the paths they navigate to.
     pub places: Vec<(Place, VfsPath)>,
     /// Whether `roots()` has answered, so the Places exist (Requirement 6.1).
@@ -472,6 +474,7 @@ impl AppState {
             phase: Phase::default(),
             filters: Filters::default(),
             fields: HashMap::new(),
+            child_counts: crate::child_count::ChildCounts::default(),
             places: Vec::new(),
             roots_ready: false,
             startup: None,

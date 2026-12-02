@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod assistant;
+pub mod child_count;
 pub mod command;
 pub mod config;
 pub mod engine;

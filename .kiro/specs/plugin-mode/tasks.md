@@ -498,13 +498,13 @@ node tests/windows/windows-test.mjs run -- cargo clippy --workspace --all-target
     - In `preview.rs`.
     - **Validates: Requirements 6.2, 6.3**
 
-  - [ ] 3.21 [Backend] Count folder entries in the Shell
+  - [x] 3.21 [Backend] Count folder entries in the Shell
     - New `crates/app/src/child_count.rs`: `ChildCounts` with `demand`, `finished`, `invalidate`, `reset`, `get`; `CONCURRENT = 4`, `COUNT_MAX` from `plugin_host::limits`, `QUEUE_DEBOUNCE = 100 ms`; `Command::CountChildren { generation, id, path }` paging `Vfs::list` with the Location's hidden rule up to 10,000 with `cut = true`.
     - Active only when `reads_child_count()` holds; visible rows first after a debounced viewport report, then the rest; cache keyed by Session_Id and modified time; `folder::watch_event` invalidates on Modified, Renamed, Removed and every entry on RescanRequired; `leave_location` resets; a failed listing leaves the cell empty and files no diagnostic.
     - `crates/app/src/visible.rs` `store_entry` fills `child_count`; the Shell sets `now_ms` from `data.now` of the producing render and `scraping` from the scrape progress. `sample_data` reports known counts.
     - _Requirements: 6.6, 23.2, 23.3, 23.4, 23.7_
 
-  - [ ] 3.22 [Backend] Write the property test for Child_Counts
+  - [x] 3.22 [Backend] Write the property test for Child_Counts
     - **Property 18: Child_Counts are capped and shown consistently**
     - New `crates/plugin-host/tests/fs_count.rs` with the in-memory Vfs for `fs.count`, and `crates/app/src/child_count.rs` for the counter (at most 4 in flight, visible first, stale generations dropped, `+` exactly when cut, `1 item` / `<n> items`).
     - **Validates: Requirements 23.2, 23.3, 23.5, 23.6**
