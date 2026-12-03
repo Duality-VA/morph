@@ -427,6 +427,9 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             let (width, height) = lengths_if_set(*size, fixes);
             let mut widget = scrollable(node(cx, child, index))
                 .direction(scroll_direction)
+                // Embed the scrollbar so it does not cover the last column of
+                // a list or the status letter at the end of a row.
+                .spacing(4.0)
                 .width(width.unwrap_or(Length::Fill))
                 .height(height.unwrap_or(Length::Fill));
 

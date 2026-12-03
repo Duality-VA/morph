@@ -379,6 +379,9 @@ fn body<'a, M: Clone + 'a>(
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::default(),
         ))
+        // Reserve room for the scrollbar instead of floating it over the
+        // table's last column.
+        .spacing(2.0)
         .on_scroll(move |viewport: Viewport| {
             (map)(TemplateMessage::Viewport(ViewportReport {
                 epoch,

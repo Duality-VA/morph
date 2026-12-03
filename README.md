@@ -2,8 +2,6 @@
 
 > The file explorer where every view is a plugin — including the default one.
 
-- **Status:** Early development — the application shell runs; the three shipped plugins (`default-explorer`, `project` and `bills`) work in the automated tests on Windows and Linux; the manual window run is not observed yet.
-
 ---
 
 ## Overview
@@ -14,45 +12,182 @@ Every view is a plugin. That includes the default file explorer view. The Rust c
 
 The result is a file explorer that can become the workspace a particular folder needs — without changing the core engine.
 
-## The problem
+## Getting started
 
-Traditional file explorers assume that one representation fits every kind of content: nested folders, a list of files, and a few sorting options. That is a storage model, not a work model.
+Morph is a native file explorer where every view is a Lua plugin. It ships with three
+plugins, and the app is only as useful as the plugins it can find, so read this part
+first.
 
-A research folder and a codebase have different structures and different workflows, yet both are flattened into the same tree. Users compensate by escaping to specialized applications:
+### What ships
 
-- VS Code for code
-- Zotero for papers
-- Lightroom for photos
-- Excel for receipts
+| Plugin | What it is |
+|---|---|
+| [`default-explorer`](plugins/default-explorer/README.md) | The Details, Tree and Icons views. It is written against the same API as any other plugin. |
+| [`project`](plugins/project/README.md) | A folder tree with Material icons beside a card with the git branch, last commit, tracked and untracked changes, the README summary and an **Open project** button. |
+| [`bills`](plugins/bills/README.md) | Excel bills as grouped cards with sheet previews, or a sortable table. It reads the layout of the sample bills in [`examples/bills/`](examples/bills/README.md). |
 
-The files stay in one place, but the work is scattered across tools. Existing file explorers allow themes, columns, and sorting changes, but not a fundamentally different representation per folder.
+`project` and `bills` are the worked examples in the
+[plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md).
 
-The project keeps files where they are and makes the **view layer itself extensible**.
+### Two ways to run it
 
-## Vision
+There are two ways to run Morph, and they differ in one important way.
 
-Different content should be able to present itself differently. A folder should be able to become the workspace it is best at, and the user should be able to switch representations without moving or rewriting files.
-
-The long-term goal is a file explorer where a developer can build an entirely new way of seeing a folder in Lua, load it into the engine, and use it alongside the default explorer — with no changes to the core.
-
-### Illustrative views
-
-These examples describe the direction, not a committed feature list.
-
-| Content | Conventional view | Plugin-defined view |
+| | From a clone (`make run`) | From a release download |
 |---|---|---|
-| Research papers | Files sorted by name or date | Papers organized by citations, venue, year, and reading status |
-| Code project | Nested folders | Project tree with symbols, git status, diagnostics, and LSP features |
+| Needs | Rust, `make`, Git (see [Build and dependencies](#build-and-dependencies)) | The binary for your OS |
+| Plugins | The three plugins load from the repository's `plugins/` folder and appear under **Built-in plugins** | **None. The binary contains no plugins**, so every folder shows "No views available" until you add them |
 
-The same folder can be opened through different views. Switching views changes the presentation, not the underlying files.
+### Running the downloaded binary
 
-### What "everything is a plugin" means
+A release gives you the binary (`morph-linux-x86_64` or `morph-windows-x86_64.exe`)
+and `morph-plugins.zip`. Views come from plugins, and plugins are not compiled into
+the binary, so install them first, with either of these:
 
-- The default explorer is a **first-party plugin**, not a privileged core feature.
-- First-party and third-party plugins use the **same public plugin API**.
-- If the default view needs a capability, that capability belongs in the public API — not in a private shortcut.
-- The core stays **domain-agnostic**. It knows about folders, files, plugins, and UI primitives; it does not know what a research paper or a codebase is.
-- New views should be addable **without forking or rebuilding the core**.
+1. **Unzip beside the binary.** Unpack `morph-plugins.zip` so that a `plugins/` folder
+   sits next to the executable. Morph finds it on start, and the three plugins appear
+   as built-in.
+2. **Or run the install script** (needs [Node.js](https://nodejs.org)): from the
+   unpacked zip, `node scripts/install-plugins.mjs`. It copies the plugins into your
+   user plugin folder (`~/.config/morph/plugins` on Linux, `%APPDATA%\morph\plugins`
+   on Windows) and they appear under **My plugins**. Restart Morph, and press **Grant**
+   on `project` in the Plugin panel once so it may read `.git`.
+
+### Try it
+
+- Open any git repository: the **Project** view is chosen automatically.
+- Open `examples/bills/sample-bills/`: the **Bill cards** and **Bill table** views
+  appear in the view switcher. See [`examples/bills/`](examples/bills/README.md).
+
+### Make your own view
+
+A view is a Lua plugin, and there are three ways to write one:
+
+- **With any coding agent, no Morph AI needed.** Give your agent the
+  [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md): it
+  holds the whole API, every element, the sandbox rules and two worked examples, plus
+  an offline checker (`scripts/check.lua`).
+- **In Morph, with the assistant.** Open the assistant panel, connect a provider
+  (an API key; see [Assistant panel](#assistant-panel)), switch to **Plugin** mode and describe the view. This
+  needs a provider; the rest of Morph does not.
+- **By hand.** Copy [`plugins/default-explorer`](plugins/default-explorer/README.md) or a
+  starter, and read the [plugin specification](docs/specs/plugin.md) and the
+  [view specification](docs/specs/view.md) (templates, primitives, tokens).
+
+The Plugin panel (assistant, **Plugin** mode) lists built-in and your own plugins, and
+**Fork to edit** copies a built-in one into **My plugins** so you can change it.
+
+### Where plugins are looked up
+
+Morph searches these directories in order and keeps the first plugin it finds for a
+given id:
+
+1. `plugins/` next to the executable — `target/debug/plugins` for a local debug
+   build, or `<install dir>/plugins` for a packaged one.
+2. The repository's `plugins/` directory, in debug builds only.
+3. The per-user plugin directory: `~/.config/morph/plugins` on Linux,
+   `%APPDATA%\morph\plugins` on Windows.
+
+### Known limitations
+
+Plugins are not compiled into the binary. A release build searches only the folder
+beside the executable and the per-user plugin folder (the repository's `plugins/`
+folder is searched in debug builds only), so a binary downloaded on its own has no
+views until the plugins are installed; see
+[Running the downloaded binary](#running-the-downloaded-binary).
+
+### Settings
+
+`settings.toml` lives in the per-user configuration directory:
+`~/.config/morph/settings.toml` on Linux, `%APPDATA%\morph\settings.toml` on Windows.
+Pass `--config-dir <path>` at startup to use another directory; Morph then reads
+`<path>/settings.toml` and looks for user plugins in `<path>/plugins`.
+
+## Build and dependencies
+
+### Prerequisites
+
+- **Rust** 1.97.1 or newer, with `cargo`, `clippy` and `rustfmt`; install it with
+  [rustup](https://rustup.rs/).
+- **Git**, and a checkout of this repository.
+- **GNU make and a bash shell** for the `make` targets. The `cargo` commands below
+  work without them.
+- **Linux:** a desktop session and the native libraries the Iced/wgpu stack loads:
+  X11 and Wayland client libraries, `libxkbcommon`, Vulkan or OpenGL,
+  fontconfig/freetype, ALSA, udev and OpenSSL. Install your distribution's packages
+  for these libraries; CI installs `libxkbcommon-dev` on Ubuntu.
+- **Windows:** the MSVC toolchain — [Visual Studio Build
+  Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the
+  "Desktop development with C++" workload (MSVC linker and Windows SDK) — and Rust's
+  `stable-x86_64-pc-windows-msvc` toolchain from rustup. A native build needs no
+  MinGW or cross compiler.
+
+### Build and run
+
+Linux:
+
+```bash
+make run            # build and start Morph (cargo run -p morph)
+```
+
+or, without `make`:
+
+```bash
+cargo run -p morph
+```
+
+Windows (PowerShell):
+
+```powershell
+cargo build -p morph
+cargo run -p morph
+```
+
+A debug build also searches the repository's `plugins/` folder, so the three plugins
+appear without any copy step.
+
+### Release files
+
+```bash
+make build      # release binary for this machine: target/release/morph (morph.exe on Windows)
+make package    # dist/morph-<os>-x86_64 and dist/morph-plugins.zip, for this OS
+```
+
+`make package` builds for the operating system it runs on, so the Windows binary is
+made by running the same command (`node scripts/package.mjs`) on a Windows machine.
+`dist/` is not committed; its files are attached to a GitHub release.
+
+## Make targets
+
+`make help` lists them. The ones you are likely to use:
+
+| Target | What it does |
+|---|---|
+| `make run` | Build and start Morph |
+| `make run-fresh` | Start Morph with a throwaway config and data folder, so none of your settings or plugins are used |
+| `make build` | Release binary for this machine |
+| `make package` | Release binary and `morph-plugins.zip` for this OS, into `dist/` |
+| `make check` | Type-check the workspace |
+| `make fmt` / `make fmt-check` | Format the Rust sources, or check the formatting |
+| `make clippy` | Clippy with warnings as errors |
+| `make test` | Workspace tests with [cargo-nextest](https://nexte.st), then the doctests; plain `cargo test` when nextest is not installed. `ARGS="-p engine-fs-local"` runs one crate |
+| `make demo-fixtures` | Create the demo project folders under `tests/fixtures/demo/projects/` |
+| `make clean` | Remove build and `dist/` output |
+
+Windows behaviour is tested on a real Windows machine through `make test-windows`,
+`make windows-status` and `make test-windows-trash`, with `make test-windows-vm`,
+`vm-up`, `vm-down`, `vm-status` and `vm-doctor` as a local QEMU fallback. See
+[Testing](docs/references/testing.md) and the
+[Windows test environment](docs/references/windows-test-environment.md).
+
+### Performance check
+
+The 10,000-entry performance checks are `#[ignore]` so that a normal test run skips
+them, and they are meaningful only in a release profile. Run the scoped command:
+
+```bash
+cargo test --release -p morph --test shipped_performance -- --ignored
+```
 
 ## Architecture
 
@@ -149,16 +284,45 @@ Exact versions, supporting crates, and the Lua embedding library will be pinned 
 - Building every specialized view up front
 - A full plugin marketplace
 
-## Open design questions
+## The problem
 
-These will be resolved in the technical specifications as they are written:
+Traditional file explorers assume that one representation fits every kind of content: nested folders, a list of files, and a few sorting options. That is a storage model, not a work model.
 
-- The plugin manifest format and capability/permission model
-- The view-definition schema and the catalog of supported UI components
-- How a folder's view is selected, remembered, and overridden by the user
-- Plugin packaging, discovery, versioning, and error isolation
-- How views consume engine change events and refresh incrementally
-- The API boundary for the future native Iced extension path
+A research folder and a codebase have different structures and different workflows, yet both are flattened into the same tree. Users compensate by escaping to specialized applications:
+
+- VS Code for code
+- Zotero for papers
+- Lightroom for photos
+- Excel for receipts
+
+The files stay in one place, but the work is scattered across tools. Existing file explorers allow themes, columns, and sorting changes, but not a fundamentally different representation per folder.
+
+The project keeps files where they are and makes the **view layer itself extensible**.
+
+## Vision
+
+Different content should be able to present itself differently. A folder should be able to become the workspace it is best at, and the user should be able to switch representations without moving or rewriting files.
+
+The long-term goal is a file explorer where a developer can build an entirely new way of seeing a folder in Lua, load it into the engine, and use it alongside the default explorer — with no changes to the core.
+
+### Illustrative views
+
+These examples describe the direction, not a committed feature list.
+
+| Content | Conventional view | Plugin-defined view |
+|---|---|---|
+| Research papers | Files sorted by name or date | Papers organized by citations, venue, year, and reading status |
+| Code project | Nested folders | Project tree with symbols, git status, diagnostics, and LSP features |
+
+The same folder can be opened through different views. Switching views changes the presentation, not the underlying files.
+
+### What "everything is a plugin" means
+
+- The default explorer is a **first-party plugin**, not a privileged core feature.
+- First-party and third-party plugins use the **same public plugin API**.
+- If the default view needs a capability, that capability belongs in the public API — not in a private shortcut.
+- The core stays **domain-agnostic**. It knows about folders, files, plugins, and UI primitives; it does not know what a research paper or a codebase is.
+- New views should be addable **without forking or rebuilding the core**.
 
 ## Assistant panel
 
@@ -199,70 +363,6 @@ launch, no network call happens until you connect one, and the panel shows
 The assistant is optional; the file manager works exactly as before when it is
 closed.
 
-## Project status
-
-The application shell, the plugin runtime, the view-model layer and the view
-templates are in place, and three Lua plugins ship with the project:
-
-- [`default-explorer`](plugins/default-explorer/README.md): the Details, Tree and
-  Icons views.
-- [`project`](plugins/project/README.md): a folder tree with Material icons beside
-  a card with the git branch, last commit, tracked and untracked changes, the
-  README summary and an **Open project** button.
-- [`bills`](plugins/bills/README.md): Excel bills as grouped cards with sheet
-  previews, or a sortable table. It reads the layout of the sample bills in
-  [`examples/bills/`](examples/bills/README.md).
-
-All three use only the public plugin API; `project` and `bills` are the worked
-examples in the [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md).
-
-Automated tests on Windows and Linux observe the plugin loading, the three
-default-explorer views, the scans, the goldens, and the
-boundary and selection flows. The CP3 view API — column formats, Cell_Rules,
-computed columns, `group_by`, the Summary_Strip, `ui.cards`, layout props and
-folder item counts — is covered by converter, data-layer and headless rendering
-tests: rule tones and badges, cards, the Summary_Strip and the layout props are
-drawn in the test Simulator. Item counts refresh when a folder's own modified
-time changes. The CP4 Readers read xlsx, xlsb, xls, ods, csv and tsv, JSON,
-UTF-8 text, PDF, docx, image headers with EXIF, and zip, tar, gzip and 7z
-indexes, through `doc.read` and `peek_file`, with the bounded reader pool; the
-bills and office fixtures under `tests/fixtures/demo/` exercise every kind. The
-`hash` and `zlib` namespaces round-trip against independent encoders. The CP5
-folder scrapers search with `fs.find`, return `file` fields, and draw posters
-through the bounded thumbnail cache; the `games/` fixture is one folder per
-invented game with a generated poster and descriptor. The `projects` Starter
-reads git's own files through the `hidden_entries` permission and shows each
-repository's branch, short commit, last commit and a Dirty value of `yes`, `no`
-or `?`; the committed `tests/fixtures/demo/projects-src/` repositories cover a
-clean tree, a size change, a same-size content change, a detached HEAD, a
-packed-refs-only branch, an index v4, a git file inside and one pointing
-outside, and a plain folder. Views can carry `action.open_uri` Launch buttons
-for allowlisted `steam`, `http` and `https` links, and `action.open_with` row
-buttons that start the user's editor with the entry's path as its only
-argument; both ask once per plugin and scheme or role, link buttons show the
-URI as a tooltip, and the dialogs, the status note and the no-application
-notification are covered by headless rendering and message tests with a
-recording Opener and Launcher. The draft and Save cards
-ask for a declared Permission, and the Plugin_Landing rows carry `Grant` (after
-a confirmation) and `Revoke`, covered by headless rendering and message tests.
-No window Acceptance_Run
-has been recorded for this change, so a capability is marked working only where
-a test or a run observed it.
-
-| Capability | Status |
-|---|---|
-| Opening a folder and listing its files in Details, Tree and Icons (`default-explorer`) | Working in the automated tests (Windows and Linux); the window run is not observed |
-| Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows and Linux) for the fixture views; the manual run in the four shipped views is not recorded |
-
-Platforms observed for this change: Windows (2503 automated tests, 0 failures) and
-Linux (2525, 0 failures), both through the full workspace suite. No manual window
-Acceptance_Run has been recorded yet, so the POC acceptance steps that need a person
-at the window — Requirements 28.1, 28.3, 28.5–28.11 and 28.16 — are **not claimed**
-here, and the story is not marked accepted until they are recorded.
-
-Not part of this change: the timeline plugin, the demo video, the GitHub mirror and
-the submission write-up.
-
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — guidance and reference links for AI agents working in this repository
@@ -277,147 +377,6 @@ the submission write-up.
 - [Project structure reference](docs/references/project-structure.md) — base workspace and folder layout
 - [docs/references/](docs/references/) — project references and supporting material, populated as development progresses
 - `idea1.md` (not committed) — an earlier exploratory draft; where it conflicts with this README, this README takes precedence
-
-Documentation and specifications will be added incrementally as the project develops.
-
-## Getting started
-
-There are two ways to run Morph, and they differ in one important way.
-
-| | From a clone (`make run`) | From a release download |
-|---|---|---|
-| Needs | Rust, `make`, Git | The binary for your OS |
-| Plugins | The three plugins load from the repository's `plugins/` folder and appear under **Built-in plugins** | **None. The binary contains no plugins**, so every folder shows "No views available" until you add them |
-
-### Running the downloaded binary
-
-A release gives you the binary (`morph-linux-x86_64` or `morph-windows-x86_64.exe`)
-and `morph-plugins.zip`. Views come from plugins, and plugins are not compiled into
-the binary, so install them first, with either of these:
-
-1. **Unzip beside the binary.** Unpack `morph-plugins.zip` so that a `plugins/` folder
-   sits next to the executable. Morph finds it on start, and the three plugins appear
-   as built-in.
-2. **Or run the install script** (needs [Node.js](https://nodejs.org)): from the
-   unpacked zip, `node scripts/install-plugins.mjs`. It copies the plugins into your
-   user plugin folder (`~/.config/morph/plugins` on Linux, `%APPDATA%\morph\plugins`
-   on Windows) and they appear under **My plugins**. Restart Morph, and press **Grant**
-   on `project` in the Plugin panel once so it may read `.git`.
-
-### Try it
-
-- Open any git repository: the **Project** view is chosen automatically.
-- Open `examples/bills/sample-bills/`: the **Bill cards** and **Bill table** views
-  appear in the view switcher. See [`examples/bills/`](examples/bills/README.md).
-
-### Make your own view
-
-A view is a Lua plugin, and there are three ways to write one:
-
-- **With any coding agent, no Morph AI needed.** Give your agent the
-  [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md): it
-  holds the whole API, every element, the sandbox rules and two worked examples, plus
-  an offline checker (`scripts/check.lua`).
-- **In Morph, with the assistant.** Open the assistant panel, connect a provider
-  (an API key; see [Assistant panel](#assistant-panel)), switch to **Plugin** mode and describe the view. This
-  needs a provider; the rest of Morph does not.
-- **By hand.** Copy [`plugins/default-explorer`](plugins/default-explorer/README.md) or a
-  starter, and read the [plugin specification](docs/specs/plugin.md) and the
-  [view specification](docs/specs/view.md) (templates, primitives, tokens).
-
-The Plugin panel (assistant, **Plugin** mode) lists built-in and your own plugins, and
-**Fork to edit** copies a built-in one into **My plugins** so you can change it.
-
-### Prerequisites
-
-- **Rust** 1.97.1 or newer, with `cargo`, `clippy` and `rustfmt`; install it with
-  [rustup](https://rustup.rs/).
-- **Git**, and a checkout of this repository.
-- **GNU make and a bash shell** for the `make` targets. The `cargo` commands below
-  work without them.
-- **Linux:** a desktop session and the native libraries the Iced/wgpu stack loads:
-  X11 and Wayland client libraries, `libxkbcommon`, Vulkan or OpenGL,
-  fontconfig/freetype, ALSA, udev and OpenSSL. Install your distribution's packages
-  for these libraries; CI installs `libxkbcommon-dev` on Ubuntu.
-- **Windows:** the MSVC toolchain — [Visual Studio Build
-  Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the
-  "Desktop development with C++" workload (MSVC linker and Windows SDK) — and Rust's
-  `stable-x86_64-pc-windows-msvc` toolchain from rustup. A native build needs no
-  MinGW or cross compiler.
-
-### Build and run
-
-Linux:
-
-```bash
-make run            # build and start Morph (cargo run -p morph)
-```
-
-or, without `make`:
-
-```bash
-cargo run -p morph
-```
-
-Windows (PowerShell):
-
-```powershell
-cargo build -p morph
-cargo run -p morph
-```
-
-`cargo build --release -p morph` writes the binary to `target/release/morph`
-(`morph.exe` on Windows). `make test` runs the workspace tests with
-[cargo-nextest](https://nexte.st) and the doctests with `cargo test --doc`; on
-Windows, `cargo nextest run --workspace` followed by `cargo test --doc --workspace`
-is the same thing, and plain `cargo test --workspace` still works when nextest is
-not installed. [Testing](docs/references/testing.md) has the details.
-
-### Performance check
-
-The 10,000-entry performance checks are `#[ignore]` so that a normal test run skips
-them, and they are meaningful only in a release profile. Run the scoped command:
-
-```bash
-cargo test --release -p morph --test shipped_performance -- --ignored
-```
-
-### Where plugins are looked up
-
-Morph searches these directories in order and keeps the first plugin it finds for a
-given id:
-
-1. `plugins/` next to the executable — `target/debug/plugins` for a local debug
-   build, or `<install dir>/plugins` for a packaged one.
-2. The repository's `plugins/` directory, in debug builds only.
-3. The per-user plugin directory: `~/.config/morph/plugins` on Linux,
-   `%APPDATA%\morph\plugins` on Windows.
-
-### Known limitations
-
-Plugins are not compiled into the binary. A release build searches only the folder
-beside the executable and the per-user plugin folder (the repository's `plugins/`
-folder is searched in debug builds only), so a binary downloaded on its own has no
-views until the plugins are installed; see
-[Running the downloaded binary](#running-the-downloaded-binary).
-
-### Settings
-
-`settings.toml` lives in the per-user configuration directory:
-`~/.config/morph/settings.toml` on Linux, `%APPDATA%\morph\settings.toml` on Windows.
-Pass `--config-dir <path>` at startup to use another directory; Morph then reads
-`<path>/settings.toml` and looks for user plugins in `<path>/plugins`.
-
-Release files:
-
-```bash
-make build      # release binary for this machine: target/release/morph
-make package    # dist/morph-<os>-x86_64 and dist/morph-plugins.zip, for this OS
-```
-
-`make package` builds for the operating system it runs on, so the Windows binary is
-made by running the same command (`node scripts/package.mjs`) on a Windows machine.
-`dist/` is not committed; its files are attached to a GitHub release.
 
 ## License
 
