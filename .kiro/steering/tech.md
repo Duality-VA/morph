@@ -13,7 +13,7 @@ inclusion: always
 | Plugin scripting | Lua 5.4 via `mlua` 0.12 | Embedded in `plugin-host`; features pinned in its manifest |
 | Async | `tokio` 1.54 | No blocking work on the UI thread |
 | Watching | `rustix` 1.1 inotify on Linux; `notify` 9.0 (RDCW backend) on Windows | Change notifications only after the read path is stable |
-| Build | cargo workspace + `Makefile` + Nix flake | `make check`, `make test`, `make run` |
+| Build | cargo workspace + `Makefile` | `make check`, `make test`, `make run`, `make package` (release binary + plugins zip for this OS) |
 
 `Cargo.toml` wins over this table. Check crates.io before adding a dependency; never copy a version from memory.
 

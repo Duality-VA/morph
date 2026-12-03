@@ -2,23 +2,18 @@
 # `Makefile` as shell (`kind: "shell"`) and runs shellcheck over the whole file.
 # The three codes below are all make-syntax misreads it produces that way:
 #   SC2046  $(VAR) is a make expansion, not command substitution to quote
-#   SC2035  flags `NIX ?= nix` because it is parsed as a glob
 #   SC2016  make variables inside single quotes are expanded by make first
 #   SC1036  `$$(mktemp -d)` is make escaping, not a shell PID plus parens
 #   SC1088  the same `$$(` misread stops shellcheck's parser
 #   SC2034  `$${fresh}` looks like an unused variable after the same misread
 # Silencing them file-wide keeps the useful part: genuine shell mistakes inside
 # recipe bodies are still reported.
-# shellcheck disable=SC2046,SC2035,SC2016,SC1036,SC1088,SC2034
+# shellcheck disable=SC2046,SC2016,SC1036,SC1088,SC2034
 # shellcheck shell=bash
 SHELL := bash
 .DEFAULT_GOAL := help
 
 APP := morph
-DIST := dist
-TARGET_LINUX := x86_64-unknown-linux-gnu
-TARGET_WINDOWS := x86_64-pc-windows-gnu
-NIX ?= nix
 CARGO ?= cargo
 
 # Long local jobs yield to the desktop: they are CPU-niced and put in the
@@ -29,15 +24,13 @@ IONICE ?= $(shell command -v ionice >/dev/null 2>&1 && printf 'ionice -c2 -n7')
 NICE ?= $(shell command -v nice >/dev/null 2>&1 && printf 'nice -n 10')
 LOCAL_JOB ?= $(IONICE) $(NICE)
 
-.PHONY: help dev check check-windows fmt fmt-check clippy test test-windows test-windows-trash windows-status test-windows-vm vm-status vm-up vm-down vm-doctor build build-linux build-windows run run-fresh demo-fixtures nix-build nix-check package package-linux package-windows clean
+.PHONY: help check fmt fmt-check clippy test test-windows test-windows-trash windows-status test-windows-vm vm-status vm-up vm-down vm-doctor build run run-fresh demo-fixtures package clean
 
 help:
 	@printf '%s\n' \
 		'Morph development targets:' \
 		'' \
-		'  make dev              Enter the Nix development shell' \
 		'  make check            Type-check the workspace' \
-		'  make check-windows    Type-check the Windows target (cross)' \
 		'  make fmt              Format Rust sources' \
 		'  make fmt-check        Check formatting' \
 		'  make clippy           Run Clippy with warnings as errors' \
@@ -53,26 +46,15 @@ help:
 		'  make vm-up            Boot the Windows test VM (headless)' \
 		'  make vm-down          Shut the Windows test VM down' \
 		'  make vm-doctor        Check Windows VM host prerequisites' \
-		'  make build-linux      Build the Linux binary' \
-		'  make build-windows    Cross-build the Windows binary' \
+		'  make build            Build the release binary for this machine' \
 		'  make run              Run the app' \
 		'  make run-fresh        Run the app with a fresh config and data dir' \
-		'  make nix-build        Build the Linux package with Nix' \
-		'  make nix-check        Evaluate the flake' \
-		'  make package-linux    Create a Linux tarball' \
-		'  make package-windows  Create a Windows zip' \
-		'  make package          Create both packages' \
+		'  make package          Release binary + plugins zip for this OS, into dist/' \
 		'  make demo-fixtures    Materialise tests/fixtures/demo/projects (no git)' \
 		'  make clean            Remove build and package output'
 
-dev:
-	$(NIX) develop
-
 check:
 	$(LOCAL_JOB) $(CARGO) check --workspace
-
-check-windows:
-	$(LOCAL_JOB) $(NIX) develop .#cross -c $(CARGO) check --workspace --target $(TARGET_WINDOWS)
 
 fmt:
 	$(CARGO) fmt --all
@@ -95,8 +77,7 @@ clippy:
 # every time, 10.5s warm, which is why the honest total is ~60s, not ~50s.
 #
 # Falls back to plain cargo test when nextest is not installed, which is the
-# case in CI and in a fresh clone without the Nix shell (flake.nix adds
-# pkgs.cargo-nextest).
+# case in CI and in a fresh clone (`cargo install cargo-nextest` adds it).
 #
 # Neither runner needs `--workspace` here: the root manifest is virtual, so both
 # select every member by default and ARGS can simply be appended. Do not add
@@ -142,13 +123,8 @@ vm-down:
 vm-doctor:
 	bash tests/vm/windows/vm.sh doctor
 
-build: build-linux
-
-build-linux:
+build:
 	$(LOCAL_JOB) $(CARGO) build --release
-
-build-windows:
-	$(LOCAL_JOB) $(NIX) develop .#cross -c $(CARGO) build --release --target $(TARGET_WINDOWS)
 
 demo-fixtures:
 	node tests/fixtures/demo/materialise.mjs
@@ -163,22 +139,12 @@ run-fresh:
 	printf 'Using fresh config and data in %s\n' "$${fresh}"; \
 	$(CARGO) run -p $(APP) -- --config-dir "$${fresh}" --data-dir "$${fresh}/data"
 
-nix-build:
-	$(LOCAL_JOB) $(NIX) build .#default
-
-nix-check:
-	$(LOCAL_JOB) $(NIX) flake check
-
-package: package-linux package-windows
-
-package-linux: nix-build
-	mkdir -p $(DIST)/linux
-	tar -C result/bin -czf $(DIST)/linux/$(APP)-linux-x86_64.tar.gz $(APP)
-
-package-windows: build-windows
-	mkdir -p $(DIST)/windows
-	$(NIX) develop .#cross -c bash -c 'cd target/$(TARGET_WINDOWS)/release && zip -j "$(CURDIR)/$(DIST)/windows/$(APP)-windows-x86_64.zip" $(APP).exe'
+# The release files for THIS operating system, into dist/ (not committed):
+# the binary and morph-plugins.zip. Run the same command on the Windows machine
+# for the Windows binary (scripts/package.mjs).
+package:
+	node scripts/package.mjs
 
 clean:
 	$(CARGO) clean
-	rm -rf $(DIST) result
+	rm -rf dist

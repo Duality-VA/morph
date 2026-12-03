@@ -26,7 +26,7 @@ example Default Explorer) and **My plugins** (the user plugin directory). The
    - `examples/minimal/` in this skill (title, summary line, table, toggle),
    - `crates/app/starters/<table|tree|grid|cards|blank|projects>/` from the
      repository (their `plugin.toml` ids are `starter-*`; change them),
-   - `examples/project/` or `examples/bills/` for a richer layout.
+   - `plugins/project/` or `plugins/bills/` in the repository for a richer layout.
 3. Set `id` in `plugin.toml` to the folder name. Change `name`, `description`
    and the view `id`/`title`.
 4. Write `matches` so the view scores above 0 only for folders it suits.

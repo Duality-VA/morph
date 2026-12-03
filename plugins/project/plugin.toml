@@ -1,0 +1,7 @@
+id = "project"
+name = "Project"
+version = "1.0.0"
+api_version = "1"
+entry = "init.lua"
+description = "Git-aware project workspace: icon tree, branch, changes, README"
+permissions = ["hidden_entries"]

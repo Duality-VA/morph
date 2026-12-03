@@ -19,7 +19,7 @@ a Linux host the Windows behaviour it cannot otherwise execute.
 
 ## Why a VM at all
 
-`cargo check --target x86_64-pc-windows-gnu` (the CI step, `Makefile:check-windows`)
+`cargo check --target x86_64-pc-windows-gnu` (the CI step)
 type-checks Windows code but never *runs* it. Cross-compiled test binaries are
 not a substitute:
 

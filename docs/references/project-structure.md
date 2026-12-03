@@ -3,7 +3,7 @@
 **Status:** Base structure reference  
 **Last updated:** 2026-11-12
 
-This document defines the top-level layout for the project. The Cargo workspace, crate skeletons, Nix flake, and Makefile are initialized. Each crate has a manifest and a minimal `src/lib.rs` (or `src/main.rs` for the app); no implementation modules have been created yet.
+This document defines the top-level layout for the project. The Cargo workspace, crate skeletons and Makefile are initialized. Each crate has a manifest and a minimal `src/lib.rs` (or `src/main.rs` for the app); no implementation modules have been created yet.
 
 ## Top-level layout
 
@@ -11,9 +11,8 @@ This document defines the top-level layout for the project. The Cargo workspace,
 morph/
 ├── Cargo.toml                  # workspace manifest
 ├── Cargo.lock
-├── flake.nix                   # Nix dev shells and Linux package
-├── flake.lock
 ├── Makefile                    # build/test/package entry points
+├── examples/                   # sample data to try the plugins on (bills)
 ├── README.md
 ├── AGENTS.md
 ├── LICENSE
@@ -40,18 +39,16 @@ morph/
 │       └── src/
 │
 ├── plugins/
-│   └── default-explorer/       # first-party Lua plugin package
+│   ├── default-explorer/       # the default views
+│   ├── project/                # git-aware project view
+│   └── bills/                  # bill cards and table
 │
 ├── assets/
 │   ├── icons/
 │   ├── themes/
 │   └── fonts/
 │
-├── packaging/
-│   ├── linux/
-│   └── windows/
-│
-├── scripts/
+├── scripts/                    # install-plugins.mjs, package.mjs, hooks
 │
 ├── docs/
 │   ├── specs/
@@ -102,43 +99,26 @@ Both platform crates implement the same `PlatformFs` interface. `engine-fs-local
 
 ## Build files
 
-### `flake.nix`
-
-- `devShells.<system>.default` — Linux development shell with the Rust toolchain and native Iced/wgpu dependencies (X11, Wayland, Vulkan/OpenGL, fontconfig/freetype, ALSA, udev, OpenSSL, pkg-config, cmake, ninja, git).
-- `devShells.<system>.cross` — cross-compilation shell for `x86_64-pc-windows-gnu` using `pkgsCross.mingwW64`, with the linker and `CC`/`AR` variables set.
-- `packages.<system>.default` — Linux package built with `rustPlatform.buildRustPackage`.
-- `checks.<system>.default` — points at the default package.
-- `apps.<system>.default` — runs the packaged `morph` binary.
-
-The flake currently declares only `x86_64-linux` as a system. Windows is produced through the `cross` shell rather than a separate Nix system output.
-
 ### `Makefile`
 
-The Makefile is the daily entry point and wraps the flake where needed.
+The Makefile is the daily entry point. It uses the system Rust toolchain.
 
 | Target | Action |
 |---|---|
-| `make dev` | Enter the default Nix development shell |
 | `make check` | `cargo check --workspace` |
-| `make check-windows` | Cross-check the Windows target in `.#cross` |
 | `make fmt` / `make fmt-check` | Format or verify formatting |
 | `make clippy` | Clippy with warnings denied |
 | `make test` | `cargo nextest run --workspace`, then `cargo test --doc --workspace`; plain `cargo test --workspace` when nextest is missing |
-| `make build-linux` | Release build for Linux |
-| `make build-windows` | Cross release build for Windows |
+| `make build` | Release build for this machine |
 | `make run` | Run the app |
-| `make nix-build` | Build the Linux package with Nix |
-| `make nix-check` | `nix flake check` |
-| `make package-linux` | Linux tarball in `dist/linux/` |
-| `make package-windows` | Windows zip in `dist/windows/` |
-| `make package` | Both packages |
-| `make clean` | Remove Cargo, `dist/`, and `result` output |
+| `make package` | `dist/morph-<os>-x86_64` and `dist/morph-plugins.zip` for this OS (run it on Windows for the Windows binary) |
+| `make clean` | Remove Cargo and `dist/` output |
 
 ## Still planned
 
 These are intentionally not created yet:
 
-- `rust-toolchain.toml` — optional toolchain pinning if Nix does not own it
+- `rust-toolchain.toml` — optional toolchain pinning
 - `.github/workflows/linux.yml` and `.github/workflows/windows.yml` — cross-platform CI
 
 ## Current state
@@ -146,9 +126,7 @@ These are intentionally not created yet:
 - Cargo workspace initialized at the repository root.
 - Crate manifests and minimal source roots exist for every workspace member.
 - The app package is named `morph`; its crate folder is `crates/app`.
-- `flake.nix` and `flake.lock` exist; the flake parses and the lockfile is resolved.
 - `Makefile` exists and `make help` works.
-- Empty module, asset, packaging, script, test, and workflow directories contain `.gitkeep` placeholders.
 - No implementation modules exist yet.
 - `cargo check --workspace` passes, and `make test` — nextest plus the doctest step — passes.
 - The engine data-layer spec lives at [docs/specs/engine.md](../specs/engine.md).

@@ -34,7 +34,7 @@ the repository alone: no in-app assistant, no API key.
    which template shows the entries, what extra data a scraper must read, and
    what custom layout surrounds the template.
 2. **Start from something that works.** Copy `examples/minimal/`, a starter
-   from `crates/app/starters/<name>/`, or a worked example in `examples/`.
+   from `crates/app/starters/<name>/`, or a worked example in the repository's `plugins/` folder (`project`, `bills`).
    To change a bundled plugin, fork it under a new id (see
    [workflow](references/workflow.md)); never edit `plugins/default-explorer/`
    to make a personal view.
@@ -88,11 +88,11 @@ the repository alone: no in-app assistant, no API key.
 | [references/templates.md](references/templates.md) | Table, tree, grid and cards options: columns, formats, rules, computed columns, groups, `group_by`, summary, row buttons |
 | [references/scrapers.md](references/scrapers.md) | `scrape = { version, fields, wants, run }`, field types, caching, how `render` sees fields |
 | [references/workflow.md](references/workflow.md) | Creating, forking, installing, permissions, running, diagnostics, reloading |
-| [references/examples.md](references/examples.md) | Walkthroughs of the Project and Bills plugins in `examples/` |
+| [references/examples.md](references/examples.md) | Walkthroughs of the Project and Bills plugins in `plugins/` |
 | [references/gotchas.md](references/gotchas.md) | Limits and mistakes that reject or silently change a view |
 | [references/extending-the-platform.md](references/extending-the-platform.md) | Adding a new primitive, property or API to the Rust core |
 | [scripts/check.lua](scripts/check.lua) | Offline smoke check of a plugin with a stock Lua 5.4 |
-| [examples/](examples/) | `minimal/` (a starting point), `project/` and `bills/` (real plugins) |
+| [examples/](examples/) | `minimal/`, a starting point. The real plugins are `plugins/project/` and `plugins/bills/` in the repository |
 
 ## Sources of truth
 

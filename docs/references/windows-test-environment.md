@@ -136,14 +136,14 @@ because nobody is asked and no dialog can appear.
 
 ### Why it exists
 
-`make test` runs on Linux. `make check-windows` only *type-checks* the
-`x86_64-pc-windows-gnu` target — it never executes a test. The interesting
+`make test` runs on Linux. `cargo check --target x86_64-pc-windows-gnu` only
+*type-checks* the Windows target — it never executes a test. The interesting
 Windows behaviour is runtime behaviour:
 
 - NTFS semantics, reparse points, attribute bits, `MAX_PATH` (the 260-character
   path ceiling), `OsString` encoding with unpaired surrogates.
-- The Windows toolchain is `x86_64-pc-windows-msvc` by default; the cross shell
-  in the flake produces `-gnu`. Different linker, different ABI.
+- The Windows toolchain is `x86_64-pc-windows-msvc` by default; a cross build
+  from Linux produces `-gnu`. Different linker, different ABI.
 
 `Cargo.toml` builds `mlua` with `vendored` Lua, which compiles C. On Windows that
 needs the MSVC toolchain present *inside* the guest, which is why the whole

@@ -1,0 +1,6 @@
+id = "bills"
+name = "Bills"
+version = "1.0.0"
+api_version = "1"
+entry = "init.lua"
+description = "Excel bills as grouped cards or a sortable table"

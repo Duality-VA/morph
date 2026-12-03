@@ -2,7 +2,7 @@
 
 > The file explorer where every view is a plugin — including the default one.
 
-- **Status:** Early development — the application shell runs; the shipped `default-explorer` plugin works in the automated tests on Windows and Linux; the manual window run is not observed yet.
+- **Status:** Early development — the application shell runs; the three shipped plugins (`default-explorer`, `project` and `bills`) work in the automated tests on Windows and Linux; the manual window run is not observed yet.
 
 ---
 
@@ -202,11 +202,19 @@ closed.
 ## Project status
 
 The application shell, the plugin runtime, the view-model layer and the view
-templates are in place, and two Lua plugins ship with the project:
-[`default-explorer`](plugins/default-explorer/README.md) — the Details, Tree and
-Icons views. Specialised views are user plugins written against the same API;
-the [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md)
-walks through two of them, a git-aware Project view and a Bills ledger.
+templates are in place, and three Lua plugins ship with the project:
+
+- [`default-explorer`](plugins/default-explorer/README.md): the Details, Tree and
+  Icons views.
+- [`project`](plugins/project/README.md): a folder tree with Material icons beside
+  a card with the git branch, last commit, tracked and untracked changes, the
+  README summary and an **Open project** button.
+- [`bills`](plugins/bills/README.md): Excel bills as grouped cards with sheet
+  previews, or a sortable table. It reads the layout of the sample bills in
+  [`examples/bills/`](examples/bills/README.md).
+
+All three use only the public plugin API; `project` and `bills` are the worked
+examples in the [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md).
 
 Automated tests on Windows and Linux observe the plugin loading, the three
 default-explorer views, the scans, the goldens, and the
@@ -260,7 +268,11 @@ the submission write-up.
 - [AGENTS.md](AGENTS.md) — guidance and reference links for AI agents working in this repository
 - [Engine specification](docs/specs/engine.md) — core filesystem data layer for Linux and Windows
 - [Plugin specification](docs/specs/plugin.md) — plugin packages, the Public_API, the Sandbox and the budgets
+- [View specification](docs/specs/view.md) — the window frame, templates, primitives and design tokens
 - [Default explorer plugin](plugins/default-explorer/README.md) — the three shipped default views
+- [Project plugin](plugins/project/README.md) and [Bills plugin](plugins/bills/README.md) — the two worked examples
+- [Bills examples](examples/bills/README.md) — sample bills to try the Bills views on
+- [Install script](scripts/install-plugins.mjs) — installs the plugins for a downloaded binary
 - [Plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md) — the plugin API for external coding agents
 - [Project structure reference](docs/references/project-structure.md) — base workspace and folder layout
 - [docs/references/](docs/references/) — project references and supporting material, populated as development progresses
@@ -270,10 +282,51 @@ Documentation and specifications will be added incrementally as the project deve
 
 ## Getting started
 
-Morph is a Rust workspace and builds from a clean checkout with `cargo`. The launch
-command for the shipped plugins is `cargo run -p morph` in the debug profile: a debug
-build searches the repository's `plugins/` directory, so `default-explorer`
-loads without a copy step.
+There are two ways to run Morph, and they differ in one important way.
+
+| | From a clone (`make run`) | From a release download |
+|---|---|---|
+| Needs | Rust, `make`, Git | The binary for your OS |
+| Plugins | The three plugins load from the repository's `plugins/` folder and appear under **Built-in plugins** | **None. The binary contains no plugins**, so every folder shows "No views available" until you add them |
+
+### Running the downloaded binary
+
+A release gives you the binary (`morph-linux-x86_64` or `morph-windows-x86_64.exe`)
+and `morph-plugins.zip`. Views come from plugins, and plugins are not compiled into
+the binary, so install them first, with either of these:
+
+1. **Unzip beside the binary.** Unpack `morph-plugins.zip` so that a `plugins/` folder
+   sits next to the executable. Morph finds it on start, and the three plugins appear
+   as built-in.
+2. **Or run the install script** (needs [Node.js](https://nodejs.org)): from the
+   unpacked zip, `node scripts/install-plugins.mjs`. It copies the plugins into your
+   user plugin folder (`~/.config/morph/plugins` on Linux, `%APPDATA%\morph\plugins`
+   on Windows) and they appear under **My plugins**. Restart Morph, and press **Grant**
+   on `project` in the Plugin panel once so it may read `.git`.
+
+### Try it
+
+- Open any git repository: the **Project** view is chosen automatically.
+- Open `examples/bills/sample-bills/`: the **Bill cards** and **Bill table** views
+  appear in the view switcher. See [`examples/bills/`](examples/bills/README.md).
+
+### Make your own view
+
+A view is a Lua plugin, and there are three ways to write one:
+
+- **With any coding agent, no Morph AI needed.** Give your agent the
+  [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md): it
+  holds the whole API, every element, the sandbox rules and two worked examples, plus
+  an offline checker (`scripts/check.lua`).
+- **In Morph, with the assistant.** Open the assistant panel, connect a provider
+  (an API key; see [Assistant panel](#assistant-panel)), switch to **Plugin** mode and describe the view. This
+  needs a provider; the rest of Morph does not.
+- **By hand.** Copy [`plugins/default-explorer`](plugins/default-explorer/README.md) or a
+  starter, and read the [plugin specification](docs/specs/plugin.md) and the
+  [view specification](docs/specs/view.md) (templates, primitives, tokens).
+
+The Plugin panel (assistant, **Plugin** mode) lists built-in and your own plugins, and
+**Fork to edit** copies a built-in one into **My plugins** so you can change it.
 
 ### Prerequisites
 
@@ -284,9 +337,8 @@ loads without a copy step.
   work without them.
 - **Linux:** a desktop session and the native libraries the Iced/wgpu stack loads:
   X11 and Wayland client libraries, `libxkbcommon`, Vulkan or OpenGL,
-  fontconfig/freetype, ALSA, udev and OpenSSL. The Nix development shell provides the
-  exact set ([flake.nix](flake.nix)); outside Nix, install your distribution's
-  packages for these libraries — CI installs `libxkbcommon-dev` on Ubuntu.
+  fontconfig/freetype, ALSA, udev and OpenSSL. Install your distribution's packages
+  for these libraries; CI installs `libxkbcommon-dev` on Ubuntu.
 - **Windows:** the MSVC toolchain — [Visual Studio Build
   Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the
   "Desktop development with C++" workload (MSVC linker and Windows SDK) — and Rust's
@@ -295,17 +347,15 @@ loads without a copy step.
 
 ### Build and run
 
-Linux, with Nix:
+Linux:
 
 ```bash
-make dev            # development shell: Rust toolchain and native libraries
 make run            # build and start Morph (cargo run -p morph)
 ```
 
-Linux, with a system Rust toolchain:
+or, without `make`:
 
 ```bash
-cargo build -p morph
 cargo run -p morph
 ```
 
@@ -345,14 +395,11 @@ given id:
 
 ### Known limitations
 
-Release builds (`cargo build --release -p morph`) and `make package` contain no
-shipped plugins. The repository's `plugins/` directory is searched in debug builds
-only (`crates/app/src/config.rs`), and a package holds only the binary. Such a build
-finds `default-explorer` only when a `plugins/` directory sits beside the
-executable or they are installed in the per-user `plugins/` directory beside
-`settings.toml`. Adding a copy step is not part of this change: Requirement 29.7 puts
-it out of scope, and the acceptance decision is recorded in the
-[completion report](docs/references/mor-26-completion-report.md).
+Plugins are not compiled into the binary. A release build searches only the folder
+beside the executable and the per-user plugin folder (the repository's `plugins/`
+folder is searched in debug builds only), so a binary downloaded on its own has no
+views until the plugins are installed; see
+[Running the downloaded binary](#running-the-downloaded-binary).
 
 ### Settings
 
@@ -361,15 +408,16 @@ it out of scope, and the acceptance decision is recorded in the
 Pass `--config-dir <path>` at startup to use another directory; Morph then reads
 `<path>/settings.toml` and looks for user plugins in `<path>/plugins`.
 
-Build and package flows:
+Release files:
 
 ```bash
-make build-linux
-make build-windows
-make package
+make build      # release binary for this machine: target/release/morph
+make package    # dist/morph-<os>-x86_64 and dist/morph-plugins.zip, for this OS
 ```
 
-Windows builds use the `.#cross` Nix shell and the `x86_64-pc-windows-gnu` target. See the [project structure reference](docs/references/project-structure.md) for details.
+`make package` builds for the operating system it runs on, so the Windows binary is
+made by running the same command (`node scripts/package.mjs`) on a Windows machine.
+`dist/` is not committed; its files are attached to a GitHub release.
 
 ## License
 

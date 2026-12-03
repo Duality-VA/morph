@@ -1,10 +1,11 @@
 # Worked examples
 
-Both plugins are real, working user plugins, copied into `examples/` (Lua and
-`plugin.toml` only). Install one by copying its folder to the user plugin
-directory under the same name (`project/`, `bills/`).
+Both plugins are real, working plugins that ship with the repository in
+`plugins/` (paths below are relative to the repository root). To change one,
+copy its folder to the user plugin directory under a new id, or use **Fork to
+edit** in the Plugin panel. Sample data for Bills is in `examples/bills/`.
 
-## Project (`examples/project/`)
+## Project (`plugins/project/`)
 
 A software-project workspace: a folder tree with Material file icons on the
 left (70%), a card on the right (30%) with the git branch, last commit, a
@@ -18,8 +19,8 @@ Files: `init.lua` (the view), `views/icons.lua` (name/extension → icon asset),
 `views/readme.lua` (README summary parser). `plugin.toml` declares
 `permissions = ["hidden_entries"]` because `git.status` reads `.git`.
 
-**Assets.** The copy has no `assets/`. The view expects these SVGs from the
-Material Icon Theme pack (MIT; keep its licence file beside them), each as
+**Assets.** `plugins/project/assets/` holds the SVGs from the Material Icon
+Theme pack (MIT; its licence file sits beside them), each as
 `assets/<name>.svg`: `folder-base`, `folder-git`, the other `folder-*` names in
 `views/icons.lua`, the file-type names (`rust`, `lua`, `markdown`, `toml`, …,
 `document`), and two monochrome glyphs written with `currentColor`:
@@ -117,7 +118,7 @@ icon with `tone = "accent"`.
 **Open in the editor.** `action.open_with(data.location.id, "editor")` on a
 full-width primary button. The first press asks the user to confirm.
 
-## Bills (`examples/bills/`)
+## Bills (`plugins/bills/`, sample data in `examples/bills/`)
 
 A folder of Excel bills shown two ways: **Bill cards** (sheet-preview cards
 grouped by amount, status, category or month) and **Bill table** (every field,

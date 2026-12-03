@@ -306,8 +306,8 @@ roaming versus local distinction.
 
 `plugin_directories` uses `current_exe()` and its parent. A development build
 additionally searches the repository `plugins/` directory, and the user plugin
-directory is always last. A packaged or Nix build must copy `plugins/` next to
-the binary. The fixed build-time path (Option B) was rejected because it breaks
+directory is always last. A packaged build must copy `plugins/` next to
+the binary (the release's `morph-plugins.zip` carries it). The fixed build-time path (Option B) was rejected because it breaks
 relocatable installs and makes the repository path override test-only state.
 
 ### OD4 — Bounding the plugin host's Rust-side reads: **Option A, read with a timeout**
