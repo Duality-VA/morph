@@ -7,6 +7,9 @@
 //! The architecture is `docs/specs/view.md` and `.kiro/specs/ai-panel/design.md`.
 
 pub(crate) mod cards;
+/// Superseded by `cards.rs` and `screens.rs` after the MOR-27 merge; kept until
+/// the panel content settles, so the older drawing code is not lost.
+#[allow(dead_code)]
 pub(crate) mod hints;
 pub(crate) mod kit;
 pub(crate) mod landing;
@@ -17,6 +20,9 @@ pub(crate) mod project_reduce;
 pub mod reduce;
 pub(crate) mod screens;
 pub mod state;
+/// Superseded by `cards.rs` and `screens.rs` after the MOR-27 merge; kept until
+/// the panel content settles, so the older drawing code is not lost.
+#[allow(dead_code)]
 pub(crate) mod timeline;
 pub(crate) mod ui;
 

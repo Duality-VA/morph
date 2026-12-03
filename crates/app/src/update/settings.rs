@@ -164,7 +164,7 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
     let settings = settings.sanitised();
     state.frame.settings = settings.display();
     crate::assistant::settings::restore(state, settings.assistant.clone());
-    let mut commands = crate::assistant::settings::refresh_catalogs(state);
+    let commands = crate::assistant::settings::refresh_catalogs(state);
     state.settings = settings.clone();
     state.settings_stored = settings.clone();
     state.filters.show_hidden = settings.show_hidden;

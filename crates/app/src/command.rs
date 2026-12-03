@@ -638,6 +638,8 @@ async fn decode_thumb(
     tokio::task::spawn_blocking(move || crate::thumbs::decode(bytes, bucket))
         .await
         .map_err(|_| ThumbFailure::Decode)?
+}
+
 /// Entries a folder-size walk visits before it reports "at least" and stops,
 /// so selecting a drive root does not walk the whole disk.
 const FOLDER_SIZE_ENTRY_LIMIT: u64 = 2_000_000;

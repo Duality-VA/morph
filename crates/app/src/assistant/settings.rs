@@ -431,14 +431,13 @@ pub fn refresh_catalogs(state: &mut AppState) -> Vec<Command> {
         ) {
             continue;
         }
-        if !state.frame.assistant.chat.catalogs.contains_key(&id) {
-            state
-                .frame
-                .assistant
-                .chat
-                .catalogs
-                .insert(id, Catalog::Loading);
-        }
+        state
+            .frame
+            .assistant
+            .chat
+            .catalogs
+            .entry(id)
+            .or_insert(Catalog::Loading);
         if let Some(connection) = state
             .frame
             .assistant

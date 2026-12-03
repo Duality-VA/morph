@@ -21,11 +21,15 @@ use view_model::palette::Palette;
 use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
 
 use crate::assets::Assets;
+use crate::frame::assistant::cards;
+use crate::frame::assistant::kit;
+use crate::frame::assistant::landing;
 use crate::frame::assistant::markdown;
 use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::screens;
 use crate::frame::assistant::state::{
-    Catalog, ChatState, ComposerAction, PanelFocus, PanelLayout, PanelPopover, PanelScreen,
-    SetupState, SetupStep, matching_models, panel_layout, step_output_text,
+    Catalog, ChatState, ComposerAction, ContextItem, PanelFocus, PanelLayout, PanelPopover,
+    PanelScreen, SetupState, SetupStep, matching_models, panel_layout, step_output_text,
 };
 use crate::frame::message::FrameMessage;
 use crate::frame::metrics;
@@ -54,11 +58,12 @@ pub(crate) fn body<'a, M: Clone + 'a>(
     notifications: Option<Element<'a, M>>,
     palette: Palette,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
+    secret: Option<&'a str>,
 ) -> Element<'a, M> {
     let map: Rc<dyn Fn(FrameMessage) -> M + 'a> = Rc::new(map);
     let panel = state.assistant.open.then(|| {
         let map = Rc::clone(&map);
-        panel_element(state, assets, palette).map(move |message| map(message))
+        panel_element(state, assets, palette, secret).map(move |message| map(message))
     });
 
     if panel.is_none() && notifications.is_none() {
@@ -86,6 +91,7 @@ fn panel_element<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
+    secret: Option<&'a str>,
 ) -> Element<'a, FrameMessage> {
     // The same soft edge as the sidebar's, mirrored: the view is on the left.
     let divider = mouse_area(
@@ -100,13 +106,39 @@ fn panel_element<'a>(
     let mut children: Vec<Element<'a, FrameMessage>> = vec![
         header(state, assets, palette),
         container(rule::horizontal(1).style(theme::separator(palette))).into(),
-        screen_content(state, assets, palette),
+        screen_content(state, assets, palette, secret),
     ];
-    if state.assistant.screen == PanelScreen::Chat && state.assistant.chat.has_connection() {
+    if state.assistant.screen.is_chat()
+        && let Some(card) = state.assistant.open_card()
+    {
+        children.push(cards::approval_dock(state, palette, card));
+    }
+    if state.assistant.screen.is_chat() && state.assistant.chat.has_connection() {
         if state.assistant.popover == Some(PanelPopover::Models) {
             children.push(model_picker(state, assets, palette));
         }
+        if state.assistant.popover == Some(PanelPopover::Effort) {
+            children.push(effort_picker(state, assets, palette));
+        }
+        if state.assistant.popover == Some(PanelPopover::Context) {
+            children.push(context_picker(state, assets, palette));
+        }
         children.push(composer(state, assets, palette));
+    } else if state.assistant.screen == PanelScreen::PluginLanding {
+        // No composer on the plugin hub: the Mode switch sits at the bottom
+        // centre.
+        children.push(
+            container(mode_switch(state, palette))
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding(Padding {
+                    top: space(SpaceToken::Xs),
+                    right: space(SpaceToken::Md),
+                    bottom: space(SpaceToken::Md),
+                    left: space(SpaceToken::Md),
+                })
+                .into(),
+        );
     }
 
     let content = container(
@@ -251,6 +283,7 @@ fn screen_content<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
+    secret: Option<&'a str>,
 ) -> Element<'a, FrameMessage> {
     let chat = &state.assistant.chat;
     if !chat.has_connection() && matches!(state.assistant.screen, PanelScreen::Chat) {
@@ -263,12 +296,14 @@ fn screen_content<'a>(
     let content: Element<'a, FrameMessage> = match state.assistant.screen {
         PanelScreen::Empty => empty_state(state, assets, palette),
         PanelScreen::Setup => match &state.assistant.setup {
-            Some(setup) => setup_screen(state, setup, palette),
+            Some(setup) => setup_screen(state, setup, palette, secret),
             None => empty_state(state, assets, palette),
         },
         PanelScreen::Chat => chat_screen(state, assets, palette),
-        PanelScreen::History => history_screen(state, palette),
-        PanelScreen::Settings => settings_screen(state, palette),
+        PanelScreen::Project => project_screen(state, assets, palette),
+        PanelScreen::PluginLanding => landing::landing_screen(state, assets, palette),
+        PanelScreen::History => screens::history_screen(state, assets, palette),
+        PanelScreen::Settings => screens::settings_screen(state, assets, palette),
     };
 
     container(content)
@@ -329,6 +364,7 @@ fn setup_screen<'a>(
     state: &'a FrameState,
     setup: &'a SetupState,
     palette: Palette,
+    secret: Option<&'a str>,
 ) -> Element<'a, FrameMessage> {
     let mut children: Vec<Element<'a, FrameMessage>> = vec![setup_crumbs(state, setup, palette)];
 
@@ -383,13 +419,16 @@ fn setup_screen<'a>(
                 } else {
                     "API key (optional)"
                 };
-                let value = setup.key.masked_text();
+                // Feed the real draft to the field in both states. When it is
+                // hidden, iced supplies the dots itself; feeding bullets back
+                // as the value would append them to every new keystroke.
+                let value = secret.unwrap_or("");
                 children.push(labelled(
                     state,
                     palette,
                     key_label,
                     row![
-                        text_input("Paste your key", &value)
+                        text_input("Paste your key", value)
                             .secure(!setup.key.visible)
                             .on_input(|text| FrameMessage::Assistant(
                                 PanelMessage::SetupSecretInput(text)
@@ -760,7 +799,7 @@ fn provider_card<'a>(
 }
 
 /// A field with its label above it.
-fn labelled<'a>(
+pub(crate) fn labelled<'a>(
     state: &'a FrameState,
     palette: Palette,
     label: &'a str,
@@ -776,7 +815,7 @@ fn labelled<'a>(
     .into()
 }
 
-fn heading<'a>(
+pub(crate) fn heading<'a>(
     state: &'a FrameState,
     palette: Palette,
     value: &'a str,
@@ -806,7 +845,7 @@ fn danger<'a>(
         .into()
 }
 
-fn field<'a>(
+pub(crate) fn field<'a>(
     state: &'a FrameState,
     palette: Palette,
     label: &'a str,
@@ -821,6 +860,61 @@ fn field<'a>(
         .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
         .style(theme::text_field(palette, false))
         .into()
+}
+
+/// The assistant's sparkle on an accent-washed rounded square.
+pub(crate) fn hero_icon<'a>(
+    assets: &'a Assets,
+    palette: Palette,
+    size: f32,
+) -> Element<'a, FrameMessage> {
+    container(icon_element(
+        assets,
+        IconName::Assistant,
+        size * 0.5,
+        col(palette, ColorToken::Accent),
+    ))
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .center_x(Length::Fixed(size))
+    .center_y(Length::Fixed(size))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(kit::tint(
+            col(palette, ColorToken::Accent),
+            0.14,
+        ))),
+        border: Border {
+            radius: (size * 0.3).into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// The project header above the Chat timeline (Requirement 15.1).
+fn project_screen<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let chat = chat_screen(state, assets, palette);
+    match &state.assistant.project {
+        Some(header) => iced::widget::column![
+            container(crate::frame::assistant::project::header(
+                state, palette, header
+            ))
+            .padding(Padding::from([
+                space(SpaceToken::Xs),
+                space(SpaceToken::Sm)
+            ])),
+            chat,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        None => chat,
+    }
 }
 
 fn chat_screen<'a>(
@@ -862,38 +956,12 @@ fn chat_screen<'a>(
         );
     }
 
-    // A failing view of a plugin this Conversation installed offers a repair
-    // turn (Requirement 24.15).
-    if let Some(plugin) = chat.repair_offer.clone() {
-        children.push(
-            container(
-                iced::widget::column![
-                    text(format!("The view from {plugin} failed."))
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Warning)),
-                    action_button(
-                        state,
-                        palette,
-                        "Send diagnostics to the assistant",
-                        PanelMessage::SendDiagnostics(plugin),
-                        false,
-                    ),
-                ]
-                .spacing(space(SpaceToken::Xs)),
-            )
-            .width(Length::Fill)
-            .padding(space(SpaceToken::Sm))
-            .style(card_style(palette, Some(ColorToken::Warning)))
-            .into(),
-        );
-    }
-
     let mut transcript: Vec<Element<'a, FrameMessage>> = Vec::new();
     if chat.conversation.timeline.is_empty() {
         transcript.push(empty_conversation(state, assets, palette));
     }
-    for item in &chat.conversation.timeline {
-        transcript.push(timeline_item(state, assets, palette, item, chat));
+    for (position, item) in chat.conversation.timeline.iter().enumerate() {
+        transcript.push(timeline_item(state, assets, palette, position, item, chat));
     }
     if let Some(status) = &chat.status {
         transcript.push(
@@ -949,7 +1017,7 @@ fn empty_conversation<'a>(
 ) -> Element<'a, FrameMessage> {
     let hint = match state.assistant.chat.mode() {
         Mode::Assist => "Ask about the files in this folder or the current selection.",
-        Mode::Plugin => "Describe a view, and the assistant writes a plugin for it.",
+        Mode::Plugin => "The assistant edits a draft plugin and asks before saving it.",
     };
     container(
         iced::widget::column![
@@ -1003,13 +1071,15 @@ fn timeline_item<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
+    position: usize,
     item: &'a TimelineItem,
     chat: &'a ChatState,
 ) -> Element<'a, FrameMessage> {
     match item {
         TimelineItem::Message(message) => message_item(state, assets, palette, message),
         TimelineItem::StepSummary(summary) => {
-            let chevron = if chat.summary_expanded {
+            let expanded = chat.expanded_summaries.contains(&position);
+            let chevron = if expanded {
                 IconName::ChevronDown
             } else {
                 IconName::ChevronRight
@@ -1027,10 +1097,12 @@ fn timeline_item<'a>(
                 )
                 .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
                 .style(theme::primitive_button(palette, ButtonStyle::Ghost))
-                .on_press(FrameMessage::Assistant(PanelMessage::StepSummaryToggled))
+                .on_press(FrameMessage::Assistant(PanelMessage::StepSummaryToggled(
+                    position,
+                )))
                 .into(),
             ];
-            if chat.summary_expanded {
+            if expanded {
                 for step in &summary.steps {
                     list.push(step_line(state, palette, step, chat));
                 }
@@ -1039,9 +1111,12 @@ fn timeline_item<'a>(
                 .spacing(space(SpaceToken::Xs))
                 .into()
         }
-        TimelineItem::Approval(card) => approval_card(state, palette, card),
+        TimelineItem::Approval(card) => cards::timeline_card(state, assets, palette, card),
         TimelineItem::Success(card) => success_card(state, palette, card),
         TimelineItem::Error(card) => error_card(state, assets, palette, card),
+        TimelineItem::Project(event) => crate::frame::assistant::project::event_row(
+            state, assets, palette, position, event, chat,
+        ),
         TimelineItem::Warning(text_value) => row![
             icon_element(
                 assets,
@@ -1289,6 +1364,26 @@ const CARD_RADIUS: f32 = 8.0;
 /// The corner radius of user bubbles and the composer card.
 const BUBBLE_RADIUS: f32 = 12.0;
 
+/// The picker surface shared by the model and effort pickers: a raised card
+/// with the border and shadow of the model picker.
+pub(crate) fn picker_surface(palette: Palette) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(col(palette, ColorToken::Text)),
+        background: Some(Background::Color(col(palette, ColorToken::Surface))),
+        border: Border {
+            color: col(palette, ColorToken::Border),
+            width: 1.0,
+            radius: crate::theme::corner(BUBBLE_RADIUS).into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.35),
+            offset: Vector::new(0.0, -2.0),
+            blur_radius: 12.0,
+        },
+        snap: true,
+    }
+}
+
 fn empty_state<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
@@ -1331,6 +1426,337 @@ fn empty_state<'a>(
     .align_x(Alignment::Center)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// The icon of a selected context entry, by kind.
+fn context_icon(item: &ContextItem) -> IconName {
+    if item.is_folder {
+        return IconName::Folder;
+    }
+    match item.kind {
+        Some(view_model::attachment::AttachmentKind::Image(_)) => IconName::Image,
+        Some(view_model::attachment::AttachmentKind::Pdf) => IconName::Pdf,
+        Some(view_model::attachment::AttachmentKind::Audio(_)) => IconName::Audio,
+        Some(view_model::attachment::AttachmentKind::Video(_)) => IconName::Video,
+        Some(
+            view_model::attachment::AttachmentKind::Text
+            | view_model::attachment::AttachmentKind::Other,
+        )
+        | None => IconName::File,
+    }
+}
+
+/// The composer's selection chip: the one selected entry's name, or a count.
+/// It opens the list where an entry can be taken out of the selection.
+/// `None` while nothing is selected.
+fn selection_chip<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Option<Element<'a, FrameMessage>> {
+    let items = &state.assistant.context_items;
+    let first = items.first()?;
+    let open = state.assistant.popover == Some(PanelPopover::Context);
+    let sent = state
+        .assistant
+        .context_verdicts()
+        .iter()
+        .filter(|verdict| verdict.is_sent())
+        .count();
+    // The list holds a bounded number of rows; the status bar counts them all.
+    let total = items
+        .len()
+        .max(usize::try_from(state.pane.selection.count).unwrap_or(usize::MAX));
+    let (icon, label) = if items.len() == 1 && total == 1 {
+        (context_icon(first), first.name.clone())
+    } else {
+        (IconName::Check, format!("{total} selected"))
+    };
+    let mut line = row![
+        icon_element(assets, icon, 12.0, col(palette, ColorToken::TextMuted)),
+        text(label)
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::Text))
+            .wrapping(iced::widget::text::Wrapping::None),
+    ]
+    .spacing(space(SpaceToken::Xs))
+    .align_y(Alignment::Center);
+    if sent > 0 {
+        line = line.push(
+            text(format!("\u{b7} {sent} attached"))
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::Accent))
+                .wrapping(iced::widget::text::Wrapping::None),
+        );
+    }
+    line = line.push(icon_element(
+        assets,
+        if open {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        },
+        12.0,
+        col(palette, ColorToken::TextMuted),
+    ));
+    let chip = button(line)
+        .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+        .style(theme::toolbar_button(palette, open))
+        .on_press(FrameMessage::Assistant(PanelMessage::ContextToggled));
+    Some(
+        iced::widget::tooltip(
+            container(chip).max_width(260.0).clip(true),
+            text("Selected in the view").size(px(state, TextSize::Sm)),
+            iced::widget::tooltip::Position::Top,
+        )
+        .gap(space(SpaceToken::Xs))
+        .padding(space(SpaceToken::Xs))
+        .style(theme::tooltip(palette))
+        .delay(crate::frame::metrics::TOOLTIP_DELAY)
+        .into(),
+    )
+}
+
+/// The list of selected entries: what each one does when the message is sent,
+/// and a button that takes it out of the selection in the view as well.
+fn context_picker<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let items = &state.assistant.context_items;
+    let verdicts = state.assistant.context_verdicts();
+    let mut list: Vec<Element<'a, FrameMessage>> = vec![
+        container(
+            text(format!("Selected in the view ({})", items.len()))
+                .size(px(state, TextSize::Xs))
+                .font(BOLD)
+                .color(col(palette, ColorToken::TextMuted)),
+        )
+        .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+        .into(),
+    ];
+    for (item, verdict) in items.iter().zip(verdicts) {
+        let (status, token) = match verdict {
+            view_model::attachment::Verdict::Send(_) => ("attached".to_owned(), ColorToken::Accent),
+            view_model::attachment::Verdict::ByPath => {
+                ("by path".to_owned(), ColorToken::TextMuted)
+            }
+            other => (other.reason().unwrap_or_default(), ColorToken::Warning),
+        };
+        let mut line = row![
+            icon_element(
+                assets,
+                context_icon(item),
+                14.0,
+                col(palette, ColorToken::TextMuted)
+            ),
+            container(
+                text(item.name.clone())
+                    .size(px(state, TextSize::Sm))
+                    .color(col(palette, ColorToken::Text))
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
+            text(status)
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, token))
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center);
+        if let Some(size) = item.size.filter(|_| !item.is_folder) {
+            line = line.push(
+                text(kit::human_bytes(size))
+                    .size(px(state, TextSize::Xs))
+                    .color(col(palette, ColorToken::TextMuted))
+                    .wrapping(iced::widget::text::Wrapping::None),
+            );
+        }
+        line = line.push(kit::icon_button(
+            state,
+            assets,
+            palette,
+            IconName::Close,
+            "Remove from the selection",
+            Some(PanelMessage::ContextItemRemoved(item.key.clone())),
+            kit::Kind::Ghost,
+            false,
+        ));
+        list.push(
+            container(line)
+                .width(Length::Fill)
+                .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
+                .into(),
+        );
+    }
+    let card = container(
+        scrollable(iced::widget::column(list).spacing(2.0).width(Length::Fill))
+            .height(Length::Shrink),
+    )
+    .width(Length::Fill)
+    .max_height(PICKER_MAX_HEIGHT)
+    .padding(space(SpaceToken::Sm))
+    .style(picker_surface(palette));
+
+    container(card)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, space(SpaceToken::Md)]))
+        .into()
+}
+
+/// The effort values supplied by the active model's catalog, or the default.
+fn effort_levels(state: &FrameState) -> Vec<&str> {
+    if state.assistant.efforts.is_empty() {
+        vec!["default"]
+    } else {
+        state.assistant.efforts.iter().map(String::as_str).collect()
+    }
+}
+
+/// The composer's reasoning-effort chip. It opens the effort picker.
+fn effort_button<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let open = state.assistant.popover == Some(PanelPopover::Effort);
+    let levels = effort_levels(state);
+    let current = if levels.contains(&state.assistant.effort.as_str()) {
+        state.assistant.effort.as_str()
+    } else {
+        levels.first().copied().unwrap_or("default")
+    };
+    let control = button(
+        row![
+            text(current.to_owned())
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text))
+                .wrapping(iced::widget::text::Wrapping::None),
+            icon_element(
+                assets,
+                if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                },
+                12.0,
+                col(palette, ColorToken::TextMuted),
+            ),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+    .style(theme::toolbar_button(palette, open))
+    .on_press(FrameMessage::Assistant(PanelMessage::EffortToggled));
+
+    iced::widget::tooltip(
+        container(control).max_width(100.0).clip(true),
+        text("Reasoning effort").size(px(state, TextSize::Sm)),
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .delay(crate::frame::metrics::TOOLTIP_DELAY)
+    .into()
+}
+
+/// A one-line hint for the effort values providers commonly spell; other
+/// values show no hint.
+fn effort_hint(level: &str) -> Option<&'static str> {
+    match level {
+        "default" => Some("Provider default"),
+        "none" | "minimal" => Some("Fastest, little reasoning"),
+        "low" => Some("Quick, light reasoning"),
+        "medium" => Some("Balanced speed and depth"),
+        "high" => Some("Deeper reasoning"),
+        "xhigh" | "max" => Some("Deepest reasoning, slowest"),
+        _ => None,
+    }
+}
+
+/// The effort picker: the model picker's card with a title and one full-width
+/// row per option, the current one checked.
+fn effort_picker<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Element<'a, FrameMessage> {
+    let levels = effort_levels(state);
+    let current = if levels.contains(&state.assistant.effort.as_str()) {
+        state.assistant.effort.as_str()
+    } else {
+        levels.first().copied().unwrap_or("default")
+    };
+    let mut list: Vec<Element<'a, FrameMessage>> = vec![
+        container(
+            text("Reasoning effort")
+                .size(px(state, TextSize::Xs))
+                .font(BOLD)
+                .color(col(palette, ColorToken::TextMuted)),
+        )
+        .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+        .into(),
+    ];
+    for level in levels {
+        let chosen = level == current;
+        let mark: Element<'a, FrameMessage> = if chosen {
+            icon_element(
+                assets,
+                IconName::Check,
+                14.0,
+                col(palette, ColorToken::Accent),
+            )
+        } else {
+            iced::widget::Space::new().width(Length::Fixed(14.0)).into()
+        };
+        let mut items: Vec<Element<'a, FrameMessage>> = vec![
+            mark,
+            text(level)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Text))
+                .width(Length::Fill)
+                .into(),
+        ];
+        if let Some(hint) = effort_hint(level) {
+            items.push(
+                text(hint)
+                    .size(px(state, TextSize::Xs))
+                    .color(col(palette, ColorToken::TextMuted))
+                    .into(),
+            );
+        }
+        list.push(
+            button(
+                row(items)
+                    .spacing(space(SpaceToken::Xs))
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+            .style(theme::toolbar_button(palette, false))
+            .on_press(FrameMessage::Assistant(PanelMessage::EffortChosen(
+                level.to_owned(),
+            )))
+            .into(),
+        );
+    }
+    let card = container(
+        scrollable(iced::widget::column(list).spacing(2.0).width(Length::Fill))
+            .height(Length::Shrink),
+    )
+    .width(Length::Fill)
+    .max_height(PICKER_MAX_HEIGHT)
+    .padding(space(SpaceToken::Sm))
+    .style(picker_surface(palette));
+
+    container(card)
+        .width(Length::Fill)
+        .padding(Padding::from([0.0, space(SpaceToken::Md)]))
+        .into()
 }
 
 /// The model picker's search field id.
@@ -1764,20 +2190,29 @@ fn composer<'a>(
         .as_ref()
         .map(|location| format!("/{}", location.path.segments.join("/")))
         .unwrap_or_else(|| "/".to_owned());
-    let context = iced::widget::tooltip(
-        row![
-            icon_element(
-                assets,
-                IconName::Folder,
-                12.0,
-                col(palette, ColorToken::TextMuted)
-            ),
-            text(context_label(state))
+    let mut context_line = row![
+        icon_element(
+            assets,
+            IconName::Folder,
+            12.0,
+            col(palette, ColorToken::TextMuted)
+        ),
+        text(context_label(state))
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::TextMuted)),
+    ]
+    .spacing(space(SpaceToken::Xs))
+    .align_y(Alignment::Center);
+    if let Some(chip) = selection_chip(state, assets, palette) {
+        context_line = context_line.push(
+            text("\u{b7}")
                 .size(px(state, TextSize::Xs))
                 .color(col(palette, ColorToken::TextMuted)),
-        ]
-        .spacing(space(SpaceToken::Xs))
-        .align_y(Alignment::Center),
+        );
+        context_line = context_line.push(chip);
+    }
+    let context = iced::widget::tooltip(
+        context_line,
         text(full_path).size(px(state, TextSize::Sm)),
         iced::widget::tooltip::Position::Top,
     )
@@ -1789,7 +2224,8 @@ fn composer<'a>(
     let footer = row![
         row![
             mode_switch(state, palette),
-            model_button(state, assets, palette)
+            model_button(state, assets, palette),
+            effort_button(state, assets, palette)
         ]
         .spacing(space(SpaceToken::Xs))
         .align_y(Alignment::Center)
@@ -2387,6 +2823,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for PanelBody<'_, M> {
 }
 
 /// An Approval_Card: its typed rows, its decision buttons and its outcomes.
+#[allow(dead_code)] // Superseded by cards.rs/screens.rs after the merge.
 fn approval_card<'a>(
     state: &'a FrameState,
     palette: Palette,
@@ -2458,6 +2895,7 @@ fn approval_card<'a>(
 }
 
 /// The button label of one decision.
+#[allow(dead_code)] // Superseded by cards.rs/screens.rs after the merge.
 fn decision_label(decision: view_model::assistant::ApprovalDecision) -> &'static str {
     use view_model::assistant::ApprovalDecision;
     match decision {
@@ -2505,6 +2943,7 @@ fn success_card<'a>(
 }
 
 /// The History screen: saved Conversations newest first and the confirmations.
+#[allow(dead_code)] // Superseded by cards.rs/screens.rs after the merge.
 fn history_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
     let history = &state.assistant.history;
     let mut children: Vec<Element<'a, FrameMessage>> = vec![
@@ -2631,6 +3070,7 @@ fn history_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, Fr
 }
 
 /// Panel_Settings: Connections, Permissions and Privacy.
+#[allow(dead_code)] // Superseded by cards.rs/screens.rs after the merge.
 fn settings_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
     let settings = &state.assistant.settings;
     let mut children: Vec<Element<'a, FrameMessage>> = vec![
@@ -2762,6 +3202,7 @@ fn settings_screen<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, F
     .into()
 }
 
+#[allow(dead_code)] // Superseded by cards.rs/screens.rs after the merge.
 fn section_title<'a>(
     state: &'a FrameState,
     palette: Palette,

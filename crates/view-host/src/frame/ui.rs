@@ -62,6 +62,19 @@ pub fn view<'a, M: Clone + 'a>(
     view_area: Element<'a, M>,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
 ) -> Element<'a, M> {
+    view_with_secret(state, assets, view_area, map, None)
+}
+
+/// Builds the whole window, with the Shell's secret draft available only to
+/// the revealed Setup key field. The value is borrowed for this render and is
+/// never copied into [`FrameState`].
+pub fn view_with_secret<'a, M: Clone + 'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    view_area: Element<'a, M>,
+    map: impl Fn(FrameMessage) -> M + Clone + 'a,
+    secret: Option<&'a str>,
+) -> Element<'a, M> {
     theme::set_square_corners(state.settings.square_corners);
     let palette = palette(state, assets);
     let corner = window_corner(state);
@@ -69,7 +82,7 @@ pub fn view<'a, M: Clone + 'a>(
     // (the divider's hit area, gaps between rows) would show the desktop.
     // One rounded fill behind everything closes every gap and keeps the
     // corners outside the radius clear.
-    container(frame_content(state, assets, view_area, map))
+    container(frame_content(state, assets, view_area, map, secret))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| ContainerStyle {
@@ -88,6 +101,7 @@ fn frame_content<'a, M: Clone + 'a>(
     assets: &'a Assets,
     view_area: Element<'a, M>,
     map: impl Fn(FrameMessage) -> M + Clone + 'a,
+    secret: Option<&'a str>,
 ) -> Element<'a, M> {
     let palette = palette(state, assets);
 
@@ -220,6 +234,7 @@ fn frame_content<'a, M: Clone + 'a>(
         notifications,
         palette,
         map.clone(),
+        secret,
     );
     // The drag handle is laid over the view card's left outline, centred on
     // it, so the line the user sees is the line they grab. In the row it sat
@@ -1871,6 +1886,15 @@ fn status_view<'a>(
                 .into(),
         );
     }
+    if let Some(note) = &state.status_note {
+        bar.push(
+            text(note.text.clone())
+                .size(size)
+                .line_height(STATUS_LINE)
+                .color(col(palette, ColorToken::Text))
+                .into(),
+        );
+    }
     bar.push(Space::new().width(Length::Fill).into());
 
     if let Some(operation) = &state.operation {
@@ -2152,6 +2176,15 @@ fn view_row<'a>(
     } else {
         Space::new().width(Length::Fixed(icon)).into()
     };
+    let draft: Element<'a, FrameMessage> = if view.draft {
+        text("Draft")
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::Warning))
+            .wrapping(iced::widget::text::Wrapping::None)
+            .into()
+    } else {
+        Space::new().into()
+    };
     button(
         container(
             row![
@@ -2161,6 +2194,7 @@ fn view_row<'a>(
                     .color(ink)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .width(Length::Fill),
+                draft,
                 check,
             ]
             .spacing(space(SpaceToken::Sm))
@@ -2394,6 +2428,9 @@ pub fn run_effects(effects: Vec<Effect>) -> Task<FrameMessage> {
             // target, so an id no widget uses clears every text field.
             Effect::BlurFields => Some(iced::widget::operation::focus::<FrameMessage>(
                 widget::Id::new(NO_FOCUS_ID),
+            )),
+            Effect::SnapTranscript => Some(iced::widget::operation::snap_to_end::<FrameMessage>(
+                widget::Id::new(crate::frame::assistant::ui::TRANSCRIPT_ID),
             )),
             // Only one of the two fields exists at a time, so either answers.
             Effect::QueryPathEditorFocus => Some(

@@ -309,6 +309,7 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
 }
 
 /// `milliseconds` as `0.4s`, `9.2s`, `51s` or `1m 12s`.
+#[allow(dead_code)] // Only the unit tests below use it, after the merge.
 pub(crate) fn duration_text(milliseconds: u64) -> String {
     if milliseconds < 10_000 {
         return format!("{:.1}s", milliseconds as f64 / 1000.0);

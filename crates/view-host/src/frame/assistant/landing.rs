@@ -63,7 +63,7 @@ pub fn starter_label(starter: Starter) -> &'static str {
 #[must_use]
 pub fn row_action(row: &PluginRow) -> (&'static str, ProjectMessage) {
     match row.origin {
-        PluginOrigin::Bundled => ("Make my copy", ProjectMessage::Fork(row.id.clone())),
+        PluginOrigin::Bundled => ("Fork to edit", ProjectMessage::Fork(row.id.clone())),
         PluginOrigin::Yours | PluginOrigin::Generated => {
             ("Open", ProjectMessage::Open(row.id.clone()))
         }
@@ -114,6 +114,7 @@ pub(crate) fn landing_screen<'a>(
                 .center_x(Length::Fill)
                 .into(),
             );
+            body.push(starter_prompts(state, palette));
             body.push(plugin_list(state, palette));
         }
     }
@@ -256,6 +257,28 @@ fn section<'a>(
     .into()
 }
 
+/// The Starter_Prompts, each a one-press way to start a Plugin-mode chat.
+fn starter_prompts<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, FrameMessage> {
+    let mut list: Vec<Element<'a, FrameMessage>> = Vec::new();
+    for (index, prompt) in view_model::project::STARTER_PROMPTS.iter().enumerate() {
+        list.push(
+            button(
+                text(*prompt)
+                    .size(px(state, TextSize::Xs))
+                    .color(col(palette, ColorToken::TextMuted)),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+            .style(kit::button_style(palette, Kind::Ghost, false))
+            .on_press(FrameMessage::Assistant(project(
+                ProjectMessage::StarterPrompt(index),
+            )))
+            .into(),
+        );
+    }
+    column(list).spacing(2.0).width(Length::Fill).into()
+}
+
 /// One plugin: its name, with a `Draft` or `Failed` mark when it needs
 /// attention, and one line on what it does. A click opens it, or asks to copy
 /// it when it is installed with Morph.
@@ -281,6 +304,11 @@ fn plugin_row<'a>(
             .size(px(state, TextSize::Sm))
             .color(col(palette, ColorToken::Text))
             .into(),
+        text(plugin.id.clone())
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, ColorToken::TextMuted))
+            .into(),
+        badge(state, palette, plugin.origin.label(), ColorToken::TextMuted),
     ];
     if plugin.unsaved {
         top.push(badge(state, palette, "Unsaved", ColorToken::Warning));
@@ -290,7 +318,7 @@ fn plugin_row<'a>(
     if plugin.load == PluginLoad::Failed {
         top.push(badge(state, palette, "Failed", ColorToken::Danger));
     }
-    let (_, message) = row_action(plugin);
+    let (action_label, message) = row_action(plugin);
 
     let detail = match plugin
         .description
@@ -302,14 +330,23 @@ fn plugin_row<'a>(
         None => plugin.view_titles.join(" \u{b7} "),
     };
     // One line, so every row has the same height: long text ends in an ellipsis.
-    let bottom = container(
-        text(shorten(&detail, DETAIL_CHARS))
+    let bottom = row![
+        container(
+            text(shorten(&detail, DETAIL_CHARS))
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted))
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .clip(true),
+        text(action_label)
             .size(px(state, TextSize::Xs))
-            .color(col(palette, ColorToken::TextMuted))
+            .color(col(palette, ColorToken::Accent))
             .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .clip(true);
+    ]
+    .spacing(space(SpaceToken::Xs))
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
 
     let line = button(
         column![

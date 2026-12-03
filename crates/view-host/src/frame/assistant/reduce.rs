@@ -1036,9 +1036,12 @@ fn open(state: &mut FrameState) -> Vec<PanelEffect> {
             ) {
                 continue;
             }
-            if !state.assistant.chat.catalogs.contains_key(&id) {
-                state.assistant.chat.catalogs.insert(id, Catalog::Loading);
-            }
+            state
+                .assistant
+                .chat
+                .catalogs
+                .entry(id)
+                .or_insert(Catalog::Loading);
             effects.push(PanelEffect::LoadModels(id));
         }
     }

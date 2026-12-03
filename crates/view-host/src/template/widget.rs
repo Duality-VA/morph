@@ -41,29 +41,83 @@ pub fn render<'a, M: Clone + 'a>(
     map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
-    let header = if node.kind == TemplateKind::Grid {
+    let header = if node.kind.is_tiles() {
         None
     } else {
         Some(header(state, &ctx, map, row_height))
     };
+    // The Summary_Strip sits above the entries and the header, outside the
+    // scrollable body, so the band layout and the offset do not change.
+    let strip = (!state.display().summary.is_empty())
+        .then(|| summary_strip(&state.display().summary, &ctx));
     let body = body(store, state, selection, node, &ctx, map);
-    let inner = if let Some(header) = header {
-        column![header, body].spacing(0).into()
-    } else {
+    let mut parts: Vec<Element<'a, M>> = Vec::new();
+    let mut chrome = 0.0;
+    if let Some(strip) = strip {
+        parts.push(strip);
+        chrome += row_height;
+    }
+    if let Some(header) = header {
+        parts.push(header);
+        chrome += row_height;
+    }
+    let inner = if parts.is_empty() {
         body
+    } else {
+        parts.push(body);
+        column(parts).spacing(0).into()
     };
 
-    Element::new(TemplateView::new(
-        inner,
-        state,
-        ctx,
-        map,
-        if node.kind == TemplateKind::Grid {
-            0.0
-        } else {
-            row_height
-        },
-    ))
+    Element::new(TemplateView::new(inner, state, ctx, map, chrome))
+}
+
+/// The Summary_Strip: one row of `<label> <value>` items (Requirement 25.3).
+///
+/// A pending value ends in `…` while a scrape still fills fields, and a strip
+/// wider than the view is clipped on its last item.
+fn summary_strip<'a, M: Clone + 'a>(
+    values: &'a [view_model::template::SummaryValue],
+    ctx: &RenderCtx<'a>,
+) -> Element<'a, M> {
+    let row_height = u32::from(row_height_px(ctx.density)) as f32;
+    let items: Vec<Element<'a, M>> = values
+        .iter()
+        .map(|value| {
+            let shown = if value.pending {
+                format!("{}\u{2026}", value.text)
+            } else {
+                value.text.clone()
+            };
+            row![
+                text(value.label.clone())
+                    .size(px(ctx, TextSize::Sm))
+                    .color(col(ctx, ColorToken::TextMuted))
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(shown)
+                    .size(px(ctx, TextSize::Sm))
+                    .color(col(ctx, ColorToken::Text))
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(4)
+            .into()
+        })
+        .collect();
+    let surface = col(ctx, ColorToken::SurfaceAlt);
+    container(
+        row(items)
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(row_height))
+    .padding(Padding::from([0.0, 8.0]))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(surface)),
+        ..container::Style::default()
+    })
+    .into()
 }
 
 /// Side padding inside every cell, header cells included, so a column's
@@ -83,6 +137,17 @@ fn header<'a, M: Clone + 'a>(
     let mut cells: Vec<Element<'a, M>> = Vec::new();
     let widths = column_widths_of(&state.display().columns, state.width());
     for (column, width) in state.display().columns.iter().zip(widths) {
+        if column.button.is_some() {
+            // A Row_Button_Column's heading is blank and never sorts.
+            cells.push(
+                container(Space::new())
+                    .width(Length::Fixed(width))
+                    .height(Length::Fill)
+                    .padding(Padding::from([3.0, 0.0]))
+                    .into(),
+            );
+            continue;
+        }
         let label = column
             .label
             .clone()
@@ -163,8 +228,8 @@ fn body<'a, M: Clone + 'a>(
     let layout = state.bands();
     let range = visible_range(state.scroll_request().1, state.viewport(), layout);
     let widths = column_widths_of(&order.columns, state.width());
-    // Where a table row ends; a grid has no row extent.
-    let row_extent = if node.grid.is_some() {
+    // Where a table row ends; a grid or cards has no row extent.
+    let row_extent = if node.grid.is_some() || node.cards.is_some() {
         f32::INFINITY
     } else {
         widths.iter().sum()
@@ -183,6 +248,7 @@ fn body<'a, M: Clone + 'a>(
                             selection,
                             ctx,
                             order,
+                            node.columns,
                             store,
                             map,
                             &widths,
@@ -191,27 +257,45 @@ fn body<'a, M: Clone + 'a>(
                     }
                 }
                 Some(Row::Group { title, count }) => {
-                    children.push(group_row(title, *count, ctx));
+                    children.push(group_row(
+                        title,
+                        *count,
+                        ctx,
+                        node.kind == TemplateKind::Cards,
+                    ));
                 }
                 None => {}
             },
             Some(Band::Header { row }) => {
                 if let Some(Row::Group { title, count }) = order.rows.get(row) {
-                    children.push(group_row(title, *count, ctx));
+                    children.push(group_row(
+                        title,
+                        *count,
+                        ctx,
+                        node.kind == TemplateKind::Cards,
+                    ));
                 }
             }
             Some(Band::Tiles { first, len }) => {
                 let mut tiles: Vec<Element<'a, M>> = Vec::new();
                 for at in first..first + len {
-                    if let Some(id) = order.entry_ids.get(at)
-                        && let Some(entry) = store.get(id)
-                        && let Some(grid) = node.grid
-                    {
+                    let Some(entry) = order.entry_ids.get(at).and_then(|id| store.get(id)) else {
+                        continue;
+                    };
+                    if let Some(cards) = node.cards {
+                        tiles.push(crate::template::cards::card(
+                            entry,
+                            cards,
+                            ctx,
+                            selection.contains(&entry.id),
+                            selection.focus() == Some(&entry.id),
+                            store.is_cut(&entry.id),
+                        ));
+                    } else if let Some(grid) = node.grid {
                         tiles.push(grid_tile(entry, grid, selection, ctx, store));
                     }
                 }
-                if let Some(grid) = node.grid {
-                    let (_, tile_height) = tile_px(grid.tile, ctx.density);
+                if let Some((_, tile_height)) = state.tile_px() {
                     // No spacing: each tile cell is exactly `tile_width`
                     // wide, so the hit test's column maths matches what is
                     // drawn; the visible gap is inside each cell.
@@ -235,9 +319,7 @@ fn body<'a, M: Clone + 'a>(
         order,
         layout,
         map,
-        node.grid
-            .map(|grid| tile_px(grid.tile, ctx.density).0)
-            .unwrap_or(1),
+        state.tile_px().map_or(1, |(width, _)| width),
         col(ctx, ColorToken::Accent),
         row_extent,
         col(ctx, ColorToken::SurfaceAlt),
@@ -269,6 +351,7 @@ fn entry_row<'a, M: Clone + 'a>(
     selection: &'a Selection,
     ctx: &RenderCtx<'a>,
     order: &'a DisplayOrder,
+    originals: &'a [view_model::template::ColumnSpec],
     store: &'a EntryStore,
     map: &'a dyn Fn(TemplateMessage) -> M,
     widths: &[f32],
@@ -296,10 +379,47 @@ fn entry_row<'a, M: Clone + 'a>(
     let mut cells: Vec<Element<'a, M>> = Vec::new();
 
     for (column, width) in order.columns.iter().zip(widths.iter().copied()) {
+        if let Some(row_button) = &column.button {
+            // The column's index in the Definition, not in the shown
+            // columns: hidden columns are gone from the latter.
+            let index = originals
+                .iter()
+                .position(|original| original == column)
+                .unwrap_or(0);
+            cells.push(
+                container(row_button_view(
+                    row_button, index, &entry.id, ctx, name_color, map,
+                ))
+                .width(Length::Fixed(width))
+                .height(Length::Fill)
+                .padding(Padding::from([0.0, CELL_PAD]))
+                .align_x(alignment(column.align))
+                .center_y(Length::Fill)
+                .into(),
+            );
+            continue;
+        }
+        let drawn = crate::template::kind::cell(
+            entry,
+            column,
+            view_model::format::FormatTime {
+                zone: &ctx.zone,
+                now_ms: ctx.now_ms,
+            },
+        );
+        // A rule's tone colours the text, but a selected or cut row keeps its
+        // own colour so the text stays readable.
+        let color = if cut || selected {
+            detail_color
+        } else {
+            drawn
+                .tone
+                .map_or(detail_color, |tone| tone_color(ctx.palette, tone))
+        };
         let content = if column.field == FieldRef::Name {
             name_cell(entry, depth, chevron, ctx, name_color, selected, tree, map)
         } else {
-            cell(entry, &column.field, ctx, detail_color)
+            cell_view(drawn, ctx, color, cut || selected)
         };
         cells.push(
             container(content)
@@ -411,14 +531,72 @@ fn entry_icon_color(entry: &StoreEntry, ctx: &RenderCtx<'_>, selected: bool) -> 
     }
 }
 
-fn cell<'a, M: Clone + 'a>(
-    entry: &StoreEntry,
-    field: &FieldRef,
+/// The tooltip of a Row_Button_Column button: the application an Open_With
+/// action names, or the fact that none is configured.
+pub fn row_button_tip(
+    action: &view_model::template::RowAction,
+    roles: &dyn crate::template::RoleLookup,
+) -> Option<String> {
+    match action {
+        view_model::template::RowAction::OpenWith(role) => Some(match roles.label(*role) {
+            Some(display) => format!("Open in {display}"),
+            None => format!("No {} configured", role.as_str()),
+        }),
+        _ => None,
+    }
+}
+
+/// One Row_Button_Column button: a small button with the column's label whose
+/// press names its column and row (Requirement 49.10).
+fn row_button_view<'a, M: Clone + 'a>(
+    row_button: &'a view_model::template::RowButton,
+    column: usize,
+    entry: &view_model::action::SessionId,
     ctx: &RenderCtx<'a>,
     text_color: Color,
+    map: &'a dyn Fn(TemplateMessage) -> M,
 ) -> Element<'a, M> {
-    match cell_text(entry, field, &ctx.zone) {
-        CellContent::Empty => Space::new().into(),
+    let pressed = (map)(TemplateMessage::RowButton {
+        column,
+        entry: entry.clone(),
+    });
+    let widget = button(
+        text(row_button.label.clone())
+            .size(px(ctx, TextSize::Sm))
+            .color(text_color),
+    )
+    .padding(Padding::from([2.0, 8.0]))
+    .style(crate::theme::primitive_button(
+        ctx.palette,
+        view_model::node::ButtonStyle::Secondary,
+    ))
+    .on_press(pressed);
+    match row_button_tip(&row_button.action, ctx.roles) {
+        Some(tip) => iced::widget::tooltip(
+            widget,
+            text(tip).size(px(ctx, TextSize::Sm)),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .gap(4)
+        .padding(4)
+        .style(crate::theme::tooltip(ctx.palette))
+        .into(),
+        None => widget.into(),
+    }
+}
+
+/// Draws one formatted cell: text in the rule's tone, in a badge when the rule
+/// asks for one (Requirement 21.3).
+fn cell_view<'a, M: Clone + 'a>(
+    drawn: crate::template::kind::Cell,
+    ctx: &RenderCtx<'a>,
+    text_color: Color,
+    plain: bool,
+) -> Element<'a, M> {
+    let badge = drawn.badge && !plain;
+    let tone = drawn.tone;
+    let content: Element<'a, M> = match drawn.content {
+        CellContent::Empty => return Space::new().into(),
         CellContent::Text(value) => text(value)
             .size(px(ctx, TextSize::Sm))
             .color(text_color)
@@ -430,37 +608,68 @@ fn cell<'a, M: Clone + 'a>(
             .color(text_color)
             .wrapping(iced::widget::text::Wrapping::None)
             .into(),
+    };
+    if !badge {
+        return content;
     }
+    let tint = tone.map_or(text_color, |tone| tone_color(ctx.palette, tone));
+    container(content)
+        .padding(Padding::from([1.0, 6.0]))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: 0.14, ..tint })),
+            border: Border {
+                color: Color { a: 0.5, ..tint },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
-/// A group heading: its name in bold and its count muted, followed by a
-/// hairline that runs to the edge, on the card itself rather than a band.
-fn group_row<'a, M: Clone + 'a>(title: &str, count: u64, ctx: &RenderCtx<'a>) -> Element<'a, M> {
+/// A group heading: its name and count, followed by a hairline that runs to
+/// the edge, on the card itself rather than a band.
+fn group_row<'a, M: Clone + 'a>(
+    title: &str,
+    count: u64,
+    ctx: &RenderCtx<'a>,
+    combined: bool,
+) -> Element<'a, M> {
     let row_height = u32::from(row_height_px(ctx.density)) as f32;
-    container(
-        row![
-            text(title.to_owned())
-                .size(px(ctx, TextSize::Sm))
-                .font(crate::frame::ui::BOLD)
-                .color(col(ctx, ColorToken::Text))
-                .wrapping(iced::widget::text::Wrapping::None),
-            text(view_model::format::group_digits(count))
+    let digits = view_model::format::group_digits(count);
+    let (heading, count_text): (String, Option<String>) = if combined {
+        (format!("{title} ({digits})"), None)
+    } else {
+        (title.to_owned(), Some(digits))
+    };
+    let mut parts: Vec<Element<'a, M>> = vec![
+        text(heading)
+            .size(px(ctx, TextSize::Sm))
+            .font(crate::frame::ui::BOLD)
+            .color(col(ctx, ColorToken::Text))
+            .wrapping(iced::widget::text::Wrapping::None)
+            .into(),
+    ];
+    if let Some(count_text) = count_text {
+        parts.push(
+            text(count_text)
                 .size(px(ctx, TextSize::Xs))
-                .color(col(ctx, ColorToken::TextMuted)),
-            container(
-                iced::widget::rule::horizontal(1.0).style(crate::theme::separator(ctx.palette))
-            )
+                .color(col(ctx, ColorToken::TextMuted))
+                .into(),
+        );
+    }
+    parts.push(
+        container(iced::widget::rule::horizontal(1.0).style(crate::theme::separator(ctx.palette)))
             .width(Length::Fill)
-            .center_y(Length::Fill),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(row_height))
-    .padding(Padding::from([0.0, CELL_PAD]))
-    .center_y(Length::Fixed(row_height))
-    .into()
+            .center_y(Length::Fill)
+            .into(),
+    );
+    container(row(parts).spacing(8).align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Length::Fixed(row_height))
+        .padding(Padding::from([0.0, CELL_PAD]))
+        .center_y(Length::Fixed(row_height))
+        .into()
 }
 
 /// Gap kept around each tile inside its cell, so selected tiles never touch.
@@ -499,7 +708,19 @@ fn grid_tile<'a, M: Clone + 'a>(
         CellContent::Text(value) => value,
         CellContent::Badges(items) => items.join(", "),
     };
-    let mut parts: Vec<Element<'a, M>> = vec![
+    // An image entry shows its thumbnail, or the image icon in the same square
+    // until the Shell has decoded it (Requirement 35.5).
+    let picture: Element<'a, M> = if icon.base == IconName::Image {
+        container(crate::template::thumbs::image_slot(
+            Some(&entry.id),
+            IconName::Image,
+            crate::template::band::card_image_px(grid.tile) as u16,
+            ctx,
+            entry_icon_color(entry, ctx, selected),
+        ))
+        .center_x(Length::Fill)
+        .into()
+    } else {
         container(icon_svg(
             ctx,
             icon.base,
@@ -507,7 +728,10 @@ fn grid_tile<'a, M: Clone + 'a>(
             entry_icon_color(entry, ctx, selected),
         ))
         .center_x(Length::Fill)
-        .into(),
+        .into()
+    };
+    let mut parts: Vec<Element<'a, M>> = vec![
+        picture,
         text(title)
             .size(px(ctx, TextSize::Sm))
             .color(text_color)
@@ -659,14 +883,26 @@ fn alignment(align: view_model::template::ColumnAlign) -> Alignment {
     }
 }
 
+/// The palette colour of a rule's tone.
+pub fn tone_color(palette: view_model::palette::Palette, tone: view_model::tokens::Tone) -> Color {
+    crate::theme::color(palette.get(tone.color()))
+}
+
 fn field_label(field: &FieldRef) -> String {
     match field {
         FieldRef::Name => "Name".to_owned(),
         FieldRef::Size => "Size".to_owned(),
         FieldRef::Modified => "Modified".to_owned(),
         FieldRef::Created => "Created".to_owned(),
+        FieldRef::Accessed => "Accessed".to_owned(),
+        FieldRef::Mode => "Permissions".to_owned(),
+        FieldRef::Owner => "Owner".to_owned(),
+        FieldRef::Group => "Group".to_owned(),
+        FieldRef::Attributes => "Attributes".to_owned(),
         FieldRef::Kind => "Kind".to_owned(),
         FieldRef::Ext => "Ext".to_owned(),
+        FieldRef::ChildCount => "Items".to_owned(),
+        FieldRef::Computed(name) => name.as_str().to_owned(),
         FieldRef::Scraped(name) => name.as_str().to_owned(),
     }
 }
