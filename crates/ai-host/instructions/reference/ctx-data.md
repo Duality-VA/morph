@@ -11,6 +11,10 @@
 There is no `ctx.folder`, `ctx.count` or `ctx.now`. Count with `#ctx.sample`
 (a sample, not the whole folder) or use `fs.count`.
 
+`ctx.location.id` is the open folder's Session_Id. `init` can pass it to `fs.*`
+to read root files such as `.git/HEAD` or `README.md`; `render` cannot call
+`fs`.
+
 `render(state, data)` and `update` receive `data`:
 
 | Field | Value |
@@ -39,9 +43,9 @@ has these, each a number or text or `nil`:
 | `system`, `archive` | boolean or nil | Windows attributes. nil on Linux |
 
 This is the complete list. There is no `path`, `is_link`, `read_only`, MIME
-type or file count here. For anything else, do not probe entries or try other
-names: say that Morph does not expose it and offer the nearest field. A
-folder's item count is `child_count`, available as a table column or through
-`fs.count`.
+type or `child_count` on an entry table. For anything else, do not probe
+entries or try other names: say that Morph does not expose it and offer the
+nearest field. A folder's item count is the `child_count` column field, or
+`fs.count` when you need it in Lua.
 
 Use `entry.id` with `fs.*` and with `action.open` / `action.select`.

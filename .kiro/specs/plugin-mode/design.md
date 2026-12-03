@@ -154,7 +154,7 @@ Content was rephrased for compliance with licensing restrictions.
 
 `iced` 0.14.0 is still the latest release. In its manifest, `image` enables `image-without-codecs` and `image/default`, and `image-without-codecs` enables `iced_widget/image` and the optional `image` dependency. The default features of `image` 0.25.10 are `rayon` and `default-formats`, which compile every codec. ([iced 0.14.0 on crates.io](https://crates.io/crates/iced/0.14.0), [image 0.25.10 on crates.io](https://crates.io/crates/image/0.25.10))
 
-Requirement 34.3 has the Shell decode images and pass RGBA pixels to `view-host`, which then needs only the image widget and `iced::widget::image::Handle::from_rgba`, not Iced's decoders. The design therefore enables `image-without-codecs` on the workspace `iced` dependency. The Shell depends on `image` 0.25.10 with `default-features = false` and the features `png`, `jpeg`, `gif`, `webp`, `bmp` and `tiff` (PD-20). Cargo unifies the two uses of `image`, so the build contains exactly those six decoders. Enabling the plain `image` feature would compile every default codec, AVIF and EXR among them, and would make PD-20 impossible to honour. This is a wording deviation from Requirement 34.1, which names the feature `image`. The intent of 34.1 is met: the feature change is deliberate, and `tech.md` is updated in the same change. The final Decisions table records it.
+Requirement 34.3 has the Shell decode images and pass RGBA pixels to `view-host`, which then needs only the image widget and `iced::widget::image::Handle::from_rgba`, not Iced's decoders. The design therefore enables `image-without-codecs` on the workspace `iced` dependency. The Shell depends on `image` 0.25.10 with `default-features = false` and the features `png`, `jpeg`, `gif`, `webp`, `bmp`, `tiff` and `ico` (PD-20); SVG needs no codec because the view draws it as vector art. Cargo unifies the two uses of `image`, so the build contains exactly those decoders. Enabling the plain `image` feature would compile every default codec, AVIF and EXR among them, and would make PD-20 impossible to honour. This is a wording deviation from Requirement 34.1, which names the feature `image`. The intent of 34.1 is met: the feature change is deliberate, and `tech.md` is updated in the same change. The final Decisions table records it.
 
 ### Byte building block crates (Requirements 45, 46, 44.8)
 
@@ -1740,7 +1740,7 @@ pub struct ComputedSpec {
     pub default: RuleEffect,             // shown when no rule matches; may be empty
 }
 
-pub enum FolderCell { Default, Count }
+pub enum FolderCell { Default, Count, Size }
 
 impl ColumnSpec {
     /// A plain field column with every F3 property at its default, as Rust-built
@@ -1841,6 +1841,8 @@ Requirement 23. OD-5 is resolved as option A in "Open decisions, resolved": the 
 **The field.** `FieldRef::ChildCount` (`child_count`) is valid in every place a field reference is: a column, a card field, `sort`, `group_by`, a rule's `field` and a summary item (23.1). `StoreEntry` (`crates/view-host/src/template/store.rs`, line 11) gains `child_count: Option<ChildCount>`. `crates/app/src/visible.rs` `store_entry` (line 72) fills it from the Shell's cache, beside `fields`. `value_of` returns `Count` for a folder with a known count and nothing for every other entry, so the cell stays empty until the count is known, as a missing scraped value does (23.7).
 
 **`folders = "count"` on the size column** (23.5). The column table `{ field = "size", folders = "count" }` sets `FolderCell::Count`. On any field other than `size`, `folders` warns with `Ignored`. With `Count`, a folder's cell shows `fmt.count(n, "item")`, so `1 item`, `12 items`, or `10,000+ items` for a cut count. Files keep the `size` format. The column sorts by `(kind partition, value)`: folders by their count and files by their size, so a count never compares with a byte size. With `folders_first = true`, the default, this is the existing folder partition of `sort.rs` `partition` (line 51). With `folders_first = false`, the column keeps folders and files in two runs, and the direction applies within each run. The request "the size column should show item counts for folders" is then one property, and the API_Reference `examples` topic shows it (Requirement 8.7).
+
+**`folders = "size"` on the size column** (23.6). The column table `{ field = "size", folders = "size" }` sets `FolderCell::Size`. It shows a folder's recursive byte size instead of the empty cell: `12.3 MB`, or `≥ 12.3 MB` when the walk stopped at its entry limit. Files keep their `size` value. The Shell measures lazily in `crates/app/src/folder_size.rs`: one folder at a time, visible rows first, cached by `(Session_Id, modified)`, and reset with the Location. Like `folders = "count"`, the option warns with `Ignored` on any field other than `size`.
 
 **The Shell's counter.** `crates/app/src/child_count.rs` holds the queue and the cache in `AppState`:
 
@@ -3274,7 +3276,7 @@ Requirement 34.1 and 34.2.
 # image widget only. The Shell decodes with `image` and passes RGBA pixels.
 iced = { version = "0.14.0", features = ["tokio", "svg", "image-without-codecs"] }
 # `image` 0.25.10 decodes thumbnails in the Shell, six formats only (PD-20).
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 ```
 
 `crates/app/Cargo.toml` gains `image.workspace = true`. No other crate depends on `image`. The research summary ("The Iced `image` feature") explains why `image-without-codecs` and not `image`: the plain feature turns on every default codec of the `image` crate, and Cargo's feature unification would then compile AVIF, EXR and the rest into the Shell as well. `cargo tree -e features -i image` in the CP5 task checks that exactly the six decoders are enabled, and the result is recorded in the task.

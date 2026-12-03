@@ -6,11 +6,15 @@ leading or trailing `-`. It contains:
 - `plugin.toml`, the manifest (see `manifest`);
 - `init.lua`, the entry module that returns the plugin table;
 - `README.md`, optional;
-- `views/<name>.lua`, optional view modules required from `init.lua`.
+- `views/<name>.lua`, optional view modules required from `init.lua`;
+- `assets/<name>.svg`, optional icons and images. Asset names may use lowercase
+  letters, digits, `_`, `.` and `-`; a view icon or a per-entry icon may name
+  one.
 
-`init.lua` returns a table with `id`, `title`, `icon`, `matches`, optional
-`scrape` and `init`, and `render`. `id` must equal the folder name and the
-manifest id.
+`init.lua` returns `{ views = { ... } }`. Each view has `id`, `title`,
+`matches`, `init` and `render`, and optionally `icon` and `scrape`. The plugin
+folder name and the manifest id must match; a view id is its own name inside
+the plugin. See `view`.
 
 Require a view module by its plugin-relative path:
 

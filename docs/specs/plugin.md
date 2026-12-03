@@ -118,6 +118,7 @@ plugins/<plugin-id>/
   plugin.toml        manifest
   init.lua           entry script; returns the plugin table
   views/*.lua        optional modules, loaded with require("views.<name>")
+  assets/*.svg       optional icons and images
   README.md          what the plugin does
 ```
 
@@ -235,7 +236,7 @@ Projected from the engine's `Entry` (`engine.md` §4.3). Plain values only, no u
 | `name` | string | Display name (lossy UTF-8) |
 | `kind` | string | `"file"`, `"dir"`, `"link"`, `"other"` |
 | `ext` | string | Files and links only: lowercase last extension without the dot; `""` when none. `.bashrc` has none; a folder named `v1.2` has none |
-| `size` | integer or nil | Files only |
+| `size` | integer or nil | Files only; a table's `size` column can show folder sizes with `folders = "size"` |
 | `modified`, `created`, `accessed` | integer or nil | Unix epoch milliseconds |
 | `hidden`, `readonly` | boolean | |
 | `link_target` | string or nil | Display hint only |
@@ -394,8 +395,10 @@ Order: v1 scrapes in listing order. Scraping visible entries first is a Should (
 - A definition contains **at most one template** (table, tree, grid or cards).
   The template owns keyboard focus, selection gestures, and type-ahead for the
   view, so two templates would compete for them.
-- Templates accept data-bound upgrades: column `format`, Cell_Rules, computed
-  columns, `visible`, `folders = "count"`, `group_by`, `summary`, `ui.cards`,
+- Templates accept data-bound upgrades: column `format`, Cell_Rules (including
+  `all`/`any`/`not` over nested tests), computed
+  columns, `visible`, `folders = "count"` / `folders = "size"`, `group_by`,
+  `summary`, `ui.cards`,
   `ui.image` and the Layout_Props. A malformed new property warns and is dropped; old
   properties keep their reject-on-fault behaviour.
 - Plugins style with **tokens only**: `tone = "muted"`, `size = "lg"`,

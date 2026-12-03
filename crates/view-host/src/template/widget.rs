@@ -8,7 +8,9 @@ use iced::keyboard;
 use iced::keyboard::key::Named;
 use iced::widget::scrollable::Viewport;
 use iced::widget::svg::Style as SvgStyle;
-use iced::widget::{Space, button, column, container, row, scrollable, svg, text};
+use iced::widget::{
+    Space, button, column, container, mouse_area, row, scrollable, stack, svg, text,
+};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Size, Vector,
     window,
@@ -123,6 +125,8 @@ fn summary_strip<'a, M: Clone + 'a>(
 /// Side padding inside every cell, header cells included, so a column's
 /// heading starts exactly where its values do.
 const CELL_PAD: f32 = 10.0;
+/// How wide the resize handle on a column divider is.
+const COLUMN_HANDLE: f32 = 6.0;
 /// Corner radius of a selected or hovered row.
 const ROW_RADIUS: f32 = 6.0;
 
@@ -135,17 +139,20 @@ fn header<'a, M: Clone + 'a>(
     row_height: f32,
 ) -> Element<'a, M> {
     let mut cells: Vec<Element<'a, M>> = Vec::new();
-    let widths = column_widths_of(&state.display().columns, state.width());
-    for (column, width) in state.display().columns.iter().zip(widths) {
+    let widths = state.column_widths(state.width());
+    for (index, (column, width)) in state.display().columns.iter().zip(widths).enumerate() {
         if column.button.is_some() {
             // A Row_Button_Column's heading is blank and never sorts.
-            cells.push(
+            cells.push(resizable_cell(
                 container(Space::new())
-                    .width(Length::Fixed(width))
+                    .width(Length::Fill)
                     .height(Length::Fill)
                     .padding(Padding::from([3.0, 0.0]))
                     .into(),
-            );
+                index,
+                width,
+                map,
+            ));
             continue;
         }
         let label = column
@@ -176,11 +183,11 @@ fn header<'a, M: Clone + 'a>(
                 col(ctx, ColorToken::TextMuted),
             )
         });
-        let end_aligned = column.align == view_model::template::ColumnAlign::End;
-        let parts: Vec<Element<'a, M>> = match (arrow, end_aligned) {
-            (Some(arrow), true) => vec![arrow, label],
-            (Some(arrow), false) => vec![label, arrow],
-            (None, _) => vec![label],
+        // The heading follows the plugin's alignment for the column, so a
+        // centred column has a centred heading and Name stays left.
+        let parts: Vec<Element<'a, M>> = match arrow {
+            Some(arrow) => vec![label, arrow],
+            None => vec![label],
         };
         let content = row(parts).spacing(4).align_y(Alignment::Center);
         let field = column.field.clone();
@@ -195,25 +202,67 @@ fn header<'a, M: Clone + 'a>(
         .padding(Padding::from([0.0, CELL_PAD]))
         .style(crate::theme::toolbar_button(ctx.palette, false))
         .on_press((map)(TemplateMessage::HeaderClicked(field)));
-        cells.push(
+        cells.push(resizable_cell(
             container(button)
-                .width(Length::Fixed(width))
+                .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(Padding::from([3.0, 0.0]))
                 .into(),
-        );
+            index,
+            width,
+            map,
+        ));
     }
+    // The pointer's x is relative to this row, so the divider drag can size
+    // the column from the header's own origin.
+    // The listener spans the whole view width, not just the columns, so a
+    // drag can cross the table's edge (shrinking or growing the last column).
+    let cells = mouse_area(
+        container(
+            row(cells)
+                .height(Length::Fixed((row_height - 1.0).max(0.0)))
+                .spacing(0),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed((row_height - 1.0).max(0.0)))
+        .align_x(Alignment::Start),
+    )
+    .on_move(move |point| (map)(TemplateMessage::ColumnResizeMoved(point.x)))
+    .on_release((map)(TemplateMessage::ColumnResizeEnded));
     // The hairline is part of the header's fixed height, so the body below
     // still starts exactly one row down.
     column![
-        row(cells)
-            .height(Length::Fixed((row_height - 1.0).max(0.0)))
-            .spacing(0),
+        cells,
         iced::widget::rule::horizontal(1.0).style(crate::theme::separator(ctx.palette)),
     ]
     .width(Length::Fill)
     .height(Length::Fixed(row_height))
     .into()
+}
+
+/// Wraps one header cell with its right-edge resize handle. The handle is an
+/// overlay, so it never widens the column it resizes.
+fn resizable_cell<'a, M: Clone + 'a>(
+    cell: Element<'a, M>,
+    index: usize,
+    width: f32,
+    map: &'a dyn Fn(TemplateMessage) -> M,
+) -> Element<'a, M> {
+    let handle = mouse_area(
+        container(Space::new())
+            .width(Length::Fixed(COLUMN_HANDLE))
+            .height(Length::Fill),
+    )
+    .on_press((map)(TemplateMessage::ColumnResizeStarted(index)))
+    .interaction(mouse::Interaction::ResizingHorizontally);
+    let overlay = container(handle)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::End);
+    container(stack(vec![cell, overlay.into()]))
+        .width(Length::Fixed(width))
+        .height(Length::Fill)
+        .into()
 }
 
 fn body<'a, M: Clone + 'a>(
@@ -227,7 +276,7 @@ fn body<'a, M: Clone + 'a>(
     let order = state.display();
     let layout = state.bands();
     let range = visible_range(state.scroll_request().1, state.viewport(), layout);
-    let widths = column_widths_of(&order.columns, state.width());
+    let widths = state.column_widths(state.width());
     // Where a table row ends; a grid or cards has no row extent.
     let row_extent = if node.grid.is_some() || node.cards.is_some() {
         f32::INFINITY
@@ -498,12 +547,13 @@ fn name_cell<'a, M: Clone + 'a>(
     } else if tree {
         parts.push(Space::new().width(Length::Fixed(16.0)).into());
     }
-    let icon = icon_for(entry.kind, &entry.ext, chevron == Chevron::Expanded);
-    parts.push(icon_element(
-        icon,
-        ctx,
-        entry_icon_color(entry, ctx, selected),
-    ));
+    let color = entry_icon_color(entry, ctx, selected);
+    if let Some(icon) = entry.icon.as_ref() {
+        parts.push(view_icon_svg(ctx, icon, 16.0, color));
+    } else {
+        let icon = icon_for(entry.kind, &entry.ext, chevron == Chevron::Expanded);
+        parts.push(icon_element(icon, ctx, color));
+    }
     parts.push(
         text(entry.name.clone())
             .size(px(ctx, TextSize::Md))
@@ -709,27 +759,30 @@ fn grid_tile<'a, M: Clone + 'a>(
         CellContent::Badges(items) => items.join(", "),
     };
     // An image entry shows its thumbnail, or the image icon in the same square
-    // until the Shell has decoded it (Requirement 35.5).
-    let picture: Element<'a, M> = if icon.base == IconName::Image {
-        container(crate::template::thumbs::image_slot(
+    // until the Shell has decoded it (Requirement 35.5). Every tile reserves
+    // that square, so text and log tiles line up with image tiles instead of
+    // sitting higher.
+    let slot = crate::template::band::card_image_px(grid.tile) as f32;
+    let color = entry_icon_color(entry, ctx, selected);
+    let content: Element<'a, M> = if let Some(custom) = entry.icon.as_ref() {
+        view_icon_svg(ctx, custom, icon_size, color)
+    } else if icon.base == IconName::Image {
+        crate::template::thumbs::image_slot(
             Some(&entry.id),
             IconName::Image,
-            crate::template::band::card_image_px(grid.tile) as u16,
+            slot as u16,
             ctx,
-            entry_icon_color(entry, ctx, selected),
-        ))
-        .center_x(Length::Fill)
-        .into()
+            color,
+        )
     } else {
-        container(icon_svg(
-            ctx,
-            icon.base,
-            icon_size,
-            entry_icon_color(entry, ctx, selected),
-        ))
-        .center_x(Length::Fill)
-        .into()
+        icon_svg(ctx, icon.base, icon_size, color)
     };
+    let picture: Element<'a, M> = container(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(slot))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into();
     let mut parts: Vec<Element<'a, M>> = vec![
         picture,
         text(title)
@@ -838,6 +891,24 @@ fn icon_svg<'a, M: Clone + 'a>(
         .into()
 }
 
+fn view_icon_svg<'a, M: Clone + 'a>(
+    ctx: &RenderCtx<'a>,
+    icon: &view_model::icon::ViewIcon,
+    size: f32,
+    color: Color,
+) -> Element<'a, M> {
+    match icon {
+        view_model::icon::ViewIcon::Host(name) => icon_svg(ctx, *name, size, color),
+        view_model::icon::ViewIcon::Asset { bytes, .. } => svg(
+            iced::widget::svg::Handle::from_memory(bytes.to_vec()),
+        )
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_, _| SvgStyle { color: Some(color) })
+        .into(),
+    }
+}
+
 /// A row's or tile's highlight: the selection as a rounded fill, and the
 /// keyboard focus as a thin accent edge on the same rounded shape.
 fn row_style<'a>(
@@ -879,6 +950,7 @@ fn px(ctx: &RenderCtx<'_>, size: TextSize) -> f32 {
 fn alignment(align: view_model::template::ColumnAlign) -> Alignment {
     match align {
         view_model::template::ColumnAlign::Start => Alignment::Start,
+        view_model::template::ColumnAlign::Center => Alignment::Center,
         view_model::template::ColumnAlign::End => Alignment::End,
     }
 }
@@ -888,7 +960,7 @@ pub fn tone_color(palette: view_model::palette::Palette, tone: view_model::token
     crate::theme::color(palette.get(tone.color()))
 }
 
-fn field_label(field: &FieldRef) -> String {
+pub(crate) fn field_label(field: &FieldRef) -> String {
     match field {
         FieldRef::Name => "Name".to_owned(),
         FieldRef::Size => "Size".to_owned(),
@@ -921,6 +993,7 @@ struct ViewState {
     applied_epoch: Option<u64>,
     width: f32,
     height: f32,
+    token: u64,
 }
 
 struct TemplateView<'a, M> {
@@ -971,6 +1044,16 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for TemplateView<'_, M> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        // A recreated template state starts with no viewport. The widget may
+        // have kept its old size, so clear it and make the next redraw report
+        // the real viewport; otherwise the body renders only the ten-row
+        // fallback and looks half empty.
+        let view = tree.state.downcast_mut::<ViewState>();
+        if view.token != self.state.token() {
+            view.token = self.state.token();
+            view.width = 0.0;
+            view.height = 0.0;
+        }
         tree.diff_children(&[self.content.as_widget()]);
     }
 
@@ -1294,12 +1377,6 @@ impl<M> BandBody<'_, M> {
             self.tile_width,
         )
     }
-}
-
-/// The pixel widths of a template's columns in a view `available` px wide.
-fn column_widths_of(columns: &[view_model::template::ColumnSpec], available: f32) -> Vec<f32> {
-    let weights: Vec<u16> = columns.iter().map(|column| column.width.get()).collect();
-    crate::template::geometry::column_widths(&weights, available)
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for BandBody<'_, M> {

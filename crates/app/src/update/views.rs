@@ -89,6 +89,9 @@ pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) 
             _ => {}
         }
     }
+    if let Some(address) = state.pending_view_restore.take() {
+        commands.extend(choose_address(state, &address));
+    }
     commands.extend(diagnostics::refresh(state));
     commands
 }
@@ -98,6 +101,21 @@ pub fn handle_location_events(state: &mut AppState, events: Vec<LocationEvent>) 
 fn view_chosen(state: &mut AppState, choice: HostChoice) -> Vec<Command> {
     state.active_view = choice.active.clone();
     state.offered = choice.offered.clone();
+
+    // The host picked its best view; if this folder (or an ancestor) has a
+    // remembered one, switch after this event batch, not before the offered
+    // list exists and not inside the batch where later renders could win.
+    if let Some(path) = state.location.as_ref()
+        && let Some(saved) = saved_view(state, path)
+        && let Some(address) = state
+            .offered
+            .iter()
+            .find(|offered| offered.address.as_str() == saved)
+            .map(|offered| offered.address.clone())
+        && state.active_view.as_ref() != Some(&address)
+    {
+        state.pending_view_restore = Some(address);
+    }
 
     if state.offered.is_empty() {
         state.view_area.set_view(ActiveView::NoViews {
@@ -120,7 +138,54 @@ pub fn switch_view(state: &mut AppState, id: &ViewChoiceId) -> Vec<Command> {
     else {
         return Vec::new();
     };
+    let mut commands = choose_address(state, &address);
+    // A view the person chose is remembered for this folder, so it survives a
+    // restart and applies to its subfolders until they choose their own.
+    if state.active_view.as_ref() == Some(&address) {
+        if let Some(path) = state.location.as_ref() {
+            state
+                .settings
+                .folder_views
+                .insert(format!("{path}"), address.as_str().to_owned());
+        }
+        commands.extend(crate::update::settings::store_if_changed(state));
+    }
+    commands
+}
+
+/// Applies the view remembered for the open folder (or its nearest ancestor
+/// with one) once the host has offered its views.
+pub fn restore_for_location(state: &mut AppState) -> Vec<Command> {
+    let Some(path) = state.location.clone() else {
+        return Vec::new();
+    };
+    let Some(saved) = saved_view(state, &path) else {
+        return Vec::new();
+    };
+    let Some(address) = state
+        .offered
+        .iter()
+        .find(|offered| offered.address.as_str() == saved)
+        .map(|offered| offered.address.clone())
+    else {
+        return Vec::new();
+    };
+    if state.active_view.as_ref() == Some(&address) {
+        return Vec::new();
+    }
     choose_address(state, &address)
+}
+
+/// The nearest remembered view for `path`, walking up to the root.
+fn saved_view(state: &AppState, path: &engine_core::VfsPath) -> Option<String> {
+    let mut current = Some(path.clone());
+    while let Some(path) = current {
+        if let Some(view) = state.settings.folder_views.get(&format!("{path}")) {
+            return Some(view.clone());
+        }
+        current = path.parent();
+    }
+    None
 }
 
 /// Activates `address` on the host and re-sends the switcher's rows with it
@@ -144,8 +209,32 @@ pub(crate) fn choose_address(state: &mut AppState, address: &ViewAddress) -> Vec
         None => return Vec::new(),
     };
 
-    if was_active && events.is_empty() {
-        return Vec::new();
+    if events.is_empty() {
+        let missing = state.template.is_none();
+        if was_active && !missing {
+            return Vec::new();
+        }
+        if missing {
+            // The host is already on this view, so choosing it again does
+            // nothing; start a fresh instance so a Template_State comes back.
+            state.active_view = Some(address.clone());
+            state.active_instance = None;
+            discard_template(state);
+            state.view_area.set_view(ActiveView::Ready);
+            let mut commands = crate::update::scrape::clear(state);
+            let restarted = state
+                .plugin
+                .as_mut()
+                .map(plugin_host::Runtime::restart_active_view)
+                .unwrap_or_default();
+            commands.extend(handle_location_events(state, restarted));
+            commands.extend(send_views(state));
+            return commands;
+        }
+        // The host already has this view and the template belongs to it. Only
+        // the switcher's check needs syncing.
+        state.active_view = Some(address.clone());
+        return send_views(state);
     }
 
     state.active_view = Some(address.clone());
@@ -179,13 +268,10 @@ fn finish_save(state: &mut AppState, plugin: &str, loaded: bool) -> Vec<Command>
     let Some(id) = plugin_host::manifest::PluginId::parse(plugin) else {
         return Vec::new();
     };
-    // The saved copy takes the place of the built-in plugin it was forked from.
-    let shadowed = crate::assistant::project::shadowed_plugins(state);
     let Some(runtime) = state.plugin.as_mut() else {
         return Vec::new();
     };
     let mut events = runtime.finish_draft(&id).unwrap_or_default();
-    events.extend(runtime.set_shadowed(shadowed));
     if let Some(view) = finishing.view
         && let Ok(chosen) = runtime.choose_view(&view)
     {
@@ -221,19 +307,36 @@ fn choice_rows(state: &AppState, active: Option<&ViewAddress>) -> Vec<ViewChoice
         .as_ref()
         .map(plugin_host::Runtime::views)
         .unwrap_or_default();
+    let plugins = state
+        .plugin
+        .as_ref()
+        .map(plugin_host::Runtime::plugins)
+        .unwrap_or_default();
 
     state
         .offered
         .iter()
         .map(|offered| {
             let info = views.iter().find(|info| info.address == offered.address);
+            let plugin = offered.address.plugin().as_str().to_owned();
+            let owner = plugins.iter().find(|owner| owner.id.as_str() == plugin);
             ViewChoice {
                 id: ViewChoiceId::new(offered.address.as_str()),
+                plugin,
+                plugin_name: owner
+                    .map_or_else(|| offered.address.plugin().as_str().to_owned(), |owner| {
+                        owner.manifest.name().to_owned()
+                    }),
+                plugin_description: owner
+                    .and_then(|owner| owner.manifest.description().map(str::to_owned)),
                 title: info.map_or_else(
                     || offered.address.as_str().to_owned(),
                     |info| info.title.clone(),
                 ),
-                icon: info.map_or(IconName::Folder, |info| info.icon),
+                icon: info.map_or_else(
+                    || view_model::icon::ViewIcon::Host(IconName::Folder),
+                    |info| info.icon.clone(),
+                ),
                 active: active == Some(&offered.address),
                 draft: info.is_some_and(|info| info.draft),
             }
@@ -330,9 +433,12 @@ fn template_definition(
     let Some(mut config) = first_template(definition) else {
         return Vec::new();
     };
+    let icons = view_host::template::template_icons(definition).to_vec();
+    state.store.set_icons(&icons);
     config.now_ms = crate::command::now_millis();
     config.scraping = state.frame.scrape.is_some();
-    let metrics = TemplateMetrics::for_config(state.frame.settings.density, &config);
+    let mut metrics = TemplateMetrics::for_config(state.frame.settings.density, &config);
+    metrics.font_scale = u16::from(state.frame.settings.font_scale.percent());
 
     let mut commands = if same_instance && state.template.is_some() {
         let outputs = {
@@ -351,6 +457,12 @@ fn template_definition(
         }
         Vec::new()
     };
+    // Column widths the person dragged are stored with the settings; apply
+    // them to the fresh or kept template.
+    if let Some(template) = state.template.as_mut() {
+        template.set_column_widths(state.settings.column_widths.clone());
+        template.set_icons(icons);
+    }
     // A template that starts or stops reading `child_count` (a view switch, a
     // draft reload, a Save) must start or stop the counting. Counting is
     // otherwise decided only when the store is rebuilt, so a view that asked
@@ -362,6 +474,14 @@ fn template_definition(
     if wanted != state.child_counts.is_wanted() {
         commands.extend(crate::update::folder::refresh_current(state));
     }
+    // The same for a view that starts or stops showing folder sizes.
+    let sizes_wanted = state
+        .template
+        .as_ref()
+        .is_some_and(TemplateState::reads_folder_size);
+    if sizes_wanted != state.folder_sizes.is_wanted() {
+        commands.extend(crate::update::folder::refresh_current(state));
+    }
     commands
 }
 
@@ -371,6 +491,7 @@ pub fn template_message(state: &mut AppState, message: TemplateMessage) -> Vec<C
         return row_button(state, column, &entry);
     }
     let captures_input = state.frame.captures_input();
+    let resized = matches!(message, TemplateMessage::ColumnResizeEnded);
     let outputs = {
         let Some(template) = state.template.as_mut() else {
             return Vec::new();
@@ -378,6 +499,12 @@ pub fn template_message(state: &mut AppState, message: TemplateMessage) -> Vec<C
         template.update(message, &state.store, &state.selection, captures_input)
     };
     let mut commands = apply_template_outputs(state, outputs);
+    if resized {
+        if let Some(template) = state.template.as_ref() {
+            state.settings.column_widths = template.column_widths_override().clone();
+        }
+        commands.extend(crate::update::settings::store_if_changed(state));
+    }
     commands.extend(crate::thumbs::refresh(state));
     commands
 }

@@ -25,8 +25,12 @@ pub(super) const RULE_LIMIT: usize = crate::limits::VIEW_RULES_PER_COLUMN;
 pub(super) const ONE_OF_LIMIT: usize = crate::limits::VIEW_ONE_OF_VALUES;
 /// The most bytes one rule's effect text may hold.
 pub(super) const RULE_TEXT_BYTES: usize = 64;
+/// How deeply `all`, `any` and `not` may nest.
+const MAX_CONDITION_DEPTH: usize = 8;
+/// The most tests one `all` or `any` may hold.
+const MAX_CONDITION_TERMS: usize = 16;
 
-const CONDITIONS: [&str; 10] = [
+const CONDITIONS: [&str; 13] = [
     "equals",
     "one_of",
     "lt",
@@ -37,6 +41,9 @@ const CONDITIONS: [&str; 10] = [
     "after_now",
     "empty",
     "contains",
+    "all",
+    "any",
+    "not",
 ];
 
 /// Reads the `format`, `decimals` and `currency` keys.
@@ -217,6 +224,7 @@ pub(super) fn rule_test<S: Source>(
     table: &S,
     path: &ElementPath,
     at: &str,
+    depth: usize,
 ) -> Result<Option<RuleTest>, Rejection> {
     let field = match raw_string(w, table, path, "field", &format!("{at}.field"))? {
         None => None,
@@ -233,7 +241,7 @@ pub(super) fn rule_test<S: Source>(
             }
         },
     };
-    match condition(w, table, path, at)? {
+    match condition(w, table, path, at, depth)? {
         Some(condition) => Ok(Some(RuleTest { field, condition })),
         None => Ok(None),
     }
@@ -400,7 +408,7 @@ fn parse_rule<S: Source>(
             }
         },
     };
-    let Some(condition) = condition(w, rule, path, at)? else {
+    let Some(condition) = condition(w, rule, path, at, 0)? else {
         return Ok(None);
     };
     let rule_effect = effect(w, rule, path, at)?;
@@ -419,7 +427,17 @@ fn condition<S: Source>(
     table: &S,
     path: &ElementPath,
     at: &str,
+    depth: usize,
 ) -> Result<Option<Condition>, Rejection> {
+    if depth > MAX_CONDITION_DEPTH {
+        w.warn(
+            path,
+            at,
+            WarningReason::RuleDropped,
+            Some("conditions nest too deeply".to_owned()),
+        );
+        return Ok(None);
+    }
     let mut found: Vec<&str> = Vec::new();
     for name in CONDITIONS {
         let value = table
@@ -541,6 +559,72 @@ fn condition<S: Source>(
                 return Ok(None);
             }
             Condition::Contains(String::from_utf8_lossy(&bytes).to_lowercase())
+        }
+        "all" | "any" => {
+            let Shape::Table(values) = value.shape() else {
+                w.warn(
+                    path,
+                    format!("{at}.{name}"),
+                    WarningReason::RuleDropped,
+                    Some(type_name(&value).to_owned()),
+                );
+                return Ok(None);
+            };
+            let keys = keys_of(&values).map_err(|error| Rejection::at(path, error))?;
+            let sequence = Sequence::from_keys(&keys);
+            if sequence.length == 0 {
+                w.warn(
+                    path,
+                    format!("{at}.{name}"),
+                    WarningReason::RuleDropped,
+                    None,
+                );
+                return Ok(None);
+            }
+            if sequence.length > MAX_CONDITION_TERMS {
+                w.warn(
+                    path,
+                    format!("{at}.{name}"),
+                    WarningReason::TooMany,
+                    Some(sequence.length.to_string()),
+                );
+            }
+            let mut tests = Vec::with_capacity(sequence.length.min(MAX_CONDITION_TERMS));
+            for index in 1..=sequence.length.min(MAX_CONDITION_TERMS) {
+                let item = values
+                    .index(index as i64)
+                    .map_err(|error| Rejection::at(path, error.0))?;
+                match rule_test(
+                    w,
+                    &item,
+                    path,
+                    &format!("{at}.{name}[{index}]"),
+                    depth + 1,
+                )? {
+                    Some(test) => tests.push(test),
+                    None => return Ok(None),
+                }
+            }
+            if name == "all" {
+                Condition::All(tests)
+            } else {
+                Condition::Any(tests)
+            }
+        }
+        "not" => {
+            let Shape::Table(inner) = value.shape() else {
+                w.warn(
+                    path,
+                    format!("{at}.not"),
+                    WarningReason::RuleDropped,
+                    Some(type_name(&value).to_owned()),
+                );
+                return Ok(None);
+            };
+            match rule_test(w, &inner, path, &format!("{at}.not"), depth + 1)? {
+                Some(test) => Condition::Not(Box::new(test)),
+                None => return Ok(None),
+            }
         }
         _ => return Ok(None),
     };
@@ -974,7 +1058,9 @@ fn summary_item<S: Source>(
         .map_err(|error| Rejection::at(path, error.0))?;
     let mut filter = match where_value.shape() {
         Shape::Nil => None,
-        Shape::Table(where_table) => rule_test(w, &where_table, path, &format!("{at}.where"))?,
+        Shape::Table(where_table) => {
+            rule_test(w, &where_table, path, &format!("{at}.where"), 0)?
+        }
         _ => {
             w.warn(
                 path,

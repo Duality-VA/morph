@@ -247,7 +247,9 @@ mod tests {
             attributes: None,
             fields: FieldSet::new(),
             child_count: None,
+            folder_size: None,
             file_names: HashMap::new(),
+            icon: None,
         }
     }
 
@@ -436,7 +438,9 @@ mod tests {
                     attributes: None,
                     fields,
                     child_count: None,
+                    folder_size: None,
                     file_names: HashMap::new(),
+                    icon: None,
                 }
             })
     }

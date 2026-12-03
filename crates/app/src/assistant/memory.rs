@@ -103,6 +103,55 @@ pub fn touches(changed: &Path, target: &Path) -> bool {
     changed.starts_with(target) || target.starts_with(changed)
 }
 
+/// API reference topics read in the current conversation.
+///
+/// The provider history is text only, so a topic read in one Turn would be
+/// gone in the next and the model would ask for it again. Keeping the last few
+/// topics in the context stops that loop without putting all of the reference
+/// into every request.
+#[derive(Debug, Default)]
+pub struct ReferenceMemory {
+    conversation: Option<view_model::assistant::ConversationId>,
+    topics: Vec<(String, String)>,
+    bytes: usize,
+}
+
+/// The most reference text kept for one conversation.
+pub const MAX_REFERENCE_BYTES: usize = 24 * 1024;
+
+impl ReferenceMemory {
+    /// Starts a new cache when `conversation` differs from the kept one.
+    pub fn enter(&mut self, conversation: view_model::assistant::ConversationId) {
+        if self.conversation != Some(conversation) {
+            self.conversation = Some(conversation);
+            self.topics.clear();
+            self.bytes = 0;
+        }
+    }
+
+    /// Keeps `text` under `topic`, replacing an older copy.
+    pub fn record(&mut self, topic: String, text: String) {
+        if text.len() > MAX_REFERENCE_BYTES {
+            return;
+        }
+        if let Some(index) = self.topics.iter().position(|(kept, _)| *kept == topic) {
+            let (_, old) = self.topics.remove(index);
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        while self.bytes + text.len() > MAX_REFERENCE_BYTES && !self.topics.is_empty() {
+            let (_, old) = self.topics.remove(0);
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        self.bytes += text.len();
+        self.topics.push((topic, text));
+    }
+
+    /// The topics, oldest first.
+    pub fn topics(&self) -> &[(String, String)] {
+        &self.topics
+    }
+}
+
 /// `text` cut to about `limit` bytes on a line boundary, keeping its first
 /// lines, which carry the totals, and saying how many lines it left out.
 pub fn shorten(text: &str, limit: usize) -> String {

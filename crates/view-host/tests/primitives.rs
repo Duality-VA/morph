@@ -80,6 +80,7 @@ fn every_primitive() -> ViewNode {
         ViewNode::Spacer { grow: false },
         ViewNode::Divider,
         ViewNode::Icon {
+            asset: None,
             name: view_model::icon::IconName::Star,
             tone: Tone::Warning,
             size: TextSize::Md,
@@ -372,6 +373,7 @@ fn icons_progress_dividers_and_spacers_take_layout_space() {
     let decorated = column(vec![
         text("Top", Tone::Default),
         ViewNode::Icon {
+            asset: None,
             name: view_model::icon::IconName::Star,
             tone: Tone::Warning,
             size: TextSize::Xl,

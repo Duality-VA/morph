@@ -460,6 +460,7 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 3. THE Shell SHALL compute Child_Counts for at most 4 folders at a time, visible rows first, and SHALL cache each count by entry id and modified time until the Location_Session ends.
 4. WHEN a watch event changes a folder entry, THE Shell SHALL discard that folder's cached Child_Count.
 5. THE `size` column SHALL accept `folders = "count"`, which shows the Child_Count with the `count` format in a folder's cell (for example `12 items`), so that the common request "the size column should show item counts for folders" needs one property.
+6. THE `size` column SHALL accept `folders = "size"`, which shows the folder's recursive size in bytes (for example `12.3 MB`), measured lazily by the Shell with visible rows first, cached by the folder's modified time, and shown as `≥ 12.3 MB` when the walk stops at its entry limit.
 6. THE Lua namespace `fs` SHALL add `fs.count(dir_id, { max = n })`, available in `update` and `scrape.run`, which returns the folder's visible entry count up to `max` (at most 10,000) and whether the count was cut, with the id scope, link refusal and time budget of `fs.list`.
 7. WHILE a Child_Count is not yet known, THE cell SHALL show nothing, as a missing scraped value does (view.md §6.1).
 
@@ -677,7 +678,7 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 #### Acceptance Criteria
 
 1. THE Repository SHALL enable the `image-without-codecs` feature of the workspace `iced` 0.14 dependency, in place of the `image` feature that `.kiro/steering/tech.md` defers to V-019, so that only the decoders of criterion 2 are compiled, and SHALL update `tech.md` in the same change to say that MOR-27 pulls it in.
-2. THE Shell SHALL decode images with the `image` crate at the version checked on crates.io when the change is made (0.25.10 on 2026-12-01), with only the png, jpeg, gif, webp, bmp and tiff decoders enabled (proposed default PD-20).
+2. THE Shell SHALL decode images with the `image` crate at the version checked on crates.io when the change is made (0.25.10 on 2026-12-01), with only the png, jpeg, gif, webp, bmp, tiff and ico decoders enabled (proposed default PD-20). SVG files are not decoded: the Shell reads their bounded bytes and the template draws them as vector art.
 3. THE `view-host` crate SHALL receive decoded RGBA pixels and SHALL make no filesystem call and decode no file.
 
 ### Requirement 35: [F6] Thumbnail pipeline
@@ -689,10 +690,11 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 1. THE Shell SHALL read an image file through the Engine and decode and scale it to at most 256 px on its longer side on a blocking thread of the Async_Runtime, never on the UI_Thread.
 2. THE Shell SHALL refuse to decode a file larger than 20 MiB or an image whose header declares more than 40 megapixels (proposed default PD-21), and SHALL show the entry icon instead.
 3. THE Thumbnail_Cache SHALL hold at most 64 MiB of decoded pixels (proposed default PD-21), evict the least recently drawn thumbnail first, and key each thumbnail by entry id, size and modified time.
-4. THE Shell SHALL decode at most 2 images at a time, visible tiles first, and SHALL cancel queued decodes for entries that leave the Location.
+4. THE Shell SHALL decode at most 4 images at a time, only for visible tiles, and SHALL cancel queued decodes for entries that leave the Location. It SHALL persist decoded thumbnails under the data directory keyed by entry id, size and modified time, so a restart reuses them.
 5. WHILE a thumbnail is not decoded, THE template SHALL draw the entry icon in its place.
 6. IF a decode fails, THEN THE Shell SHALL draw the entry icon and record nothing in the plugin diagnostics, because a broken image is not a plugin error.
 7. THE grid template SHALL use the Thumbnail_Cache for image entries, which implements the thumbnail Should of view.md §6.4.
+8. THE Shell SHALL read an SVG file of at most 20 MiB through the Engine and hand its bytes to the template, which draws it at the image slot's size; bytes that do not look like SVG SHALL fail to the entry icon like a broken decode.
 
 ### Requirement 36: [F6] Image primitive
 
@@ -916,7 +918,7 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 | PD-17 | `doc.parse_date` accepts `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]`, `DD.MM.YYYY`, `MM/DD/YYYY` | 28.5 | The forms common in invoices and CSV exports; ambiguous forms beyond these return nil |
 | PD-18 | At most 2 `doc.read` calls per scraped entry | 28.8 | A folder scraper reads one data file and one descriptor |
 | PD-19 | Reader limits: 20 MiB input, 2 s, 256 KiB output, 64 MiB inflated, 10,000 archive members | 30 | Matches the thumbnail input bound of view.md §6.4 and stops zip bombs |
-| PD-20 | Image decoders: png, jpeg, gif, webp, bmp, tiff | 34.2 | The formats of view.md §6.5's `image` icon row that the `image` crate decodes |
+| PD-20 | Image decoders: png, jpeg, gif, webp, bmp, tiff, ico; SVG drawn as vector | 34.2 | The formats of view.md §6.5's `image` icon row that the `image` crate decodes, plus SVG which needs no codec |
 | PD-21 | Thumbnails: 20 MiB input, 40 megapixels, 256 px, 64 MiB cache, 2 decodes at a time; `ui.image` sizes 64, 128, 256 px | 35, 36 | view.md §6.4 bounds plus a decompression-bomb guard |
 | PD-22 | Uri_Allowlist `steam`, `http`, `https`; confirmation on the first use per plugin and scheme per session | 37 | The agreed schemes; a plugin cannot open a link the user has not seen once |
 | PD-23 | Dirty_Cap 2,000 tracked files, beyond which Dirty shows `?` | 48.6, 48.7 | Keeps the per-entry scrape budget safe on a large repository without ever reporting a false clean |
@@ -931,7 +933,7 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 
 ## Amendments from the first run with real prompts (2026-12-02)
 
-- **A saved fork replaces its source.** While a plugin forked from a Bundled plugin is saved and loaded, the switcher offers its views and not the Bundled plugin's. The Bundled plugin stays installed and listed, and its views return when the copy is removed. Before the first Save both sets show, and the draft's views carry the `Draft` mark.
+- **A saved fork is its own plugin.** A fork always gets a new id, and saving it installs it in Your plugins without hiding or replacing the Bundled source. Both plugins stay listed, and the switcher offers both sets of views; the copy's draft views carry the `Draft` mark until Save.
 - **Save keeps the view.** The draft stays on screen until the Saved_Plugin has loaded, then the host ends the draft and shows the view the user was on. The user never has to switch views to see a saved change.
 - **A draft updates live.** Every Edit_Tool reload shows in the view area, including for a plugin that exists only as a draft. A Preview_Worker never changes a plugin's status, views or exit state.
 - **A view that reads `child_count` starts the counting.** Choosing a view, reloading a draft and saving each re-check whether the active template needs folder counts.

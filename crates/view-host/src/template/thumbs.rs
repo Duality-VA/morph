@@ -39,14 +39,21 @@ pub fn image_slot<'a, M: Clone + 'a>(
     color: Color,
 ) -> Element<'a, M> {
     let side = f32::from(px);
-    let handle = id.and_then(|id| ctx.thumbs.get(id, bucket_for(px)));
-    let content: Element<'a, M> = match handle {
-        Some(handle) => image(handle.clone())
+    let bucket = bucket_for(px);
+    let handle = id.and_then(|id| ctx.thumbs.get(id, bucket));
+    let svg_handle = id.and_then(|id| ctx.thumbs.get_svg(id, bucket));
+    let content: Element<'a, M> = match (svg_handle, handle) {
+        // An SVG file is drawn as vector art at the slot size.
+        (Some(svg_handle), _) => svg(svg_handle.clone())
+            .width(Length::Fixed(side))
+            .height(Length::Fixed(side))
+            .into(),
+        (None, Some(handle)) => image(handle.clone())
             .content_fit(ContentFit::Contain)
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))
             .into(),
-        None => svg(ctx.assets.icon_handle(icon))
+        (None, None) => svg(ctx.assets.icon_handle(icon))
             .width(Length::Fixed(side * ICON_SHARE))
             .height(Length::Fixed(side * ICON_SHARE))
             .style(move |_, _| iced::widget::svg::Style { color: Some(color) })

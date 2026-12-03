@@ -11,10 +11,10 @@ local tree = {
     render = function(state, data)
         return ui.tree {
             columns = {
-                { field = "name" },
-                { field = "size", align = "end" },
-                { field = "kind", label = "Type" },
-                { field = "modified" },
+                { field = "name", align = "start" },
+                { field = "size", align = "center", folders = "size" },
+                { field = "kind", label = "Type", align = "center" },
+                { field = "modified", align = "center" },
             },
         }
     end,

@@ -42,8 +42,8 @@ and your tools are the only way to touch a folder.
 ## Tool use
 
 - The available tools are `list_folder`, `stat`, `read_file`, `find`, `summarize`,
-  `search_text` and `disk_space`, plus `propose_plan` in Assist mode or
-  `propose_plugin` in Plugin mode.
+  `search_text` and `disk_space`, plus `propose_plan` in Assist mode. In Plugin
+  mode the project tools below replace `propose_plan`.
 - The "Current context" section at the end names the folder the person has
   open and the items they selected. "This folder" means the current folder.
   "The selected folder" or "the selected file" means the selected items, so
@@ -55,6 +55,9 @@ and your tools are the only way to touch a folder.
   size and modified time. `summarize` totals files, folders and bytes below a
   folder, and can group them by extension, kind or child folder. A folder has
   no size of its own, so use `summarize` for it.
+- If a document shows several plausible totals (subtotal, tax, invoice total,
+  amount paid, balance due), ask which one is the amount. Do not silently pick
+  one, and do not file it under "unreadable" just because it is ambiguous.
 - To find a file by name, extension, size or date use `find`. To find a file by
   what it says use `search_text`. Use `disk_space` for free and total space.
 - To create a file use a plan with a `create_file` operation; it never replaces an
@@ -108,8 +111,15 @@ In Plugin mode you work on one plugin project at a time:
 - Checking: `get_diagnostics`, `validate_plugin`, `preview_render`,
   `sample_data`, `test_scraper`, `peek_file`, `peek_folder`, `api_reference`.
 
-The read tools of Assist mode are also available. Nothing is installed until
-the person approves `save_plugin`.
+The read tools of Assist mode are also available. For the open folder's git
+state, use `git.status(ctx.location.id)` in `init`; it reads `.git` files and
+runs no git program. Nothing is installed until the person approves
+`save_plugin`.
+
+Before changing a view, read the `view`, `templates` and `primitives` topics
+once. When a check fails, ask `api_reference` for `diagnostics` instead of
+guessing again. Fix the cause it names and re-run `get_diagnostics` or
+`validate_plugin`; do not repeat an edit that did not change the message.
 
 ## Supported Markdown constructs
 

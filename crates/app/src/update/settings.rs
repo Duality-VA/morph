@@ -116,7 +116,7 @@ fn damaged(path: &Path) -> PathBuf {
 
 /// Answers one `SettingsLoaded` reply (Requirements 23.3, 23.4, 23.5).
 pub fn loaded(state: &mut AppState, outcome: LoadOutcome) -> Vec<Command> {
-    match outcome {
+    let mut commands = match outcome {
         LoadOutcome::Missing => apply(state, Settings::default()),
         LoadOutcome::Loaded(settings) => apply(state, settings),
         LoadOutcome::Damaged { message } => {
@@ -137,7 +137,21 @@ pub fn loaded(state: &mut AppState, outcome: LoadOutcome) -> Vec<Command> {
             ));
             commands
         }
+    };
+    // A monospaced family is for code, not the interface: fall back to Inter
+    // and correct the stored value.
+    if !crate::fonts::is_ui_family(&state.settings.font_family) {
+        state.settings.font_family = crate::fonts::DEFAULT.to_owned();
+        state.frame.settings.font_family = crate::fonts::DEFAULT;
+        commands.extend(store_if_changed(state));
     }
+    // The startup pre-read used the same file; this also covers a late or
+    // repaired load.
+    crate::fonts::apply(&state.settings.font_family);
+    // Settings may load after the first location opened; apply the remembered
+    // view now that the table exists.
+    commands.extend(crate::update::views::restore_for_location(state));
+    commands
 }
 
 /// Answers one `SettingsStored` reply (Requirement 23.7).
@@ -203,9 +217,11 @@ fn apply(state: &mut AppState, settings: Settings) -> Vec<Command> {
 pub fn after_frame_change(state: &mut AppState) -> Vec<Command> {
     let display: DisplaySettings = state.frame.settings;
     let mut next = Settings::from_display(&display, state.settings.show_hidden);
-    // A display change must not reset the assistant table or the open_with key.
+    // A display change must not reset the assistant table.
     next.assistant = state.settings.assistant.clone();
-    next.open_with = state.settings.open_with.clone();
+    let previous_font = state.settings.font_family.clone();
+    next.column_widths = state.settings.column_widths.clone();
+    next.folder_views = state.settings.folder_views.clone();
     // The session follows the switch: kept while it is on, dropped when off.
     if next.reopen_tabs {
         let (tabs, active) = crate::update::tabs::session(state);
@@ -213,11 +229,31 @@ pub fn after_frame_change(state: &mut AppState) -> Vec<Command> {
         next.active_tab = active;
     }
     state.settings = next;
+    if state.settings.font_family != previous_font {
+        crate::fonts::apply(&state.settings.font_family);
+    }
+    refresh_editor_role(state);
 
     if state.frame.sidebar_dragging {
         return Vec::new();
     }
     store_if_changed(state)
+}
+
+/// Re-resolves the editor role after the Settings screen changes it.
+fn refresh_editor_role(state: &mut AppState) {
+    state
+        .role_env
+        .update_setting(state.settings.open_with.editor.clone());
+    let role = view_model::action::Role::Editor;
+    match crate::open_with::resolve(role, state.role_env.as_ref()) {
+        Some(app) => {
+            state.resolved_roles.insert(role, app);
+        }
+        None => {
+            state.resolved_roles.remove(&role);
+        }
+    }
 }
 
 /// Stores the settings when the in-memory value differs from the stored one

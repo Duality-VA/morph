@@ -34,6 +34,7 @@ pub mod discovery;
 pub mod error;
 mod fmt_api;
 mod fs_api;
+mod git_api;
 mod hash_api;
 mod instance;
 pub mod limits;
@@ -152,6 +153,7 @@ pub const HOST_API_NAMES: &[&str] = &[
     "fmt.percent",
     "doc.read",
     "doc.parse_date",
+    "git.status",
     "hash.sha1",
     "hash.sha256",
     "hash.md5",

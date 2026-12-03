@@ -74,6 +74,7 @@ pub(crate) fn build(context: &SandboxContext) -> mlua::Result<Lua> {
     crate::fs_api::install(&lua, context)?;
     crate::doc_api::install(&lua, context)?;
     crate::hash_api::install(&lua, context)?;
+    crate::git_api::install(&lua)?;
     crate::zlib_api::install(&lua, context)?;
     install_require(&lua, context)?;
     install_error_handlers(&lua, context)?;

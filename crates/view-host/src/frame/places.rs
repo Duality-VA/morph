@@ -67,6 +67,8 @@ fn fallback_name(kind: PlaceKind) -> &'static str {
         PlaceKind::Drive => "Local Disk",
         PlaceKind::Removable => "Removable Disk",
         PlaceKind::Network => "Network Drive",
+        PlaceKind::QuickAccess(_) => "Folder",
+        PlaceKind::Trash => "Trash",
     }
 }
 /// The PLACES and DEVICES section indices, preserving engine order.
@@ -75,7 +77,10 @@ pub fn sections(places: &[Place]) -> (Vec<usize>, Vec<usize>) {
     let mut devices = Vec::new();
 
     for (index, place) in places.iter().enumerate() {
-        if place.kind == PlaceKind::Home {
+        if matches!(
+            place.kind,
+            PlaceKind::Home | PlaceKind::QuickAccess(_) | PlaceKind::Trash
+        ) {
             homes.push(index);
         } else {
             devices.push(index);

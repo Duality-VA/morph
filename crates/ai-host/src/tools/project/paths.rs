@@ -62,9 +62,10 @@ impl fmt::Display for PluginIdArg {
 }
 
 /// A plugin-relative path of the package shape (Requirement 3.1):
-/// `plugin.toml`, `init.lua`, `README.md` or `views/<name>.lua` with `<name>`
-/// in `[a-z0-9-]` of 1–64 characters. Absolute paths, `..`, `\` and every
-/// other form fail to decode with `Path not allowed in a plugin: <path>`.
+/// `plugin.toml`, `init.lua`, `README.md`, `views/<name>.lua` or
+/// `assets/<name>.svg` with `<name>` in `[a-z0-9-]` of 1–64 characters.
+/// Absolute paths, `..`, `\` and every other form fail to decode with
+/// `Path not allowed in a plugin: <path>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
 pub struct PluginPath(String);
@@ -122,13 +123,36 @@ fn allowed_path(path: &str) -> bool {
     if FIXED_PATHS.contains(&path) {
         return true;
     }
-    let Some(name) = path.strip_prefix("views/") else {
-        return false;
-    };
-    if name.contains('/') || name.contains('\\') || !name.ends_with(".lua") {
+    if let Some(name) = path.strip_prefix("views/") {
+        return one_level_stem(name, ".lua");
+    }
+    if let Some(name) = path.strip_prefix("assets/") {
+        return one_level_asset(name);
+    }
+    false
+}
+
+/// A single SVG name; icon packs often use `_` and extra dots.
+fn one_level_asset(name: &str) -> bool {
+    if name.contains('/') || name.contains('\\') || !name.ends_with(".svg") {
         return false;
     }
     let stem = &name[..name.len() - 4];
+    let count = stem.chars().count();
+    (1..=64).contains(&count)
+        && !stem.starts_with('.')
+        && !stem.contains("..")
+        && stem.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// A single file name with `suffix` and a `[a-z0-9-]` stem of 1–64 characters.
+fn one_level_stem(name: &str, suffix: &str) -> bool {
+    if name.contains('/') || name.contains('\\') || !name.ends_with(suffix) {
+        return false;
+    }
+    let stem = &name[..name.len() - suffix.len()];
     let count = stem.chars().count();
     (1..=64).contains(&count)
         && stem.chars().all(|character| {

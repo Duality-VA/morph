@@ -68,7 +68,8 @@ pub fn specs() -> Vec<ToolSpec> {
         spec::<args::WritePluginFileArgs>(
             "write_plugin_file",
             "Write one draft file. Prefer patch_plugin_file for an existing file; use this to add \
-             a new view or replace a whole small file. views/ is created when needed.",
+             a new view or `assets/<name>.svg`, or replace a whole small file. views/ and assets/ \
+             are created when needed.",
             Capability::EditDraft,
         ),
         spec::<args::PatchPluginFileArgs>(
@@ -137,8 +138,9 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec::<args::ApiReferenceArgs>(
             "api_reference",
-            "Return the API reference topic you need, such as templates, primitives, fs, scrape or \
-             examples. An unknown topic returns the topic list.",
+            "Return an API reference topic in about 4 KiB pages. Topics: package, manifest, view, \
+             diagnostics, ctx-data, templates, primitives, actions, fs, doc, git, scrape, fmt, \
+             budgets, examples. Follow a page's offset note for more; no section syntax.",
             Capability::EditDraft,
         ),
         spec::<args::SavePluginArgs>(

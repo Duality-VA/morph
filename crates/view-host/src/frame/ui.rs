@@ -3,7 +3,7 @@
 use std::fmt;
 
 use iced::event::{self, Event};
-use iced::font::{Family, Weight};
+use iced::font::Weight;
 use iced::keyboard::{self, Modifiers, key::Named};
 use iced::mouse;
 use iced::widget::container::Style as ContainerStyle;
@@ -41,7 +41,6 @@ pub(crate) const PATH_EDITOR_ID: &str = "morph.path-editor";
 pub(crate) const NO_FOCUS_ID: &str = "morph.no-focus";
 pub(crate) const CANCEL_OPERATION_ID: &str = "morph.cancel-operation";
 pub(crate) const BOLD: Font = Font {
-    family: Family::Name("Inter"),
     weight: Weight::Bold,
     ..Font::DEFAULT
 };
@@ -278,6 +277,9 @@ fn frame_content<'a, M: Clone + 'a>(
     if state.settings_window.is_some() {
         layers.push(crate::frame::settings_ui::layer(state, assets, palette).map(map.clone()));
     }
+    if state.popover == Some(Popover::ViewSwitcher) {
+        layers.push(view_switcher_modal(state, assets, palette).map(map.clone()));
+    }
     if state.context_menu.is_some() {
         layers.push(context_menu_layer(state, assets, palette).map(map));
     }
@@ -296,8 +298,6 @@ const MENU_ROW: f32 = 28.0;
 const MENU_SEPARATOR: f32 = 9.0;
 /// Height of the context menu's row of icon buttons.
 const MENU_BAR: f32 = 52.0;
-/// Width of the context menu.
-const MENU_WIDTH: f32 = 230.0;
 
 /// One line of the context menu.
 enum MenuLine {
@@ -647,8 +647,6 @@ fn menu_card<'a>(
     }
 }
 
-/// Width of the "New" submenu.
-const SUBMENU_WIDTH: f32 = 200.0;
 /// Space between the context menu and its submenu.
 const SUBMENU_GAP: f32 = 4.0;
 
@@ -656,6 +654,57 @@ const SUBMENU_GAP: f32 = 4.0;
 /// cards closes it, and the card opens at the pointer, flipped up or left
 /// when it would run off the window. The "New" submenu opens beside its row,
 /// on the left instead when there is no room on the right.
+/// The card width the menu's contents need: the widest row, plus padding, so
+/// labels never collide; the layer clamps it to the window.
+fn menu_width(state: &FrameState, lines: &[MenuLine]) -> f32 {
+    let pad = space(SpaceToken::Xs);
+    let icon = f32::from(metrics::POPOVER_ICON);
+    let gap = space(SpaceToken::Sm);
+    let label_px = px(state, TextSize::Sm);
+    let small_px = px(state, TextSize::Xs);
+    let row_width = |label: &str, shortcut: Option<&str>| {
+        icon + gap
+            + text_width(label, label_px)
+            + shortcut.map_or(0.0, |shortcut| gap + text_width(shortcut, small_px))
+    };
+    let mut widest: f32 = 0.0;
+    for line in lines {
+        let width = match line {
+            MenuLine::Item {
+                label, shortcut, ..
+            } => row_width(label, *shortcut),
+            MenuLine::Submenu { label, .. } => row_width(label, None) + gap + icon,
+            MenuLine::Separator => 0.0,
+            MenuLine::Bar(items) => {
+                let count = items
+                    .iter()
+                    .filter(|item| matches!(item, MenuLine::Item { .. }))
+                    .count()
+                    .max(1) as f32;
+                let per = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        MenuLine::Item { label, .. } => {
+                            Some(text_width(label, small_px).max(icon))
+                        }
+                        _ => None,
+                    })
+                    .fold(0.0_f32, f32::max);
+                per * count + 2.0 * (count - 1.0) + 2.0 * gap
+            }
+        };
+        widest = widest.max(width);
+    }
+    // Each row has its own `Sm` side padding inside the card's `Xs` padding.
+    (widest + 2.0 * pad + 2.0 * gap + 2.0).max(180.0)
+}
+
+/// `text`'s approximate width at `size` px, sharing the breadcrumbs' average
+/// glyph ratio.
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * 0.58 * size
+}
+
 fn context_menu_layer<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
@@ -677,9 +726,12 @@ fn context_menu_layer<'a>(
                 .take_while(|line| !matches!(line, MenuLine::Submenu { .. }))
                 .map(MenuLine::height)
                 .sum::<f32>();
+        let width = menu_width(state, &lines)
+            .min((size.width - 16.0).max(160.0))
+            .max(160.0);
         let (x, y) = (f32::from(menu.x), f32::from(menu.y));
-        let left = if x + MENU_WIDTH > size.width {
-            (x - MENU_WIDTH).max(0.0)
+        let left = if x + width > size.width {
+            (x - width).max(0.0)
         } else {
             x
         };
@@ -689,15 +741,7 @@ fn context_menu_layer<'a>(
             y
         };
 
-        let card = menu_card(
-            state,
-            assets,
-            palette,
-            lines,
-            MENU_WIDTH,
-            menu.new_open,
-            false,
-        );
+        let card = menu_card(state, assets, palette, lines, width, menu.new_open, false);
         let mut layers: Vec<Element<'a, FrameMessage>> = vec![
             mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .on_press(FrameMessage::ClosePopover)
@@ -710,12 +754,15 @@ fn context_menu_layer<'a>(
         if menu.new_open && !menu.on_entry {
             let sub_lines = new_lines(state);
             let sub_height = card_height(&sub_lines);
+            let sub_width = menu_width(state, &sub_lines)
+                .min((size.width - 16.0).max(160.0))
+                .max(160.0);
             // A small gap keeps the two cards' borders and shadows apart,
             // and the submenu's first row sits level with "New".
-            let sub_left = if left + MENU_WIDTH + SUBMENU_GAP + SUBMENU_WIDTH > size.width {
-                (left - SUBMENU_GAP - SUBMENU_WIDTH).max(0.0)
+            let sub_left = if left + width + SUBMENU_GAP + sub_width > size.width {
+                (left - SUBMENU_GAP - sub_width).max(0.0)
             } else {
-                left + MENU_WIDTH + SUBMENU_GAP
+                left + width + SUBMENU_GAP
             };
             let sub_top = (top + new_row_top - pad)
                 .min(size.height - sub_height)
@@ -726,7 +773,7 @@ fn context_menu_layer<'a>(
                     assets,
                     palette,
                     sub_lines,
-                    SUBMENU_WIDTH,
+                    sub_width,
                     false,
                     true,
                 ))
@@ -778,6 +825,25 @@ pub(crate) fn icon_element<'a>(
         .height(size)
         .style(move |_, _| SvgStyle { color: Some(color) })
         .into()
+}
+
+/// A view's icon: a host icon, or the SVG the plugin ships in `assets/`.
+pub(crate) fn view_icon_element<'a>(
+    assets: &'a Assets,
+    icon: view_model::icon::ViewIcon,
+    size: f32,
+    color: Color,
+) -> Element<'a, FrameMessage> {
+    match icon {
+        view_model::icon::ViewIcon::Host(name) => icon_element(assets, name, size, color),
+        view_model::icon::ViewIcon::Asset { bytes, .. } => {
+            svg(Handle::from_memory(bytes.to_vec()))
+                .width(size)
+                .height(size)
+                .style(move |_, _| SvgStyle { color: Some(color) })
+                .into()
+        }
+    }
 }
 
 /// The custom title bar that replaces the operating system's.
@@ -1218,20 +1284,8 @@ fn toolbar_control<'a>(
     .style(theme::tooltip(palette))
     .delay(crate::frame::metrics::TOOLTIP_DELAY)
     .into();
-    // The two menu controls carry their card, so it opens under them.
-    let card = match (control, state.popover) {
-        (ToolbarControl::ViewSwitcher, Some(Popover::ViewSwitcher)) => {
-            Some(view_switcher_card(state, assets, palette))
-        }
-        _ => return control_element,
-    };
-    crate::frame::dropdown::Dropdown::new(
-        control_element,
-        card,
-        FrameMessage::ClosePopover,
-        space(SpaceToken::Xs),
-    )
-    .into()
+    // The view switcher is a centred modal now, so the control is the anchor.
+    control_element
 }
 
 /// The breadcrumbs, or the address editor or search field in their place,
@@ -1815,6 +1869,17 @@ fn place_icon(kind: PlaceKind) -> IconName {
         PlaceKind::Filesystem | PlaceKind::Drive => IconName::Drive,
         PlaceKind::Removable => IconName::Removable,
         PlaceKind::Network => IconName::Network,
+        PlaceKind::QuickAccess(quick) => match quick {
+            crate::frame::state::QuickAccess::Desktop => IconName::Desktop,
+            crate::frame::state::QuickAccess::Documents => IconName::Document,
+            crate::frame::state::QuickAccess::Downloads => IconName::Download,
+            crate::frame::state::QuickAccess::Music => IconName::Audio,
+            crate::frame::state::QuickAccess::Pictures => IconName::Image,
+            crate::frame::state::QuickAccess::Videos => IconName::Video,
+            crate::frame::state::QuickAccess::Public
+            | crate::frame::state::QuickAccess::Templates => IconName::Folder,
+        },
+        PlaceKind::Trash => IconName::Trash,
     }
 }
 
@@ -1858,7 +1923,7 @@ fn status_view<'a>(
         state,
         assets,
         palette,
-        IconName::Settings,
+        view_model::icon::ViewIcon::Host(IconName::Settings),
         toolbar::tooltip(ToolbarControl::Settings),
         state.settings_window.is_some(),
         FrameMessage::Toolbar(ToolbarControl::Settings),
@@ -1976,7 +2041,7 @@ fn status_view<'a>(
             .views
             .iter()
             .find(|view| view.active)
-            .map_or(IconName::Views, |view| view.icon);
+            .map_or_else(Default::default, |view| view.icon.clone());
         corner.push(status_menu_button(
             state,
             assets,
@@ -1992,7 +2057,7 @@ fn status_view<'a>(
         state,
         assets,
         palette,
-        IconName::Assistant,
+        view_model::icon::ViewIcon::Host(IconName::Assistant),
         toolbar::assistant_tooltip(),
         toolbar::assistant_active(state),
         FrameMessage::Assistant(crate::frame::assistant::message::PanelMessage::Toggle),
@@ -2025,7 +2090,7 @@ fn status_icon_button<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
-    icon: IconName,
+    icon: view_model::icon::ViewIcon,
     tip: String,
     active: bool,
     on_press: FrameMessage,
@@ -2036,7 +2101,7 @@ fn status_icon_button<'a>(
         col(palette, ColorToken::TextMuted)
     };
     let face = button(
-        container(icon_element(
+        container(view_icon_element(
             assets,
             icon,
             f32::from(metrics::STATUS_BUTTON_ICON),
@@ -2071,12 +2136,14 @@ fn status_menu_button<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
-    icon: IconName,
+    icon: view_model::icon::ViewIcon,
     control: ToolbarControl,
     popover: Popover,
 ) -> Element<'a, FrameMessage> {
     let active = state.popover == Some(popover);
-    let anchor = status_icon_button(
+    // The ViewSwitcher now opens a centred modal (see `view_switcher_modal`),
+    // so its status-bar button is only an anchor.
+    status_icon_button(
         state,
         assets,
         palette,
@@ -2084,88 +2151,271 @@ fn status_menu_button<'a>(
         toolbar::tooltip(control),
         active,
         FrameMessage::Toolbar(control),
-    );
-    // Settings is a window of its own now, so only the view switcher drops
-    // a card from the status bar.
-    let card = (active && popover == Popover::ViewSwitcher)
-        .then(|| view_switcher_card(state, assets, palette));
-    crate::frame::dropdown::Dropdown::new(
-        anchor,
-        card,
-        FrameMessage::ClosePopover,
-        space(SpaceToken::Xs),
     )
-    .above()
-    .into()
 }
 
 fn operation_progress(operation: &OperationStatus) -> f32 {
     status::operation_percentage(operation).map_or(0.0, |percentage| percentage as f32)
 }
 
-/// The view switcher: a compact list as wide as its longest title, in the
-/// context menu's row style, with a check on the active view.
-fn view_switcher_card<'a>(
+/// One plugin's views in the switcher modal.
+struct ViewGroup<'a> {
+    id: String,
+    name: String,
+    description: Option<String>,
+    views: Vec<&'a ViewChoice>,
+    active: bool,
+}
+
+/// Every offered view, grouped by the plugin that owns it.
+fn view_groups<'a>(state: &'a FrameState) -> Vec<ViewGroup<'a>> {
+    let mut groups: Vec<ViewGroup<'a>> = Vec::new();
+    for view in &state.pane.views {
+        if let Some(group) = groups.iter_mut().find(|group| group.id == view.plugin) {
+            group.views.push(view);
+            group.active |= view.active;
+        } else {
+            groups.push(ViewGroup {
+                id: view.plugin.clone(),
+                name: view.plugin_name.clone(),
+                description: view.plugin_description.clone(),
+                views: vec![view],
+                active: view.active,
+            });
+        }
+    }
+    groups
+}
+
+/// The view switcher: a centred modal in two columns, like the Settings
+/// window. The left column identifies the plugin (name, description, id, so
+/// two forks that share a name are still distinguishable); the right column
+/// lists that plugin's views.
+fn view_switcher_modal<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
 ) -> Element<'a, FrameMessage> {
-    let size = px(state, TextSize::Sm);
-    let icon = f32::from(metrics::POPOVER_ICON);
-    let gap = space(SpaceToken::Sm);
-    let side = space(SpaceToken::Sm);
-    let pad = space(SpaceToken::Xs);
-    let mut rows: Vec<Element<'a, FrameMessage>> = Vec::new();
-    if state.pane.views.is_empty() {
-        rows.push(
-            container(
-                text("No views available")
-                    .size(size)
-                    .color(col(palette, ColorToken::TextMuted)),
+    let groups = view_groups(state);
+    let selected = state
+        .view_modal_plugin
+        .as_deref()
+        .filter(|id| groups.iter().any(|group| group.id == *id))
+        .or_else(|| groups.iter().find(|group| group.active).map(|group| group.id.as_str()))
+        .or_else(|| groups.first().map(|group| group.id.as_str()))
+        .map(str::to_owned);
+    let views: Vec<&'a ViewChoice> = selected
+        .as_deref()
+        .and_then(|id| groups.iter().find(|group| group.id == id))
+        .map(|group| group.views.clone())
+        .unwrap_or_default();
+    // Two forks can share a name, so the id is shown only when it disambiguates.
+    let duplicate_names = groups.iter().enumerate().any(|(index, group)| {
+        groups
+            .iter()
+            .skip(index + 1)
+            .any(|other| other.name == group.name)
+    });
+    // Enough for the content, up to the window's cap; the panes scroll past it.
+    let natural = (44.0
+        + (groups.len() as f32 * 72.0).max(views.len() as f32 * MENU_ROW + 12.0)
+        + 20.0)
+        .max(200.0);
+
+    Responsive::new(move |size| {
+        let width = 560.0_f32.min(size.width - 32.0).max(300.0);
+        let max_height = 420.0_f32.min(size.height - 48.0).max(200.0);
+        let height = natural.min(max_height).max(180.0);
+
+        let title = text("Views")
+            .size(px(state, TextSize::Sm))
+            .font(BOLD)
+            .color(col(palette, ColorToken::Text))
+            .width(Length::Fill);
+        let close = button(
+            container(icon_element(
+                assets,
+                IconName::Close,
+                14.0,
+                col(palette, ColorToken::TextMuted),
+            ))
+            .center(Length::Fill),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(Padding::from(0))
+        .style(theme::toolbar_button(palette, false))
+        .on_press(FrameMessage::ClosePopover);
+        let header = container(
+            row![title, close]
+                .spacing(space(SpaceToken::Sm))
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([
+            space(SpaceToken::Sm),
+            space(SpaceToken::Md),
+        ]));
+
+        let left = container(
+            scrollable(
+                column(groups.iter().map(|group| {
+                    plugin_choice(
+                        state,
+                        palette,
+                        group,
+                        selected.as_deref() == Some(group.id.as_str()),
+                        duplicate_names,
+                    )
+                }))
+                .spacing(2.0)
+                .width(Length::Fill),
             )
-            .padding(Padding::from([4.0, side]))
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(240.0))
+        .height(Length::Fill)
+        .padding(Padding::from(space(SpaceToken::Sm)));
+
+        let mut right_rows: Vec<Element<'a, FrameMessage>> = Vec::new();
+        if views.is_empty() {
+            right_rows.push(
+                container(
+                    text("No views available")
+                        .size(px(state, TextSize::Sm))
+                        .color(col(palette, ColorToken::TextMuted)),
+                )
+                .padding(space(SpaceToken::Sm))
+                .into(),
+            );
+        } else {
+            for view in &views {
+                right_rows.push(view_modal_row(state, assets, palette, view));
+            }
+        }
+        let right = container(
+            scrollable(column(right_rows).spacing(2.0).width(Length::Fill))
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from(space(SpaceToken::Sm)));
+
+        let body = row![
+            left,
+            rule::vertical(1.0).style(theme::separator(palette)),
+            right,
+        ]
+        .height(Length::Fill);
+
+        let card = container(column![
+            header,
+            rule::horizontal(1.0).style(theme::separator(palette)),
+            body,
+        ])
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .padding(Padding::from(1.0))
+        .style(theme::popover(palette));
+        // Presses on the card stop here, so they never reach the backdrop.
+        let card = mouse_area(card)
+            .on_press(FrameMessage::ConsumePress)
+            .on_right_press(FrameMessage::ConsumePress);
+
+        let backdrop = mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::backdrop(palette)),
+        )
+        .on_press(FrameMessage::ClosePopover);
+
+        stack(vec![
+            iced::widget::opaque(backdrop),
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    })
+    .into()
+}
+
+/// One plugin card in the modal's left column.
+fn plugin_choice<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    group: &ViewGroup<'_>,
+    selected: bool,
+    show_id: bool,
+) -> Element<'a, FrameMessage> {
+    let name_ink = if selected {
+        col(palette, ColorToken::OnSelection)
+    } else {
+        col(palette, ColorToken::Text)
+    };
+    let sub_ink = if selected {
+        let mut ink = col(palette, ColorToken::OnSelection);
+        ink.a = 0.75;
+        ink
+    } else {
+        col(palette, ColorToken::TextMuted)
+    };
+    let mut lines: Vec<Element<'a, FrameMessage>> = vec![
+        text(group.name.clone())
+            .size(px(state, TextSize::Sm))
+            .font(BOLD)
+            .color(name_ink)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .into(),
+    ];
+    if let Some(description) = group.description.as_deref() {
+        lines.push(
+            text(description.to_owned())
+                .size(px(state, TextSize::Xs))
+                .color(sub_ink)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .into(),
+        );
+    }
+    if show_id {
+        lines.push(
+            container(
+                text(group.id.clone())
+                    .size(px(state, TextSize::Xs))
+                    .color(sub_ink)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true)
             .into(),
         );
-    } else {
-        for view in &state.pane.views {
-            rows.push(view_row(state, assets, palette, view));
-        }
     }
-    // A card cannot shrink to rows that fill it, so its width is worked out:
-    // the widest title plus the icon, the check and the gaps around them.
-    let widest = state
-        .pane
-        .views
-        .iter()
-        .map(|view| {
-            estimate_crumb_width(
-                &Crumb {
-                    label: view.title.clone(),
-                    kind: CrumbKind::Folder,
-                    depth: 0,
-                },
-                size as u16,
-            ) - 16.0
-        })
-        .fold(0.0_f32, f32::max);
-    let width = (widest + 2.0 * icon + 2.0 * gap + 2.0 * side + 2.0 * pad + 2.0).max(140.0);
-    container(column(rows).width(Length::Fill))
-        .width(Length::Fixed(width))
-        .padding(Padding::from(pad))
-        .style(theme::popover(palette))
+    button(column(lines).spacing(2.0).width(Length::Fill))
+        .width(Length::Fill)
+        .padding(Padding::from([
+            space(SpaceToken::Sm),
+            space(SpaceToken::Sm),
+        ]))
+        .style(theme::toolbar_button(palette, selected))
+        .on_press(FrameMessage::ViewModalPluginChosen(group.id.clone()))
         .into()
 }
 
-fn view_row<'a>(
+/// One view row in the modal's right column.
+fn view_modal_row<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
     view: &'a ViewChoice,
 ) -> Element<'a, FrameMessage> {
-    let ink = col(palette, ColorToken::Text);
     let icon = f32::from(metrics::POPOVER_ICON);
-    // The check column is always reserved, so titles line up whichever view
-    // is active.
+    // The check column is always reserved, so titles line up.
     let check: Element<'a, FrameMessage> = if view.active {
         icon_element(
             assets,
@@ -2188,10 +2438,15 @@ fn view_row<'a>(
     button(
         container(
             row![
-                icon_element(assets, view.icon, icon, col(palette, ColorToken::TextMuted)),
+                view_icon_element(
+                    assets,
+                    view.icon.clone(),
+                    icon,
+                    col(palette, ColorToken::TextMuted)
+                ),
                 text(view.title.clone())
                     .size(px(state, TextSize::Sm))
-                    .color(ink)
+                    .color(col(palette, ColorToken::Text))
                     .wrapping(iced::widget::text::Wrapping::None)
                     .width(Length::Fill),
                 draft,
@@ -2205,7 +2460,7 @@ fn view_row<'a>(
     .width(Length::Fill)
     .height(Length::Fixed(MENU_ROW))
     .padding(Padding::from([0.0, space(SpaceToken::Sm)]))
-    .style(theme::toolbar_button(palette, false))
+    .style(theme::toolbar_button(palette, view.active))
     .on_press(FrameMessage::ViewChosen(view.id.clone()))
     .into()
 }
@@ -2248,6 +2503,13 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
     };
     let theme = iced::system::theme_changes()
         .map(|mode| FrameMessage::SystemModeChanged(system_mode(mode)));
+    // The running indicator's dots need a frame while a Turn runs; nothing
+    // else advances `chat.anim`, so without this the line is static.
+    let animation = if state.assistant.chat.running {
+        iced::time::every(std::time::Duration::from_millis(120)).map(FrameMessage::Tick)
+    } else {
+        Subscription::none()
+    };
     let notifications = if state.notifications.has_timed() {
         iced::time::every(std::time::Duration::from_millis(250)).map(FrameMessage::Tick)
     } else {
@@ -2278,6 +2540,7 @@ pub fn subscription(state: &FrameState) -> Subscription<FrameMessage> {
         mouse,
         presses,
         theme,
+        animation,
         notifications,
         submenu,
         settings,

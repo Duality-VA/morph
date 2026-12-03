@@ -1,8 +1,13 @@
 # Plugin API summary
 
-`init.lua` returns `{ id, title, icon, matches, scrape?, init?, render }`.
-`render(state, data)` returns one template: `ui.table`, `ui.tree`, `ui.grid` or
-`ui.cards`.
+`init.lua` returns `{ views = { ... } }`. Each entry is one view:
+`{ id, title, icon?, matches(ctx), init(ctx), render(state, data), scrape? }`.
+`icon` is a host icon name or `assets/<name>.svg` from the plugin.
+
+`render(state, data)` returns one layout: `ui.column`, `ui.row`, `ui.container`
+or `ui.scrollable`. A layout holds primitives and at most one template,
+`ui.table`, `ui.tree`, `ui.grid` or `ui.cards`. That is how a view splits its
+area or draws a poster wall; with no template it uses only primitives.
 
 `data.entries` have `id`, `name`, `path`, `kind`, `ext`, `size`,
 `modified`, `created`, `accessed`, `readonly`, `hidden`, `link_target`, `mode`,
@@ -38,10 +43,12 @@ texts). At most 16 fields per view.
 1 MiB per call; `fs.*` 2 s; `fs.list` limit 1 to 1,000; `fs.count` max 10,000;
 Lua memory 64 MiB; view 5,000 nodes, depth 32, 4 KiB text; action payload 4 KiB.
 
-Columns take `format`, `rules` (at most 8, `one_of` at most 16 values),
-`visible`, `folders = "count"` and computed `key`/`from`. Templates take
-`group_by` (at most 200 groups), `summary` (at most 6 items) and layout props.
-Cards take at most 6 fields.
+Columns take `field` or computed `key`/`from`, `label`, `width`, `align`,
+`format`, `decimals`, `currency`, `rules` (at most 8, `one_of` at most 16
+values), `visible` and `folders = "count" | "size"` on a `size` column.
+`folders = "size"` shows the folder's recursive size, `"count"` its item count.
+Templates take `group_by` (at most 200 groups), `summary` (at most 6 items) and
+layout props. Cards take at most 6 fields.
 
 <!-- limit: fs.count.max -->10000
 <!-- limit: view.rules_per_column -->8

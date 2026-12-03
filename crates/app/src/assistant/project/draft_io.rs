@@ -136,28 +136,30 @@ impl DraftRoot {
                 files.push((name.to_owned(), bytes));
             }
         }
-        let views = self.dir.join("views").map_err(|error| error.to_string())?;
-        if let Ok(page) = vfs
-            .list(
-                &views,
-                ListOptions {
-                    include_hidden: false,
-                    follow_symlinks: false,
-                    cursor: None,
-                    limit: Some(64),
-                },
-            )
-            .await
-        {
-            for entry in page.entries {
-                if entry.kind != EntryKind::File || !entry.display_name.ends_with(".lua") {
-                    continue;
-                }
-                let relative = format!("views/{}", entry.display_name);
-                if let Ok(relative) = PluginPath::new(&relative)
-                    && let Ok(bytes) = self.read(vfs, &relative).await
-                {
-                    files.push((relative.as_str().to_owned(), bytes));
+        for (folder, suffix) in [("views", ".lua"), ("assets", ".svg")] {
+            let dir = self.dir.join(folder).map_err(|error| error.to_string())?;
+            if let Ok(page) = vfs
+                .list(
+                    &dir,
+                    ListOptions {
+                        include_hidden: false,
+                        follow_symlinks: false,
+                        cursor: None,
+                        limit: Some(64),
+                    },
+                )
+                .await
+            {
+                for entry in page.entries {
+                    if entry.kind != EntryKind::File || !entry.display_name.ends_with(suffix) {
+                        continue;
+                    }
+                    let relative = format!("{folder}/{}", entry.display_name);
+                    if let Ok(relative) = PluginPath::new(&relative)
+                        && let Ok(bytes) = self.read(vfs, &relative).await
+                    {
+                        files.push((relative.as_str().to_owned(), bytes));
+                    }
                 }
             }
         }

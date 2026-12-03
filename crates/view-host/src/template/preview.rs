@@ -306,7 +306,9 @@ mod tests {
             attributes: None,
             fields: FieldSet::new(),
             child_count: None,
+            folder_size: None,
             file_names: std::collections::HashMap::new(),
+            icon: None,
         }
     }
 

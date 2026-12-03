@@ -8,10 +8,8 @@ return {
             init = function(ctx) return {} end,
             render = function(state, data)
                 return ui.column {
-                    children = {
-                        ui.text {
-                            value = "This is your new view. Ask the assistant to change it.",
-                        },
+                    ui.text {
+                        value = "This is your new view. Ask the assistant to change it.",
                     },
                 }
             end,

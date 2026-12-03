@@ -308,6 +308,8 @@ pub enum ProviderEvent {
         tool: String,
         /// The model's label, when it supplied one.
         label: Option<String>,
+        /// The redacted arguments, for the expanded Step.
+        input: String,
     },
     /// A tool call finished.
     StepFinished {
@@ -703,8 +705,17 @@ impl ProviderStream for FakeStream {
                         matches!(item, FakeScriptItem::ToolCall { tool, .. }
                             if crate::tools::project::is_edit_tool(tool))
                     });
+                    let input = arguments.clone();
                     state.pending = Some((id, tool.clone(), arguments, capability, last_edit));
-                    Some((ProviderEvent::StepStarted { id, tool, label }, state))
+                    Some((
+                        ProviderEvent::StepStarted {
+                            id,
+                            tool,
+                            label,
+                            input,
+                        },
+                        state,
+                    ))
                 }
             }
         })

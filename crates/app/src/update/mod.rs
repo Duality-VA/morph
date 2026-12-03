@@ -191,12 +191,26 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             id,
             result,
         } => folder::child_counted(state, generation, id, result),
+        Reply::FolderSizeMeasured {
+            generation,
+            id,
+            result,
+        } => folder::folder_size_measured(state, generation, id, result),
         Reply::ThumbDecoded {
             generation,
             key,
             result,
         } => {
             let mut commands = state.thumbs.finished(key, generation, result);
+            commands.extend(crate::thumbs::refresh(state));
+            commands
+        }
+        Reply::SvgThumbLoaded {
+            generation,
+            key,
+            result,
+        } => {
+            let mut commands = state.thumbs.finished_svg(key, generation, result);
             commands.extend(crate::thumbs::refresh(state));
             commands
         }
@@ -245,6 +259,7 @@ fn handle_reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         | Reply::AssistantPanelOutcome(_)
         | Reply::AssistantReverted { .. }
         | Reply::AssistantProjectRecordSaved
+        | Reply::AssistantPluginDeleted { .. }
         | Reply::AssistantHistory(_)
         | Reply::AssistantHistoryChanged { .. }
         | Reply::AssistantChatOpened(_)

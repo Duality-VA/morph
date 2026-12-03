@@ -170,6 +170,48 @@ pub(crate) fn icon_text_button<'a>(
     .into()
 }
 
+/// A square icon button whose glyph takes an explicit colour when enabled.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the drawing context (state, assets, palette) plus the button's own five properties"
+)]
+pub(crate) fn icon_button_colored<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    icon: IconName,
+    label: &'static str,
+    message: Option<PanelMessage>,
+    kind: Kind,
+    color: iced::Color,
+) -> Element<'a, FrameMessage> {
+    let ink = if message.is_some() {
+        color
+    } else {
+        foreground(palette, kind, false)
+    };
+    let button = button(
+        container(icon_element(assets, icon, ICON_SIZE, ink))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(ICON_BUTTON))
+    .height(Length::Fixed(ICON_BUTTON))
+    .padding(Padding::from(0))
+    .style(button_style(palette, kind, false))
+    .on_press_maybe(message.map(FrameMessage::Assistant));
+
+    tooltip(
+        button,
+        text(label).size(px(state, TextSize::Sm)),
+        tooltip::Position::Bottom,
+    )
+    .gap(space(SpaceToken::Xs))
+    .padding(space(SpaceToken::Xs))
+    .style(theme::tooltip(palette))
+    .into()
+}
+
 /// A square icon button with a tooltip naming it. `None` draws it disabled.
 #[expect(
     clippy::too_many_arguments,

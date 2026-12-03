@@ -13,6 +13,7 @@ use crate::project::DiagnosticDto;
 /// The most bytes one Plugin-mode Tool result carries.
 pub const RESULT_CAP: usize = 4 * 1024;
 
+
 /// The most diagnostics an Edit_Report shows.
 pub const REPORT_DIAGNOSTICS: usize = 10;
 
@@ -27,19 +28,24 @@ pub const PREVIEW_ROWS: usize = 5;
 /// The ending names how many bytes were left out so the model can ask for a
 /// narrower range. The result never exceeds the cap, the ending included.
 pub fn cap_result(text: &str) -> String {
-    if text.len() <= RESULT_CAP {
+    cap_with(text, RESULT_CAP, "ask for a narrower range")
+}
+
+
+fn cap_with(text: &str, cap: usize, advice: &str) -> String {
+    if text.len() <= cap {
         return text.to_owned();
     }
     // Reserve the longest ending this text can need, then use the real count.
-    let reserve = format!("… {} more bytes; ask for a narrower range", text.len()).len();
-    let mut cut = RESULT_CAP.saturating_sub(reserve).min(text.len());
+    let reserve = format!("… {} more bytes; {advice}", text.len()).len();
+    let mut cut = cap.saturating_sub(reserve).min(text.len());
     while !text.is_char_boundary(cut) {
         cut = cut.saturating_sub(1);
     }
     let more = text.len() - cut;
-    let mut result = String::with_capacity(RESULT_CAP);
+    let mut result = String::with_capacity(cap);
     result.push_str(&text[..cut]);
-    result.push_str(&format!("… {more} more bytes; ask for a narrower range"));
+    result.push_str(&format!("… {more} more bytes; {advice}"));
     result
 }
 
@@ -223,6 +229,18 @@ pub fn preview_text(preview: &PreviewData) -> String {
     if let Some(note) = &preview.scraped_note {
         lines.push(note.clone());
     }
+    if preview
+        .rows
+        .iter()
+        .flatten()
+        .any(|cell| cell.trim_start().starts_with('…'))
+    {
+        lines.push(
+            "  … is a lazy folder count or size still loading; it fills in the open view, \
+             so keep the field and do not scrape for it."
+                .to_owned(),
+        );
+    }
     for label in &preview.empty_columns {
         lines.push(format!(
             "column \"{}\" is empty for all {} shown entries",
@@ -263,10 +281,12 @@ pub struct PluginLine {
     pub origin: PluginOrigin,
     /// How its load went.
     pub load: PluginLoad,
-    /// The view ids with their titles.
-    pub views: Vec<(String, String)>,
-    /// Whether a Draft exists for it.
+    /// The view titles.
+    pub views: Vec<String>,
+    /// Whether a Draft is open for it.
     pub has_draft: bool,
+    /// Whether its Draft was never saved.
+    pub unsaved: bool,
 }
 
 /// The `list_plugins` text: one line per plugin, sorted by id (Requirement 2.1).
@@ -275,20 +295,16 @@ pub fn list_plugins_text(rows: &[PluginLine]) -> String {
     rows.sort_by(|left, right| left.id.cmp(&right.id));
     rows.iter()
         .map(|row| {
-            let views = row
-                .views
-                .iter()
-                .map(|(id, title)| format!("{id} \"{title}\""))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let views = row.views.join(", ");
             format!(
-                "{} · {} · {} · {} · views: {} · draft: {}",
+                "{} · {} · {} · {} · views: {} · draft: {} · unsaved: {}",
                 row.id,
                 row.name,
                 row.origin.label(),
                 row.load.label(),
                 views,
-                if row.has_draft { "yes" } else { "no" }
+                if row.has_draft { "open" } else { "no" },
+                if row.unsaved { "yes" } else { "no" }
             )
         })
         .collect::<Vec<_>>()
@@ -571,8 +587,9 @@ mod tests {
                 name: "Zeta".to_owned(),
                 origin: PluginOrigin::Yours,
                 load: PluginLoad::Loaded,
-                views: vec![("cards".to_owned(), "Cards".to_owned())],
+                views: vec!["Cards".to_owned()],
                 has_draft: true,
+                unsaved: true,
             },
             PluginLine {
                 id: "alpha".to_owned(),
@@ -581,16 +598,17 @@ mod tests {
                 load: PluginLoad::Failed,
                 views: Vec::new(),
                 has_draft: false,
+                unsaved: false,
             },
         ]);
         let mut lines = text.lines();
         assert_eq!(
             lines.next().expect("first"),
-            "alpha · Alpha · Bundled · Failed · views:  · draft: no"
+            "alpha · Alpha · Bundled · Failed · views:  · draft: no · unsaved: no"
         );
         assert_eq!(
             lines.next().expect("second"),
-            "zeta · Zeta · Yours · Loaded · views: cards \"Cards\" · draft: yes"
+            "zeta · Zeta · Yours · Loaded · views: Cards · draft: open · unsaved: yes"
         );
     }
 

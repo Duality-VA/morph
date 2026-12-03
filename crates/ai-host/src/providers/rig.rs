@@ -1076,6 +1076,7 @@ fn dynamic_tool(
                     id,
                     tool: tool_name.clone(),
                     label,
+                    input: loggable_arguments(&arguments_for_log),
                 });
                 let started = Instant::now();
                 let result = environment

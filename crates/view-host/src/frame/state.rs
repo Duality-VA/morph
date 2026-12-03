@@ -2,7 +2,6 @@
 
 use engine_core::dto::{EntryKind, RootKind};
 use engine_core::path::VfsPath;
-use view_model::icon::IconName;
 use view_model::palette::{SystemMode, ThemeChoice};
 use view_model::tokens::{Density, FontScale};
 
@@ -35,6 +34,8 @@ pub struct FrameState {
     pub system_mode: SystemMode,
     /// The places shown in the sidebar.
     pub places: Vec<Place>,
+    /// Installed font families for the Settings picker.
+    pub font_families: Vec<String>,
     /// The home location, when known.
     pub home: Option<LocationPath>,
     /// The one pane.
@@ -43,6 +44,8 @@ pub struct FrameState {
     pub focus: FocusRegion,
     /// The open popover, if any.
     pub popover: Option<Popover>,
+    /// The plugin the view switcher modal is showing.
+    pub view_modal_plugin: Option<String>,
     /// Whether the divider is being dragged.
     pub sidebar_dragging: bool,
     /// The clipboard state.
@@ -90,10 +93,12 @@ impl FrameState {
             settings,
             system_mode: SystemMode::Unknown,
             places: Vec::new(),
+            font_families: Vec::new(),
             home: None,
             pane: PaneState::default(),
             focus: FocusRegion::Sidebar,
             popover: None,
+            view_modal_plugin: None,
             sidebar_dragging: false,
             clipboard: ClipboardState::Empty,
             operation: None,
@@ -181,6 +186,11 @@ pub struct DisplaySettings {
     pub reopen_tabs: bool,
     /// Whether the interface draws square corners instead of rounded ones.
     pub square_corners: bool,
+    /// The interface's sans-serif font family.
+    pub font_family: &'static str,
+    /// The program the Settings screen chose for the editor role. Empty
+    /// means auto-detect.
+    pub editor: &'static str,
 }
 
 impl Default for DisplaySettings {
@@ -193,6 +203,8 @@ impl Default for DisplaySettings {
             show_hidden: false,
             reopen_tabs: false,
             square_corners: false,
+            font_family: "Inter",
+            editor: "",
         }
     }
 }
@@ -490,10 +502,16 @@ impl SelectionSummary {
 pub struct ViewChoice {
     /// The view's stable id.
     pub id: ViewChoiceId,
+    /// The plugin that owns the view.
+    pub plugin: String,
+    /// The owning plugin's display name.
+    pub plugin_name: String,
+    /// The owning plugin's description, when it declares one.
+    pub plugin_description: Option<String>,
     /// The view's title.
     pub title: String,
-    /// The view's icon.
-    pub icon: IconName,
+    /// The view's icon, a host icon or the plugin's own SVG.
+    pub icon: view_model::icon::ViewIcon,
     /// Whether this is the active view.
     pub active: bool,
     /// Whether the view belongs to a plugin project's Draft_Plugin, so the
@@ -825,6 +843,31 @@ pub enum PlaceKind {
     Removable,
     /// A network share.
     Network,
+    /// A well-known user folder from the platform's XDG or Known Folder set.
+    QuickAccess(QuickAccess),
+    /// The Trash on Linux or the Recycle Bin on Windows.
+    Trash,
+}
+
+/// A well-known user folder shown under Places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QuickAccess {
+    /// The desktop folder.
+    Desktop,
+    /// The documents folder.
+    Documents,
+    /// The downloads folder.
+    Downloads,
+    /// The music folder.
+    Music,
+    /// The pictures folder.
+    Pictures,
+    /// The videos folder.
+    Videos,
+    /// The public folder.
+    Public,
+    /// The templates folder.
+    Templates,
 }
 
 impl PlaceKind {

@@ -340,9 +340,11 @@ impl StepSummary {
 pub enum ApprovalDecision {
     /// Run this one operation set once.
     Approve,
-    /// Run it and allow the same capability for this session.
+    /// Run it and allow its folder for this session. A read card covers both
+    /// listing and reading; a write card covers writing.
     ApproveForSession,
-    /// Run it and allow the same capability for this folder.
+    /// Run it and keep its folder for later sessions. A read card covers both
+    /// listing and reading; a write card covers writing.
     ApproveForFolder,
     /// Do nothing.
     Deny,

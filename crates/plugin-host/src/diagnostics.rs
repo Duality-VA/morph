@@ -239,6 +239,14 @@ impl DiagnosticStore {
             .push(diagnostic);
     }
 
+    /// Forgets everything recorded for `plugin`.
+    ///
+    /// A new draft load is a fresh attempt: keeping the old warnings made a
+    /// fixed plugin look broken and sent the model back to the same edit.
+    pub(crate) fn clear(&mut self, plugin: &PluginId) {
+        self.per_plugin.remove(plugin);
+    }
+
     pub(crate) fn record_runtime(&mut self, diagnostic: Diagnostic) {
         self.runtime.push(diagnostic);
     }

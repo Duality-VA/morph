@@ -185,6 +185,10 @@ impl EntryModel {
     /// (`Runtime::apply_event`). A renamed expanded folder stays expanded by
     /// re-listing it from its new path — MOR-25, once on-demand listing exists.
     pub(crate) fn add_children(&mut self, dir: &SessionId, entries: Vec<(SessionId, Entry)>) {
+        // Mark the folder expanded even when this page is empty: a folder that
+        // contains only hidden entries, or no entries at all, still has an
+        // open chevron and must collapse without a warning.
+        self.children.entry(dir.clone()).or_default();
         for (id, entry) in entries {
             if let Some((owner, position)) = self.child_index.get(&id) {
                 if let Some(slot) = self

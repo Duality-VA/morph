@@ -273,6 +273,12 @@ pub fn fork_from_panel(
             ProjectUiOutcome::Refused("invalid plugin id".to_owned()),
         );
     };
+    if new_id.as_str() == source.as_str() {
+        return (
+            Vec::new(),
+            ProjectUiOutcome::Refused("choose a different id for the copy".to_owned()),
+        );
+    }
     match crate::assistant::update::panel_request(
         state,
         ai_host::ProjectRequest::Fork(ai_host::tools::project::args::ForkPluginArgs {
@@ -475,16 +481,25 @@ pub fn deny_draft_permission(
 /// closed draft's rows would otherwise stay offered.
 pub fn end_draft(state: &mut crate::state::AppState, plugin: &str) -> Vec<crate::command::Command> {
     let mut commands = Vec::new();
+    // Read this before unloading: after a Save the same address belongs to the
+    // saved plugin, whose view must stay on screen. Only a view the runtime
+    // still marks as a draft is restored to the previous view.
+    let was_draft_view = state.active_view.as_ref().is_some_and(|address| {
+        address.plugin().as_str() == plugin
+            && state.plugin.as_ref().is_none_or(|runtime| {
+                runtime
+                    .views()
+                    .iter()
+                    .find(|info| info.address == *address)
+                    .is_none_or(|info| info.draft)
+            })
+    });
     let unloaded = plugin_host::manifest::PluginId::parse(plugin)
         .and_then(|id| state.plugin.as_mut()?.unload_draft(&id).ok())
         .unwrap_or_default();
     commands.extend(crate::update::views::handle_location_events(
         state, unloaded,
     ));
-    let was_draft_view = state
-        .active_view
-        .as_ref()
-        .is_some_and(|address| address.plugin().as_str() == plugin);
     if was_draft_view {
         state.active_view = None;
         state.active_instance = None;
@@ -505,6 +520,26 @@ pub fn end_draft(state: &mut crate::state::AppState, plugin: &str) -> Vec<crate:
     commands.extend(crate::update::views::handle_location_events(state, chosen));
     commands.extend(crate::update::views::send_views(state));
     commands
+}
+
+/// Deletes a plugin the user owns, after the landing's confirmation.
+///
+/// The Shell runs the delete: the plugin folder goes to the Trash, the draft
+/// folder and the project record go for good, and then the landing refreshes.
+pub fn delete_plugin(
+    state: &mut crate::state::AppState,
+    plugin: &str,
+) -> Vec<crate::command::Command> {
+    if plugin.trim().is_empty() {
+        return Vec::new();
+    }
+    let session = &state.assistant.project.session;
+    vec![crate::command::Command::AssistantDeletePlugin {
+        plugin: plugin.to_owned(),
+        user_plugins: session.user_plugins.clone(),
+        drafts: session.drafts_root.clone(),
+        records: vfs_path(&state.config_dir.plugin_projects()),
+    }]
 }
 
 /// Closes the open project, keeping its Draft on disk.
@@ -630,55 +665,6 @@ pub fn sync_panel(state: &mut crate::state::AppState) {
     }
 }
 
-/// The built-in plugins that a saved copy replaces.
-///
-/// A person who forks a built-in plugin, changes it and saves it wants the
-/// copy in the built-in plugin's place: the switcher should offer the copy's
-/// views, not both sets. A built-in plugin is shadowed while a plugin that was
-/// forked from it is saved and installed. The built-in plugin keeps its files
-/// and its place on the Landing, and returns when the copy is removed.
-pub fn shadowed_plugins(
-    state: &crate::state::AppState,
-) -> std::collections::BTreeSet<plugin_host::manifest::PluginId> {
-    let Some(runtime) = state.plugin.as_ref() else {
-        return std::collections::BTreeSet::new();
-    };
-    let plugins = runtime.plugins();
-    let mut shadowed = std::collections::BTreeSet::new();
-    for (copy, record) in &state.assistant.project.records {
-        let Some(source) = record.forked_from.as_deref() else {
-            continue;
-        };
-        if record.saved_hash.is_none() {
-            continue;
-        }
-        let installed = plugins.iter().any(|info| {
-            info.id.as_str() == copy
-                && info.source != plugin_host::PluginSource::Bundled
-                && !matches!(info.status, plugin_host::LoadStatus::Failed { .. })
-        });
-        let built_in = plugins.iter().find(|info| {
-            info.id.as_str() == source && info.source == plugin_host::PluginSource::Bundled
-        });
-        if let (true, Some(built_in)) = (installed, built_in) {
-            shadowed.insert(built_in.id.clone());
-        }
-    }
-    shadowed
-}
-
-/// Applies [`shadowed_plugins`] to the runtime and handles the events of
-/// choosing a view again.
-pub fn refresh_shadows(state: &mut crate::state::AppState) -> Vec<crate::command::Command> {
-    let shadowed = shadowed_plugins(state);
-    let events = state
-        .plugin
-        .as_mut()
-        .map(|runtime| runtime.set_shadowed(shadowed))
-        .unwrap_or_default();
-    crate::update::views::handle_location_events(state, events)
-}
-
 /// The Plugin_Landing rows, sorted by id (Requirement 13.3).
 pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::PluginRow> {
     let Some(runtime) = state.plugin.as_ref() else {
@@ -747,12 +733,33 @@ pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::
         .collect();
     // A Draft for a plugin that was never saved is not in the runtime while
     // its project is closed, but it stays on disk and belongs in `Your
-    // plugins` so it can be reopened.
+    // plugins` so it can be reopened. A record whose plugin folder and draft
+    // folder are both gone is stale: leave it out of the list rather than
+    // offering an `Open` that can only fail.
+    let user_plugins = state
+        .assistant
+        .project
+        .session
+        .user_plugins
+        .as_path()
+        .to_path_buf();
+    let drafts = state
+        .assistant
+        .project
+        .session
+        .drafts_root
+        .as_path()
+        .to_path_buf();
     for record in state.assistant.project.records.values() {
         if record.saved_hash.is_some()
             || rows
                 .iter()
                 .any(|row| row.id.as_str() == record.plugin.as_str())
+        {
+            continue;
+        }
+        if !user_plugins.join(&record.plugin).exists()
+            && !drafts.join(&record.plugin).exists()
         {
             continue;
         }

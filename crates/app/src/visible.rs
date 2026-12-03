@@ -64,13 +64,14 @@ pub fn visible(
     filters: &Filters,
     fields: &FieldValues,
     counts: &crate::child_count::ChildCounts,
+    sizes: &crate::folder_size::FolderSizes,
     file_names: &HashMap<SessionId, String>,
 ) -> Visible {
     let location: Vec<StoreEntry> = entries
         .location
         .iter()
         .filter(|(_, entry)| passes(entry, filters))
-        .map(|(id, entry)| store_entry(id, entry, fields, counts, file_names))
+        .map(|(id, entry)| store_entry(id, entry, fields, counts, sizes, file_names))
         .collect();
 
     let children = entries
@@ -80,7 +81,7 @@ pub fn visible(
             let visible: Vec<StoreEntry> = group
                 .iter()
                 .filter(|(_, entry)| passes(entry, filters))
-                .map(|(id, entry)| store_entry(id, entry, fields, counts, file_names))
+                .map(|(id, entry)| store_entry(id, entry, fields, counts, sizes, file_names))
                 .collect();
             (SessionId::from(folder.clone()), visible)
         })
@@ -119,6 +120,7 @@ fn store_entry(
     entry: &Entry,
     fields: &FieldValues,
     counts: &crate::child_count::ChildCounts,
+    sizes: &crate::folder_size::FolderSizes,
     file_names: &HashMap<SessionId, String>,
 ) -> StoreEntry {
     let entry_fields = fields.get(id).cloned().unwrap_or_else(FieldSet::new);
@@ -146,7 +148,9 @@ fn store_entry(
         attributes: attributes_text(entry),
         fields: entry_fields,
         child_count: counts.get(id, entry.modified_at.map(engine_core::Timestamp::as_millis)),
+        folder_size: sizes.get(id, entry.modified_at.map(engine_core::Timestamp::as_millis)),
         file_names: resolved,
+        icon: None,
     }
 }
 
@@ -247,6 +251,7 @@ mod tests {
                 &filters,
                 &FieldValues::default(),
                 &crate::child_count::ChildCounts::default(),
+                &crate::folder_size::FolderSizes::default(),
                 &HashMap::new(),
             );
 
@@ -274,6 +279,7 @@ mod tests {
                     &filters,
                     &FieldValues::default(),
                     &crate::child_count::ChildCounts::default(),
+                    &crate::folder_size::FolderSizes::default(),
                     &HashMap::new(),
                 )
             );

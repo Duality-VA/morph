@@ -530,7 +530,7 @@ proptest! {
                 ViewInfo {
                     address: test_view_address(plugin, view).expect("valid address"),
                     title: "T".to_owned(),
-                    icon: view_model::icon::IconName::Views,
+                    icon: view_model::icon::ViewIcon::Host(view_model::icon::IconName::Views),
                     draft: false,
                 }
             })

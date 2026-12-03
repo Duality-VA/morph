@@ -16,12 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use engine_core::VfsPath;
 use tokio::sync::mpsc::UnboundedSender;
-use view_model::assistant::{ApprovalCard, ApprovalDecision, ApprovalRow, StepId};
+use view_model::assistant::{ApprovalCard, ApprovalDecision, ApprovalRow, Capability, StepId};
 
 use crate::agent::TurnEvent;
 use crate::budget::TurnBudget;
-use crate::permission::{GateDecision, Grant, PermissionGate};
+use crate::permission::{GateDecision, Grant, GrantLifetime, PermissionGate};
 use crate::project::{ProjectCall, ProjectOutcome, ProjectRequest, ProjectSession};
 use crate::provider::{
     ApprovalRequest, ToolEnvironment, ToolRequest, ToolResult, TurnCancellation,
@@ -29,6 +30,39 @@ use crate::provider::{
 use crate::tools::access::{self, Call};
 use crate::tools::plan::{self, ApprovedPlan, PlanOutcome};
 use crate::tools::project::report::cap_result;
+
+/// The bytes one API reference page carries.
+const REFERENCE_PAGE: usize = 4 * 1024;
+
+/// One page of a reference topic, with the next offset when more remains.
+fn reference_page(section: &str, topic: &str, offset: usize) -> String {
+    if offset > section.len() {
+        return format!(
+            "offset {offset} is past the end of `{topic}` ({} bytes); omit offset to start again",
+            section.len()
+        );
+    }
+    let mut start = offset;
+    while start > 0 && !section.is_char_boundary(start) {
+        start -= 1;
+    }
+    if start == section.len() {
+        return format!("end of `{topic}`");
+    }
+    let mut end = (start + REFERENCE_PAGE).min(section.len());
+    while end > start && !section.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut page = section[start..end].to_owned();
+    if end < section.len() {
+        page.push_str(&format!(
+            "\n\n… {} more bytes; call api_reference with topic = {:?} and offset = {end}",
+            section.len() - end,
+            topic
+        ));
+    }
+    page
+}
 
 /// An environment that enforces the Turn's policy before the Shell sees a call.
 pub struct GatedEnvironment {
@@ -88,6 +122,20 @@ impl GatedEnvironment {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Records the Grants an answer offered, for this Turn and for later ones.
+    fn grant_access(&self, lifetime: GrantLifetime, capabilities: &[Capability], folder: VfsPath) {
+        for capability in capabilities {
+            let grant = Grant {
+                lifetime,
+                capability: *capability,
+                folder: folder.clone(),
+            };
+            self.lock_gate()
+                .record_grant(lifetime, *capability, folder.clone());
+            self.send(TurnEvent::Granted(grant));
+        }
+    }
+
     fn send(&self, event: TurnEvent) {
         let _ = self.events.send(event);
     }
@@ -130,8 +178,13 @@ impl GatedEnvironment {
                 access,
                 request: project,
             } => self.dispatch_project(request, access, project).await,
-            Call::Reference { access, topic } => {
-                self.dispatch_reference(request, access, topic).await
+            Call::Reference {
+                access,
+                topic,
+                offset,
+            } => {
+                self.dispatch_reference(request, access, topic, offset)
+                    .await
             }
         }
     }
@@ -158,6 +211,18 @@ impl GatedEnvironment {
                         let mut decided = card.card;
                         decided.decision = Some(decision);
                         self.send(TurnEvent::Approval(decided));
+                        // A folder grant on a read covers both listing and
+                        // reading, so the next tool in this Turn does not ask
+                        // for the same folder again.
+                        if let (Some(lifetime), Some(folder)) =
+                            (grant_lifetime(decision), read_grant_folder(&access))
+                        {
+                            self.grant_access(
+                                lifetime,
+                                &[Capability::ReadListing, Capability::ReadContents],
+                                folder,
+                            );
+                        }
                         let mut allowed_request = request;
                         allowed_request.capability = access.capability;
                         self.run_allowed(allowed_request).await
@@ -214,6 +279,9 @@ impl GatedEnvironment {
             decided.decision = Some(decision);
             self.send(TurnEvent::Approval(decided));
             return failed(request.id, plan::DENIED);
+        }
+        if let Some(lifetime) = grant_lifetime(decision) {
+            self.grant_access(lifetime, &[Capability::ModifyFiles], plan.scope.clone());
         }
         self.run_plan(request.id, &approved, card).await
     }
@@ -373,17 +441,24 @@ impl GatedEnvironment {
         request: ToolRequest,
         access: crate::permission::ToolAccess,
         topic: String,
+        offset: usize,
     ) -> ToolResult {
         match self.lock_gate().decide(&access) {
             GateDecision::Refuse(refusal) => failed(request.id, refusal.reason),
             GateDecision::Allow(_) | GateDecision::Ask(_) => {
                 let text = match crate::reference::topic(&topic) {
-                    Some(section) => section.to_owned(),
+                    Some(section) => {
+                        self.send(TurnEvent::Reference {
+                            topic: topic.clone(),
+                            text: section.to_owned(),
+                        });
+                        reference_page(section, &topic, offset)
+                    }
                     None => format!("topics: {}", crate::reference::topics().join(", ")),
                 };
                 ToolResult {
                     id: request.id,
-                    content: cap_result(&text),
+                    content: text.clone(),
                     is_error: false,
                     content_bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
                     path: None,
@@ -463,6 +538,31 @@ fn outcome_text(outcome: &PlanOutcome) -> String {
         PlanOutcome::Failed { error } => format!("failed: {error}"),
         PlanOutcome::NotRun => "not run".to_owned(),
     }
+}
+
+/// The lifetime an answer grants, or `None` for a one-call approval.
+fn grant_lifetime(decision: ApprovalDecision) -> Option<GrantLifetime> {
+    match decision {
+        ApprovalDecision::ApproveForSession => Some(GrantLifetime::Session),
+        ApprovalDecision::ApproveForFolder => Some(GrantLifetime::Folder),
+        ApprovalDecision::Approve | ApprovalDecision::Deny => None,
+    }
+}
+
+/// The folder a read answer keeps. A listing tool names its folder; other
+/// reads name a file, whose containing folder is the one to trust. The answer
+/// is `None` when the targets do not all share that folder.
+fn read_grant_folder(access: &crate::permission::ToolAccess) -> Option<VfsPath> {
+    let first = access.targets.first()?;
+    let folder = match access.tool.as_str() {
+        "list_folder" | "find" | "summarize" | "disk_space" | "peek_folder" => first.clone(),
+        _ => first.parent()?,
+    };
+    access
+        .targets
+        .iter()
+        .all(|target| target.is_within(&folder))
+        .then_some(folder)
 }
 
 /// The Approval_Card of a Save or delete request, shared by the gate and by a

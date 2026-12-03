@@ -1259,8 +1259,7 @@ impl Runtime {
     }
 
     fn choice_for(&self, session_id: LocationSessionId, path: &VfsPath) -> crate::view::ViewChoice {
-        let mut registry = self.views();
-        registry.retain(|info| !self.is_shadowed(info.address.plugin()));
+        let registry = self.views();
         let statuses = self
             .shared
             .status

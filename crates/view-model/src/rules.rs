@@ -49,6 +49,12 @@ pub enum Condition {
     Empty(bool),
     /// Contains the text, after Unicode lowercasing.
     Contains(String),
+    /// Every nested test holds.
+    All(Vec<RuleTest>),
+    /// At least one nested test holds.
+    Any(Vec<RuleTest>),
+    /// The nested test does not hold.
+    Not(Box<RuleTest>),
 }
 
 /// A condition's literal.
@@ -101,7 +107,48 @@ impl RuleEffect {
 }
 
 /// Whether `condition` holds for `value` (`None` = missing) at `now_ms`.
+///
+/// A nested `all`, `any` or `not` test cannot name a field this way; use
+/// [`holds_with`] when the condition reads more than one field.
 pub fn holds(condition: &Condition, value: Option<&CellValue<'_>>, now_ms: i64) -> bool {
+    holds_with(condition, &|_| value.copied(), now_ms)
+}
+
+/// Whether `condition` holds, resolving each test's field through `value_of`.
+///
+/// A nested test that omits `field` reads its parent's field, so
+/// `{ field = "kind", all = { { equals = "Folder" } } }` reads `kind` twice.
+pub fn holds_with<'v>(
+    condition: &Condition,
+    value_of: &dyn Fn(Option<&FieldRef>) -> Option<CellValue<'v>>,
+    now_ms: i64,
+) -> bool {
+    test(condition, None, value_of, None, now_ms)
+}
+
+fn test<'v>(
+    condition: &Condition,
+    field: Option<&FieldRef>,
+    value_of: &dyn Fn(Option<&FieldRef>) -> Option<CellValue<'v>>,
+    fallback: Option<&FieldRef>,
+    now_ms: i64,
+) -> bool {
+    let own = field.or(fallback);
+    match condition {
+        Condition::All(terms) => terms
+            .iter()
+            .all(|term| test(&term.condition, term.field.as_ref(), value_of, own, now_ms)),
+        Condition::Any(terms) => terms
+            .iter()
+            .any(|term| test(&term.condition, term.field.as_ref(), value_of, own, now_ms)),
+        Condition::Not(inner) => {
+            !test(&inner.condition, inner.field.as_ref(), value_of, own, now_ms)
+        }
+        _ => holds_leaf(condition, value_of(own).as_ref(), now_ms),
+    }
+}
+
+fn holds_leaf(condition: &Condition, value: Option<&CellValue<'_>>, now_ms: i64) -> bool {
     match condition {
         Condition::Equals(literal) => value.is_some_and(|value| equals(literal, value)),
         Condition::OneOf(literals) => {
@@ -133,6 +180,7 @@ pub fn holds(condition: &Condition, value: Option<&CellValue<'_>>, now_ms: i64) 
             }
         }
         Condition::Contains(needle) => value.is_some_and(|value| contains(needle, value)),
+        Condition::All(_) | Condition::Any(_) | Condition::Not(_) => false,
     }
 }
 
@@ -143,8 +191,13 @@ pub fn first_match<'v>(
     now_ms: i64,
 ) -> Option<usize> {
     rules.iter().position(|rule| {
-        let value = value_of(rule.test.field.as_ref());
-        holds(&rule.test.condition, value.as_ref(), now_ms)
+        test(
+            &rule.test.condition,
+            rule.test.field.as_ref(),
+            &value_of,
+            None,
+            now_ms,
+        )
     })
 }
 

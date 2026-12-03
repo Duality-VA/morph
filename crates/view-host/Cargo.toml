@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+arboard = "3.6"
 engine-core.workspace = true
 # `advanced` exposes `Widget` for the OverflowGuard; it adds no crate.
 iced = { workspace = true, features = ["advanced"] }

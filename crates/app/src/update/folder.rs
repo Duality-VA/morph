@@ -118,10 +118,12 @@ pub fn leave_location(state: &mut AppState) -> Vec<Command> {
     state.pending_select.clear();
     state.active_instance = None;
     state.active_view = None;
+    state.pending_view_restore = None;
     // Leaving discards every stored scraped value (Requirement 21.5) and the
     // template of the old Location (Requirement 11.9).
     state.fields.clear();
     state.child_counts.reset();
+    state.folder_sizes.reset();
     views::discard_template(state);
 
     let mut commands = apply_host_update(state, HostUpdate::Watch(WatchState::Inactive));
@@ -237,6 +239,12 @@ fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
         .is_some_and(TemplateState::reads_child_count);
     state.child_counts.set_wanted(wanted);
     state.child_counts.set_vfs_hidden(state.filters.show_hidden);
+    let sizes_wanted = state
+        .template
+        .as_ref()
+        .is_some_and(TemplateState::reads_folder_size);
+    state.folder_sizes.set_wanted(sizes_wanted);
+    state.folder_sizes.set_vfs_hidden(state.filters.show_hidden);
     let visible_ids = state
         .template
         .as_ref()
@@ -248,19 +256,34 @@ fn rebuild_from_entries(state: &mut AppState) -> Vec<Command> {
         &state.filters,
         &state.fields,
         &state.child_counts,
+        &state.folder_sizes,
         &file_names,
     );
     state.store.set_entries(visible.location);
     for (folder, children) in visible.children {
         state.store.set_children(folder, children);
     }
+    if let Some(template) = state.template.as_ref() {
+        let icons = template.icons().to_vec();
+        state.store.set_icons(&icons);
+    }
+    // Expanded folders' children live beside the location, not in it. Their
+    // counts and sizes are measured too, or a tree row would stay "…" forever.
     let all: Vec<(plugin_host::SessionId, &engine_core::Entry)> = state
         .entries
         .location
         .iter()
+        .chain(
+            state
+                .entries
+                .children
+                .iter()
+                .flat_map(|(_, group)| group.iter()),
+        )
         .map(|(id, entry)| (id.clone(), entry))
         .collect();
     let mut commands = state.child_counts.demand(&visible_ids, &all);
+    commands.extend(state.folder_sizes.demand(&visible_ids, &all));
     // The Selection follows the entries: a dead id leaves it and a renamed
     // one was already replaced (Requirements 15.4, 15.5, 15.12).
     commands.extend(crate::update::selection::prune(state));
@@ -331,6 +354,7 @@ fn invalidate_counts(state: &mut AppState, event: &ChangeEvent) {
     let ids: std::collections::HashSet<plugin_host::SessionId> = ids.into_iter().collect();
     for id in ids {
         state.child_counts.invalidate(&id);
+        state.folder_sizes.invalidate(&id);
     }
 }
 
@@ -342,6 +366,18 @@ pub fn child_counted(
     result: Result<view_model::value::ChildCount, EngineError>,
 ) -> Vec<Command> {
     let mut commands = state.child_counts.finished(id, generation, result);
+    commands.extend(rebuild_from_entries(state));
+    commands
+}
+
+/// Stores one folder's recursive size and starts the next queued folder.
+pub fn folder_size_measured(
+    state: &mut AppState,
+    generation: u64,
+    id: plugin_host::SessionId,
+    result: Result<view_model::value::FolderSize, EngineError>,
+) -> Vec<Command> {
+    let mut commands = state.folder_sizes.finished(id, generation, result);
     commands.extend(rebuild_from_entries(state));
     commands
 }
@@ -374,6 +410,9 @@ pub fn listed(
         None => Vec::new(),
     };
     let mut commands = handle_location_events(state, events);
+    // The host has offered this folder's views; apply the one remembered for
+    // the folder (or its nearest saved ancestor) before the store rebuilds.
+    commands.extend(crate::update::views::restore_for_location(state));
 
     state.listing.cursor = cursor.clone();
     state.listing.loading = cursor.is_some();

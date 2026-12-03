@@ -13,9 +13,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use mlua::{Function, Lua, RegistryKey, Value};
+use mlua::{Function, Lua, RegistryKey, Table, Value};
 #[cfg(feature = "test-hooks")]
-use mlua::{MultiValue, Table};
+use mlua::MultiValue;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bridge::{Bridge, CtxRequest};
@@ -36,6 +36,8 @@ use crate::runtime::{
     LoadStatus, Shared, TestConfig, clear_views, mark_failed, panic_message, protocol, record,
 };
 use crate::sandbox::{self, SandboxContext, is_memory_error};
+use view_model::field::FieldRef;
+use view_model::icon::{IconName, ViewIcon};
 
 /// The per-worker settings the runtime passes when it spawns a thread.
 #[derive(Clone, Default)]
@@ -755,7 +757,7 @@ fn handle(
         Request::Reload => reload(state, plugin, dir, entry, shared),
         Request::Matches(request) => matches(state, plugin, shared, request),
         Request::Init(request) => init(state, plugin, shared, request),
-        Request::Render(request) => render(state, plugin, shared, request),
+        Request::Render(request) => render(state, plugin, dir, shared, request),
         Request::Update(request) => update(state, plugin, shared, request),
         Request::Scrape(batch) => scrape(state, plugin, shared, batch),
         Request::Shutdown => {
@@ -879,6 +881,7 @@ fn init(
 fn render(
     state: &mut WorkerState,
     plugin: &PluginId,
+    dir: &std::path::Path,
     shared: &Arc<Shared>,
     request: crate::protocol::RenderRequest,
 ) -> Result<Reply, RuntimeError> {
@@ -964,9 +967,10 @@ fn render(
             return Err(runtime_error);
         }
     };
-    let converted = match convert::convert_with_issued(
+    let mut converted = match convert::convert_with_dir(
         &crate::convert::source::MluaSource::new(value),
         Some(&state.issued_host_actions.borrow()),
+        Some(dir),
     ) {
         Ok(converted) => converted,
         Err(rejection) => {
@@ -1008,10 +1012,116 @@ fn render(
             }
         }
     }
+    if let Some(field) = table_icon_field(&converted.node) {
+        let data = self::data_value(state, lua);
+        let icons = resolve_icons(&data, &field, dir, shared, plugin, &address);
+        if let view_model::node::ViewNode::Table(spec)
+        | view_model::node::ViewNode::Tree(spec) = &mut converted.node
+        {
+            spec.icons = icons;
+        }
+    }
     Ok(Reply::Rendered {
         instance: request.instance,
         node: converted.node,
     })
+}
+
+fn table_icon_field(node: &view_model::node::ViewNode) -> Option<FieldRef> {
+    match node {
+        view_model::node::ViewNode::Table(spec)
+        | view_model::node::ViewNode::Tree(spec) => spec.icon.clone(),
+        _ => None,
+    }
+}
+
+/// Resolves `icon = "fields.<name>"` values for the entries a render holds.
+///
+/// A value may be a host icon name or a plugin-relative `assets/*.svg`. The
+/// bytes travel with the definition so the Shell never reads plugin files.
+fn resolve_icons(
+    data: &Value,
+    field: &FieldRef,
+    dir: &std::path::Path,
+    shared: &Arc<Shared>,
+    plugin: &PluginId,
+    address: &crate::view::ViewAddress,
+) -> Vec<(view_model::action::SessionId, ViewIcon)> {
+    let FieldRef::Scraped(name) = field else {
+        return Vec::new();
+    };
+    let Some(data) = data.as_table() else {
+        return Vec::new();
+    };
+    let mut icons = Vec::new();
+    let mut cache: std::collections::HashMap<String, Option<ViewIcon>> =
+        std::collections::HashMap::new();
+    let mut visits: Vec<Table> = Vec::new();
+    if let Ok(entries) = data.raw_get::<Table>("entries") {
+        visits.push(entries);
+    }
+    if let Ok(children) = data.raw_get::<Table>("children") {
+        for pair in children.pairs::<Value, Value>() {
+            let Ok((_, value)) = pair else { continue };
+            if let Some(group) = value.as_table() {
+                visits.push(group.clone());
+            }
+        }
+    }
+    for group in visits {
+        for entry in group.sequence_values::<Table>() {
+            let Ok(entry) = entry else { continue };
+            let Ok(Value::String(id)) = entry.raw_get::<Value>("id") else {
+                continue;
+            };
+            let Ok(Value::String(value)) = entry
+                .raw_get::<Table>("fields")
+                .and_then(|fields| fields.raw_get::<Value>(name.as_str()))
+            else {
+                continue;
+            };
+            let Ok(text) = value.to_str() else { continue };
+            if text.is_empty() {
+                continue;
+            }
+            let resolved = if let Some(cached) = cache.get(text.as_ref()) {
+                cached.clone()
+            } else {
+                let resolved = if let Some(icon) = IconName::from_name(text.as_ref()) {
+                    Some(ViewIcon::Host(icon))
+                } else {
+                    match crate::contract::read_icon_asset(dir, text.as_ref()) {
+                        Ok(bytes) => Some(ViewIcon::Asset {
+                            path: text.to_string(),
+                            bytes,
+                        }),
+                        Err(reason) => {
+                            record_view(
+                                shared,
+                                plugin,
+                                address,
+                                Phase::Render,
+                                Severity::Warning,
+                                format!(
+                                    "`{}`: {reason}; using the entry's default icon",
+                                    name.as_str()
+                                ),
+                                None,
+                            );
+                            None
+                        }
+                    }
+                };
+                cache.insert(text.to_string(), resolved.clone());
+                resolved
+            };
+            if let Some(icon) = resolved {
+                let id = id.to_str().map(|text| text.to_string()).unwrap_or_default();
+                icons.push((view_model::action::SessionId::new(id), icon));
+            }
+        }
+    }
+    icons
 }
 
 /// The worker's answer to `update`.
@@ -1928,7 +2038,7 @@ fn load_fresh(
 
     match result {
         Ok(table) => {
-            let validated = match contract::validate(&lua, plugin, &table, &shared.diagnostics) {
+            let validated = match contract::validate(&lua, plugin, &table, dir, &shared.diagnostics) {
                 Ok(validated) => validated,
                 Err(error) => {
                     fail(shared, plugin, state.slot, generation, &error, None);

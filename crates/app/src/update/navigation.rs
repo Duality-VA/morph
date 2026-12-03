@@ -10,7 +10,8 @@ use std::borrow::Cow;
 use engine_core::{EngineError, EntryKind, ProviderId, Root, RootKind, VfsPath};
 use view_host::frame::notify::NotificationSpec;
 use view_host::{
-    HostUpdate, Location, LocationPath, NavKind, NavTarget, Place, PlaceKind, Writability,
+    HostUpdate, Location, LocationPath, NavKind, NavTarget, PathStyle, Place, PlaceKind,
+    QuickAccess, Writability,
 };
 use view_model::tokens::Tone;
 
@@ -35,13 +36,21 @@ pub fn navigate(state: &mut AppState, target: NavTarget) -> Vec<Command> {
             None => Vec::new(),
         },
         NavTarget::Crumb { depth } => crumb(state, depth),
-        NavTarget::Place { index } => match state.places.get(index) {
-            Some((_, path)) => {
-                let path = path.clone();
-                go(state, path, NavKind::New)
+        NavTarget::Place { index } => {
+            let Some((place, path)) = state.places.get(index) else {
+                return Vec::new();
+            };
+            let path = path.clone();
+            // The Recycle Bin is a virtual shell folder, so it opens in
+            // Explorer instead of navigating the VFS.
+            if place.kind == PlaceKind::Trash && cfg!(windows) {
+                return vec![Command::OpenWith {
+                    program: std::path::PathBuf::from("explorer.exe"),
+                    argument: std::ffi::OsString::from("shell:RecycleBinFolder"),
+                }];
             }
-            None => Vec::new(),
-        },
+            go(state, path, NavKind::New)
+        }
         NavTarget::Typed(text) => typed(state, &text),
     }
 }
@@ -201,14 +210,38 @@ pub fn roots_replied(state: &mut AppState, result: engine_core::Result<Vec<Root>
         }
     };
 
-    let places: Vec<(Place, VfsPath)> = roots
-        .iter()
-        .map(|root| (Place::from_root(root, style), root.path.clone()))
-        .collect();
     let home = roots
         .iter()
         .find(|root| root.kind == RootKind::Home)
         .map(|root| root.path.clone());
+    // The platform roots give Home, File System and drives. The XDG user
+    // folders (or the Windows Known Folders) and Trash live under Places, so
+    // insert them right after Home.
+    let quick = quick_access_places(style);
+    let trash = trash_place(style, home.as_ref());
+    let mut places: Vec<(Place, VfsPath)> = Vec::new();
+    let mut home_seen = false;
+    for root in &roots {
+        let path = root.path.clone();
+        places.push((Place::from_root(root, style), path.clone()));
+        if root.kind == RootKind::Home {
+            home_seen = true;
+            for (place, quick_path) in &quick {
+                if quick_path != &path {
+                    places.push((place.clone(), quick_path.clone()));
+                }
+            }
+            if let Some((place, trash_path)) = &trash
+                && trash_path != &path
+            {
+                places.push((place.clone(), trash_path.clone()));
+            }
+        }
+    }
+    if !home_seen {
+        places.extend(quick);
+        places.extend(trash);
+    }
     let first_reply = !state.roots_ready;
     let changed = places != state.places;
     state.places = places;
@@ -231,6 +264,83 @@ pub fn roots_replied(state: &mut AppState, result: engine_core::Result<Vec<Root>
     }
     commands.extend(maybe_start(state));
     commands
+}
+
+/// The well-known user folders under Places: the XDG user directories on
+/// Linux, the Known Folders on Windows, from the `dirs` crate. Missing folders
+/// are left out.
+fn quick_access_places(style: PathStyle) -> Vec<(Place, VfsPath)> {
+    let provider = ProviderId::new(crate::engine::PROVIDER_ID);
+    let items: [(QuickAccess, &'static str, Option<std::path::PathBuf>); 8] = [
+        (QuickAccess::Desktop, "Desktop", dirs::desktop_dir()),
+        (QuickAccess::Documents, "Documents", dirs::document_dir()),
+        (QuickAccess::Downloads, "Downloads", dirs::download_dir()),
+        (QuickAccess::Music, "Music", dirs::audio_dir()),
+        (QuickAccess::Pictures, "Pictures", dirs::picture_dir()),
+        (QuickAccess::Videos, "Videos", dirs::video_dir()),
+        (QuickAccess::Public, "Public", dirs::public_dir()),
+        (QuickAccess::Templates, "Templates", dirs::template_dir()),
+    ];
+    let mut seen: Vec<VfsPath> = Vec::new();
+    items
+        .into_iter()
+        .filter_map(|(kind, label, directory)| {
+            let directory = directory?;
+            if !directory.is_dir() {
+                return None;
+            }
+            let path = VfsPath::new(provider.clone(), directory).ok()?;
+            if seen.iter().any(|seen| seen == &path) {
+                return None;
+            }
+            let place = Place::from_parts(
+                PlaceKind::QuickAccess(kind),
+                LocationPath::from_vfs(&path, style),
+                label,
+            );
+            seen.push(path.clone());
+            Some((place, path))
+        })
+        .collect()
+}
+
+/// The Trash on Linux (the freedesktop `Trash/files` folder) or the Recycle
+/// Bin on Windows, which is a virtual shell folder and opens in Explorer.
+fn trash_place(style: PathStyle, home: Option<&VfsPath>) -> Option<(Place, VfsPath)> {
+    #[cfg(windows)]
+    {
+        let path = home?.clone();
+        let place = Place {
+            kind: PlaceKind::Trash,
+            path: LocationPath {
+                style,
+                root: "Recycle Bin".to_owned(),
+                segments: Vec::new(),
+            },
+            primary: "Recycle Bin".to_owned(),
+            secondary: None,
+        };
+        Some((place, path))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = home;
+        let provider = ProviderId::new(crate::engine::PROVIDER_ID);
+        let directory = dirs::data_local_dir()?.join("Trash").join("files");
+        // The freedesktop Trash is created lazily by desktops; make sure the
+        // place has a folder to open, without failing if it cannot.
+        let _ = std::fs::create_dir_all(&directory);
+        if !directory.is_dir() {
+            return None;
+        }
+        let path = VfsPath::new(provider, directory).ok()?;
+        let place = Place::from_parts(
+            PlaceKind::Trash,
+            LocationPath::from_vfs(&path, style),
+            "Trash",
+        );
+        Some((place, path))
+    }
 }
 
 /// Opens the first Location once both `roots()` and the Plugin_Runtime are

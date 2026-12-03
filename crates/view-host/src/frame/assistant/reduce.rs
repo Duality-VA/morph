@@ -89,6 +89,8 @@ pub enum PanelEffect {
     DeselectContextItem(String),
     /// Open one plugin as a project.
     OpenProject(String),
+    /// Delete a plugin the user owns, after confirmation.
+    DeletePlugin(String),
     /// Fork one plugin into a new project.
     ForkProject {
         /// The plugin to copy.
@@ -201,6 +203,35 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             state.assistant.composer_editor.perform(action);
             state.assistant.composer = state.assistant.composer_editor.text();
             state.assistant.focus = PanelFocus::Composer;
+            Vec::new()
+        }
+        PanelMessage::ComposerImagePasted {
+            width,
+            height,
+            rgba,
+        } => {
+            if !state.assistant.open || state.assistant.chat.running {
+                return Vec::new();
+            }
+            state.assistant.next_pasted_image = state.assistant.next_pasted_image.wrapping_add(1);
+            let id = state.assistant.next_pasted_image;
+            state
+                .assistant
+                .pasted_images
+                .push(crate::frame::assistant::state::PastedImage {
+                    id,
+                    width,
+                    height,
+                    rgba,
+                });
+            state.assistant.focus = PanelFocus::Composer;
+            Vec::new()
+        }
+        PanelMessage::ComposerImageRemoved(id) => {
+            state
+                .assistant
+                .pasted_images
+                .retain(|image| image.id != id);
             Vec::new()
         }
         PanelMessage::ComposerSubmitted | PanelMessage::SendPressed => send(state),
@@ -370,6 +401,13 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         }
         PanelMessage::StepSummaryToggled(position) => {
             let expanded = &mut state.assistant.chat.expanded_summaries;
+            if !expanded.remove(&position) {
+                expanded.insert(position);
+            }
+            Vec::new()
+        }
+        PanelMessage::ProjectGroupToggled(position) => {
+            let expanded = &mut state.assistant.chat.expanded_project_groups;
             if !expanded.remove(&position) {
                 expanded.insert(position);
             }
@@ -794,6 +832,7 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
         PanelMessage::ConversationOpened(conversation) => {
             state.assistant.chat.conversation = conversation;
             state.assistant.chat.expanded_events.clear();
+            state.assistant.chat.expanded_project_groups.clear();
             state.assistant.screen = if state.assistant.project.is_some()
                 && state.assistant.chat.mode() == view_model::assistant::Mode::Plugin
             {
@@ -1309,6 +1348,11 @@ pub(crate) fn send(state: &mut FrameState) -> Vec<PanelEffect> {
         return Vec::new();
     }
     let text = state.assistant.composer.trim().to_owned();
+    let text = if text.is_empty() {
+        "See the attached image.".to_owned()
+    } else {
+        text
+    };
     let chat = &mut state.assistant.chat;
     chat.push_user(&text, 0);
     chat.running = true;

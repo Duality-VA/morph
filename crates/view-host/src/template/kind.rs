@@ -5,7 +5,7 @@ use view_model::field::FieldRef;
 use view_model::format::{self, FormatTime, Formatted, ZoneOffsets};
 use view_model::template::{ColumnSpec, FolderCell};
 use view_model::tokens::Tone;
-use view_model::value::{CellValue, ChildCount, FieldValue, KindText};
+use view_model::value::{CellValue, ChildCount, FieldValue, FolderSize, KindText};
 
 use crate::template::store::StoreEntry;
 
@@ -212,6 +212,11 @@ pub fn cell(entry: &StoreEntry, column: &ColumnSpec, at: FormatTime<'_>) -> Cell
                 Formatted::Text(text) => (CellContent::Text(text), false),
                 Formatted::Misfit(text) => (CellContent::Text(text), true),
             },
+            // A lazy folder value that is still loading says so instead of
+            // looking unsupported.
+            None if pending_folder_value(entry, column) => {
+                (CellContent::Text("\u{2026}".to_owned()), false)
+            }
             None => (CellContent::Empty, false),
         },
         None => (default_content(entry, column, at.zone), false),
@@ -257,8 +262,22 @@ fn content_of(
         },
         None => match field {
             FieldRef::Size if column.folders == FolderCell::Count => {
+                // An Items column belongs to folders; a file has no item
+                // count, so it leaves the cell blank instead of showing its
+                // own size.
                 match (entry.kind, entry.child_count) {
                     (EntryKind::Directory, Some(count)) => CellContent::Text(count_text(count)),
+                    (EntryKind::Directory, None) => CellContent::Text("\u{2026}".to_owned()),
+                    _ => CellContent::Empty,
+                }
+            }
+            FieldRef::Size if column.folders == FolderCell::Size => {
+                match (entry.kind, entry.folder_size) {
+                    (EntryKind::Directory, Some(size)) => {
+                        CellContent::Text(folder_size_text(size))
+                    }
+                    // The walk is queued; an ellipsis says the size is coming.
+                    (EntryKind::Directory, None) => CellContent::Text("\u{2026}".to_owned()),
                     _ => cell_text(entry, field, at.zone),
                 }
             }
@@ -267,17 +286,50 @@ fn content_of(
     }
 }
 
+/// Whether a folder's cell is waiting on a lazy count or size.
+fn pending_folder_value(entry: &StoreEntry, column: &ColumnSpec) -> bool {
+    if entry.kind != EntryKind::Directory {
+        return false;
+    }
+    match column.field {
+        FieldRef::ChildCount => entry.child_count.is_none(),
+        FieldRef::Size => match column.folders {
+            FolderCell::Count => entry.child_count.is_none(),
+            FolderCell::Size => entry.folder_size.is_none(),
+            FolderCell::Default => false,
+        },
+        _ => false,
+    }
+}
+
 fn default_content(entry: &StoreEntry, column: &ColumnSpec, zone: &dyn ZoneOffsets) -> CellContent {
+    if matches!(column.field, FieldRef::Size) && column.folders == FolderCell::Count {
+        return match (entry.kind, entry.child_count) {
+            (EntryKind::Directory, Some(count)) => CellContent::Text(count_text(count)),
+            (EntryKind::Directory, None) => CellContent::Text("\u{2026}".to_owned()),
+            _ => CellContent::Empty,
+        };
+    }
     if matches!(column.field, FieldRef::Size)
-        && column.folders == FolderCell::Count
+        && column.folders == FolderCell::Size
         && entry.kind == EntryKind::Directory
     {
-        return match entry.child_count {
-            Some(count) => CellContent::Text(count_text(count)),
-            None => CellContent::Empty,
+        return match entry.folder_size {
+            Some(size) => CellContent::Text(folder_size_text(size)),
+            None => CellContent::Text("\u{2026}".to_owned()),
         };
     }
     cell_text(entry, &column.field, zone)
+}
+
+/// The folder-size cell text, with `≥` when the walk was cut.
+pub fn folder_size_text(size: FolderSize) -> String {
+    let text = format::size(size.bytes);
+    if size.cut {
+        format!("\u{2265} {text}")
+    } else {
+        text
+    }
 }
 
 /// The folder-count cell text, with `+` when the count was cut.
@@ -329,7 +381,14 @@ pub fn cell_text(entry: &StoreEntry, field: &FieldRef, zone: &dyn ZoneOffsets) -
                 CellContent::Text(entry.ext.clone())
             }
         }
-        FieldRef::ChildCount | FieldRef::Computed(_) => CellContent::Empty,
+        // `child_count` means a folder's item count: a file has none, and a
+        // folder whose listing is still queued says so with an ellipsis.
+        FieldRef::ChildCount => match (entry.kind, entry.child_count) {
+            (EntryKind::Directory, Some(count)) => CellContent::Text(count_text(count)),
+            (EntryKind::Directory, None) => CellContent::Text("\u{2026}".to_owned()),
+            _ => CellContent::Empty,
+        },
+        FieldRef::Computed(_) => CellContent::Empty,
         FieldRef::Scraped(name) => match entry.fields.get(name) {
             None => CellContent::Empty,
             Some(FieldValue::Text(text)) => CellContent::Text(text.clone()),
@@ -379,7 +438,9 @@ mod tests {
             attributes: None,
             fields: FieldSet::new(),
             child_count: None,
+            folder_size: None,
             file_names: std::collections::HashMap::new(),
+            icon: None,
         }
     }
 
@@ -672,7 +733,9 @@ mod tests {
                 attributes: None,
                 fields: FieldSet::new(),
                 child_count: None,
+                folder_size: None,
                 file_names: std::collections::HashMap::new(),
+                icon: None,
             };
             let column = default_column(field);
             let at = FormatTime { zone: &FixedOffset::UTC, now_ms: 0 };

@@ -160,6 +160,13 @@ fn key_and_title(
                     let year = day.chars().take(4).collect::<String>();
                     Some((GroupKey::Text(year.clone()), year))
                 }
+                Some(Bucket::RelativeDate) => {
+                    let (rank, title) = relative_date_group(*time, at);
+                    Some((
+                        GroupKey::Number(view_model::rules::Num::new(f64::from(rank))?),
+                        title.to_owned(),
+                    ))
+                }
                 Some(Bucket::FirstLetter) => {
                     *misfit = true;
                     None
@@ -185,6 +192,50 @@ fn key_and_title(
             }
         }
     }
+}
+
+/// The Windows-style date groups, in their fixed display order.
+fn relative_date_group(time: i64, at: FormatTime<'_>) -> (u32, &'static str) {
+    const DAY_MS: i64 = 86_400_000;
+    let day = |ms: i64| {
+        ms.saturating_add(i64::from(at.zone.offset_minutes_at(ms)) * 60_000)
+            .div_euclid(DAY_MS)
+    };
+    let age = day(at.now_ms).saturating_sub(day(time));
+    if age <= 0 {
+        return (0, "Today");
+    }
+    if age == 1 {
+        return (1, "Yesterday");
+    }
+    if age < 7 {
+        return (2, "Earlier this week");
+    }
+    if age < 14 {
+        return (3, "Last week");
+    }
+    let (now_year, now_month) = year_month(at.now_ms, at.zone);
+    let (then_year, then_month) = year_month(time, at.zone);
+    if now_year == then_year && now_month == then_month {
+        return (4, "Earlier this month");
+    }
+    if now_year * 12 + i64::from(now_month) - (then_year * 12 + i64::from(then_month)) == 1 {
+        return (5, "Last month");
+    }
+    if now_year == then_year {
+        return (6, "Earlier this year");
+    }
+    (7, "A long time ago")
+}
+
+fn year_month(ms: i64, zone: &dyn view_model::format::ZoneOffsets) -> (i64, u32) {
+    let text = format::date(ms, zone);
+    let mut parts = text
+        .split(['-', ' '])
+        .filter_map(|part| part.parse::<i64>().ok());
+    let year = parts.next().unwrap_or(0);
+    let month = u32::try_from(parts.next().unwrap_or(1)).unwrap_or(1);
+    (year, month)
 }
 
 fn title_of(

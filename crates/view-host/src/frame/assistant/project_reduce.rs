@@ -186,6 +186,24 @@ pub(crate) fn reduce(state: &mut FrameState, message: ProjectMessage) -> Vec<Pan
             Vec::new()
         }
         ProjectMessage::ConfirmFork => confirm_fork(state),
+        ProjectMessage::Delete(id) => {
+            let Some(row) = state.assistant.landing.rows.iter().find(|row| row.id == id) else {
+                return Vec::new();
+            };
+            let name = row.name.clone();
+            state.assistant.landing.error = None;
+            state.assistant.landing.dialog = Some(LandingDialog::Delete { id, name });
+            Vec::new()
+        }
+        ProjectMessage::ConfirmDelete => {
+            let Some(LandingDialog::Delete { id, .. }) =
+                state.assistant.landing.dialog.clone()
+            else {
+                return Vec::new();
+            };
+            state.assistant.landing.dialog = None;
+            vec![PanelEffect::DeletePlugin(id)]
+        }
         ProjectMessage::CancelDialog => {
             state.assistant.landing.dialog = None;
             state.assistant.landing.error = None;

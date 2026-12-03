@@ -161,6 +161,7 @@ fn fake_definition(status: &str) -> ViewNode {
                         tone: Tone::Accent,
                     },
                     ViewNode::Icon {
+                        asset: None,
                         name: view_model::icon::IconName::Star,
                         tone: Tone::Warning,
                         size: TextSize::Md,

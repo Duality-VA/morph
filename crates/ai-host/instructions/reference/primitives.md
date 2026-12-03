@@ -16,7 +16,7 @@ Every primitive takes one table. A Definition may hold one template.
 | `ui.spacer { ... }` | `grow` |
 | `ui.divider()` | none |
 | `ui.text { ... }` | `value`, `size`, `tone`, `weight`, `wrap`, `width`, `height` |
-| `ui.icon { ... }` | `name`, `size`, `tone` |
+| `ui.icon { ... }` | `name`, `size`, `tone`; `name` is a host icon or `assets/<name>.svg` |
 | `ui.badge { ... }` | `label`, `tone` |
 | `ui.progress { ... }` | `value`, `tone` |
 | `ui.button { ... }` | `label`, `icon`, `style`, `on_press`, `width`, `height` |
@@ -26,9 +26,35 @@ Every primitive takes one table. A Definition may hold one template.
 | `ui.image { ... }` | `entry` (a Session_Id), `size` (`sm`, `md`, `lg`), `width`, `height` |
 | `ui.table { ... }`, `ui.tree { ... }`, `ui.grid { ... }`, `ui.cards { ... }` | see `templates` |
 
-`children` is the sequence part of a `column`, `row`, `container` or
-`scrollable`. Tones are `default`, `muted`, `accent`, `success`, `warning`,
-`danger` and `info`.
+Children are the sequence part of a `column`, `row`, `container` or
+`scrollable`: write them positionally. An explicit `children = { ... }` table is
+also accepted, and the two forms may be combined.
+
+Tones are `default`, `muted`, `accent`, `success`, `warning`, `danger` and
+`info`.
+
+## Custom layouts
+
+A view is not limited to the built-in templates. `render` may return a layout
+that composes primitives and wraps at most one template:
+
+```lua
+render = function(state, data)
+    return ui.column {
+        ui.text { value = data.location.name, size = "lg", weight = "bold" },
+        ui.table {
+            columns = {
+                { label = "Name", field = "name", width = 4 },
+                { label = "Size", field = "size", align = "end", folders = "size" },
+            },
+        },
+    }
+end
+```
+
+Use `ui.row` with `width = { portion = ... }` for side-by-side panes (a tree
+and a preview), and `ui.container` for a padded card around one pane. A layout
+without a template is valid too; draw the whole view from primitives.
 
 ## Layout props
 

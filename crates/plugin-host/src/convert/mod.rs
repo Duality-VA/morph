@@ -11,7 +11,7 @@ pub(crate) mod source;
 pub(crate) mod template_props;
 
 #[allow(unused_imports)]
-pub(crate) use elements::{convert, convert_with_issued};
+pub(crate) use elements::{convert, convert_with_dir, convert_with_issued};
 
 #[cfg(test)]
 mod tests;

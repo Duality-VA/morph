@@ -19,7 +19,7 @@ return {
                 return ui.table {
                     columns = {
                         { label = "Name", field = "name" },
-                        { label = "Size", field = "size", folders = "count" },
+                        { label = "Size", field = "size", folders = "size" },
                         { label = "Items", field = "child_count" },
                     },
                     summary = {

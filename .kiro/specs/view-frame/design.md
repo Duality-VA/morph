@@ -433,7 +433,7 @@ pub struct TableSpec { pub columns: Vec<ColumnSpec>, pub sort: Option<SortSpec>,
 impl TableSpec { /// name (weight 3), size, kind, modified — view.md §6.2
     pub fn default_columns() -> Vec<ColumnSpec>; }
 pub struct ColumnSpec { pub field: FieldRef, pub label: Option<String>, pub width: NonZeroU16, pub align: ColumnAlign }
-pub enum ColumnAlign { Start, End }
+pub enum ColumnAlign { Start, Center, End }
 pub struct SortSpec { pub by: FieldRef, pub dir: SortDir }
 pub enum SortDir { Asc, Desc }
 pub struct GridSpec { pub title: FieldRef, pub subtitle: Option<FieldRef>, pub badges: Option<FieldRef>,

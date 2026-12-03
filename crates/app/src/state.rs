@@ -341,6 +341,8 @@ pub struct AssistantState {
     pub memory: crate::assistant::memory::Memory,
     /// The conversation `memory` belongs to; a different one starts it afresh.
     pub memory_conversation: Option<view_model::assistant::ConversationId>,
+    /// API reference topics already read in this conversation.
+    pub reference: crate::assistant::memory::ReferenceMemory,
     /// The open Plugin_Project and the records read at start.
     pub project: crate::assistant::project::ProjectState,
 }
@@ -417,6 +419,8 @@ pub struct AppState {
     pub plugin_dirs: Vec<PathBuf>,
     /// The active view address.
     pub active_view: Option<ViewAddress>,
+    /// A saved view waiting for the host's `ViewChosen` batch to finish.
+    pub pending_view_restore: Option<ViewAddress>,
     /// The views offered for the Location.
     pub offered: Vec<OfferedView>,
     /// The active view instance and the render id of its last definition.
@@ -445,6 +449,8 @@ pub struct AppState {
     pub fields: FieldValues,
     /// Child_Counts of the open Location's folders.
     pub child_counts: crate::child_count::ChildCounts,
+    /// Recursive sizes of the open Location's folders.
+    pub folder_sizes: crate::folder_size::FolderSizes,
     /// Decoded thumbnails of the open Location (Requirement 35).
     pub thumbs: crate::thumbs::Thumbnails,
     /// The Permission grants the Shell loaded and the user approved.
@@ -512,6 +518,8 @@ impl AppState {
     #[must_use]
     pub fn new(plugin_dirs: Vec<PathBuf>, config_dir: ConfigDir) -> Self {
         let now = Instant::now();
+        let mut thumbs = crate::thumbs::Thumbnails::default();
+        thumbs.set_cache_dir(config_dir.data_dir.join("thumbnails"));
         Self {
             frame: FrameState::new(view_host::DisplaySettings::default()),
             assistant: AssistantState {
@@ -533,6 +541,7 @@ impl AppState {
             plugin_phase: PluginPhase::default(),
             plugin_dirs,
             active_view: None,
+            pending_view_restore: None,
             offered: Vec::new(),
             active_instance: None,
             expanded: BTreeSet::new(),
@@ -547,7 +556,8 @@ impl AppState {
             filters: Filters::default(),
             fields: HashMap::new(),
             child_counts: crate::child_count::ChildCounts::default(),
-            thumbs: crate::thumbs::Thumbnails::default(),
+            folder_sizes: crate::folder_size::FolderSizes::default(),
+            thumbs,
             grants: plugin_host::GrantSet::new(),
             thumb_warnings: std::collections::HashSet::new(),
             confirmed_uris: std::collections::HashSet::new(),

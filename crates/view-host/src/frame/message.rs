@@ -103,12 +103,19 @@ pub enum FrameMessage {
     RegionPressed(FocusRegion),
     /// A view was chosen from the switcher.
     ViewChosen(ViewChoiceId),
+    /// A plugin was chosen in the view switcher's left column.
+    ViewModalPluginChosen(String),
     /// The theme choice changed.
     SetTheme(ThemeChoice),
     /// The font scale changed.
     SetFontScale(FontScale),
     /// The density changed.
     SetDensity(Density),
+    /// The interface font family changed.
+    SetFontFamily(String),
+    /// The editor program the Settings screen chose changed. Empty means
+    /// auto-detect.
+    SetEditor(String),
     /// The platform theme changed.
     SystemModeChanged(SystemMode),
     /// The divider was pressed.
@@ -500,4 +507,6 @@ pub enum FrameCommand {
     NextTab,
     /// Show the previous tab.
     PreviousTab,
+    /// Open or close the view switcher.
+    ViewSwitcher,
 }

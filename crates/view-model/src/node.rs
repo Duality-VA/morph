@@ -71,8 +71,10 @@ pub enum ViewNode {
     },
     /// An icon.
     Icon {
-        /// The icon name.
+        /// The host icon name, used when `asset` is absent.
         name: IconName,
+        /// A plugin asset icon, when the plugin supplied one.
+        asset: Option<crate::icon::ViewIcon>,
         /// The icon tone.
         tone: Tone,
         /// The icon size.

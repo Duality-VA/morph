@@ -41,6 +41,12 @@ pub struct Settings {
     pub tabs: Vec<String>,
     /// The index of the open tab among `tabs`.
     pub active_tab: usize,
+    /// Table column widths the person dragged, keyed by field.
+    pub column_widths: std::collections::BTreeMap<String, u16>,
+    /// The view chosen for a folder, keyed by its display path.
+    pub folder_views: std::collections::BTreeMap<String, String>,
+    /// The interface's font family.
+    pub font_family: String,
 }
 
 /// The `[open_with]` table. The Settings screen field belongs to the settings
@@ -66,6 +72,9 @@ impl Default for Settings {
             square_corners: false,
             tabs: Vec::new(),
             active_tab: 0,
+            column_widths: std::collections::BTreeMap::new(),
+            folder_views: std::collections::BTreeMap::new(),
+            font_family: crate::fonts::DEFAULT.to_owned(),
         }
     }
 }
@@ -77,6 +86,24 @@ impl Settings {
     pub fn sanitised(mut self) -> Self {
         self.font_scale = nearest_step(self.font_scale);
         self.sidebar_width = SidebarWidth::clamped(self.sidebar_width).px();
+        for width in self.column_widths.values_mut() {
+            *width = (*width).clamp(60, 2_000);
+        }
+        self.font_family = self.font_family.trim().to_owned();
+        if self.font_family.is_empty()
+            || self.font_family.len() > 128
+            || self.font_family.chars().any(char::is_control)
+        {
+            self.font_family = crate::fonts::DEFAULT.to_owned();
+        }
+        self.folder_views.retain(|path, view| {
+            !path.is_empty()
+                && path.len() <= 4_096
+                && !view.is_empty()
+                && view.len() <= 256
+                && !path.chars().any(char::is_control)
+                && !view.chars().any(char::is_control)
+        });
         self.assistant = self.assistant.sanitised();
         self.open_with.editor = self.open_with.editor.and_then(|editor| {
             let editor = editor.trim();
@@ -101,6 +128,8 @@ impl Settings {
             show_hidden: self.show_hidden,
             reopen_tabs: self.reopen_tabs,
             square_corners: self.square_corners,
+            font_family: intern_font(&self.font_family),
+            editor: intern_font(self.open_with.editor.as_deref().unwrap_or("")),
         }
     }
 
@@ -118,13 +147,34 @@ impl Settings {
             sidebar_width: display.sidebar_width.px(),
             show_hidden,
             assistant: AssistantSettings::default(),
-            open_with: OpenWithSettings::default(),
+            open_with: OpenWithSettings {
+                editor: (!display.editor.is_empty()).then(|| display.editor.to_owned()),
+            },
             reopen_tabs: display.reopen_tabs,
             square_corners: display.square_corners,
             tabs: Vec::new(),
             active_tab: 0,
+            column_widths: std::collections::BTreeMap::new(),
+            folder_views: std::collections::BTreeMap::new(),
+            font_family: display.font_family.to_owned(),
         }
     }
+}
+
+/// Interns a font family name for the `&'static str` in `DisplaySettings`.
+fn intern_font(name: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = cache.get(name) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    cache.insert(leaked);
+    leaked
 }
 
 /// The nearest of [`FontScale::STEPS`] to `percent`.

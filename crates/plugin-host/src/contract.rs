@@ -18,6 +18,9 @@ const REQUIRED: [&str; 5] = ["id", "title", "matches", "init", "render"];
 /// The optional keys of one View_Table.
 const OPTIONAL: [&str; 3] = ["icon", "update", "scrape"];
 
+/// The largest SVG a view icon may be.
+const MAX_VIEW_ICON_BYTES: u64 = 256 * 1024;
+
 /// One validated view whose Lua functions the worker keeps alive.
 #[derive(Debug)]
 pub(crate) struct ViewSlot {
@@ -45,6 +48,7 @@ pub(crate) fn validate(
     lua: &Lua,
     plugin: &PluginId,
     plugin_table: &Table,
+    dir: &std::path::Path,
     diagnostics: &Arc<Mutex<DiagnosticStore>>,
 ) -> Result<ValidatedViews, RuntimeError> {
     let views = match plugin_table.raw_get::<Value>("views") {
@@ -92,7 +96,7 @@ pub(crate) fn validate(
             continue;
         };
 
-        match validate_view(lua, plugin, index, &view, diagnostics) {
+        match validate_view(lua, plugin, index, &view, dir, diagnostics) {
             Ok(Some(slot)) => {
                 let id = slot.info.address.view().as_str().to_owned();
                 if let Some(first) = seen.get(&id) {
@@ -161,6 +165,7 @@ fn validate_view(
     plugin: &PluginId,
     index: usize,
     view: &Table,
+    dir: &std::path::Path,
     diagnostics: &Arc<Mutex<DiagnosticStore>>,
 ) -> Result<Option<ViewSlot>, String> {
     let id = match view.raw_get::<Value>("id") {
@@ -218,29 +223,35 @@ fn validate_view(
     };
 
     let icon = match view.raw_get::<Value>("icon") {
-        Ok(Value::Nil) => view_model::icon::IconName::Views,
+        Ok(Value::Nil) => view_model::icon::ViewIcon::default(),
         Ok(Value::String(text)) => match text.to_str() {
             Ok(text) => {
                 let count = text.chars().count();
-                if count == 0 || count > 64 {
+                if count == 0 || count > 256 {
                     return failure(format!(
-                        "view {index} ({address}): key `icon` must be 1 to 64 characters"
+                        "view {index} ({address}): key `icon` must be 1 to 256 characters"
                     ));
                 }
                 match view_model::icon::IconName::from_name(&text) {
-                    Some(icon) => icon,
-                    None => {
-                        record(
-                            diagnostics,
-                            plugin,
-                            Some(&view_name),
-                            Severity::Warning,
-                            format!(
-                                "view {index} ({address}): unknown icon {text:?}; using \"views\""
-                            ),
-                        );
-                        view_model::icon::IconName::Views
-                    }
+                    Some(icon) => view_model::icon::ViewIcon::Host(icon),
+                    None => match read_icon_asset(dir, &text) {
+                        Ok(bytes) => view_model::icon::ViewIcon::Asset {
+                            path: text.to_string(),
+                            bytes,
+                        },
+                        Err(reason) => {
+                            record(
+                                diagnostics,
+                                plugin,
+                                Some(&view_name),
+                                Severity::Warning,
+                                format!(
+                                    "view {index} ({address}): {reason}; using \"views\""
+                                ),
+                            );
+                            view_model::icon::ViewIcon::default()
+                        }
+                    },
                 }
             }
             Err(_) => {
@@ -390,6 +401,64 @@ fn validate_view(
         run,
         scraper,
     }))
+}
+
+/// Reads a view's `assets/*.svg` icon, bounded and kept inside the plugin.
+///
+/// The bytes travel with the view, so rendering never opens a file. A path
+/// that leaves `assets/`, resolves outside the plugin, is not an SVG or is
+/// over [`MAX_VIEW_ICON_BYTES`] is a warning, not a load failure.
+pub(crate) fn read_icon_asset(
+    dir: &std::path::Path,
+    path: &str,
+) -> Result<Arc<[u8]>, String> {
+    if !is_asset_path(path) {
+        return Err(format!("unknown icon {path:?}"));
+    }
+    let target = dir.join(path);
+    let real = target
+        .canonicalize()
+        .map_err(|_| format!("icon asset {path:?} was not found"))?;
+    let root = dir
+        .canonicalize()
+        .map_err(|_| "the plugin directory is unavailable".to_owned())?;
+    if !real.starts_with(&root) {
+        return Err(format!("icon asset {path:?} leaves the plugin"));
+    }
+    let size = std::fs::metadata(&real)
+        .map_err(|_| format!("icon asset {path:?} cannot be read"))?
+        .len();
+    if size == 0 || size > MAX_VIEW_ICON_BYTES {
+        return Err(format!(
+            "icon asset {path:?} must be 1 byte to {} KiB",
+            MAX_VIEW_ICON_BYTES / 1024
+        ));
+    }
+    let bytes = std::fs::read(&real).map_err(|_| format!("icon asset {path:?} cannot be read"))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("icon asset {path:?} is not text SVG"))?;
+    if !text.to_ascii_lowercase().contains("<svg") {
+        return Err(format!("icon asset {path:?} is not an SVG"));
+    }
+    Ok(Arc::from(bytes))
+}
+
+/// Whether `path` is a safe `assets/*.svg` inside the plugin.
+pub(crate) fn is_asset_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("assets/") else {
+        return false;
+    };
+    if rest.is_empty() || path.len() > 256 || !path.to_ascii_lowercase().ends_with(".svg") {
+        return false;
+    }
+    rest.split('/').all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+            })
+    })
 }
 
 fn read_string(view: &Table, key: &str) -> Result<Option<String>, String> {

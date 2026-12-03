@@ -5,14 +5,14 @@
 //! carries a diff opens it as a read-only monospace block when pressed.
 
 use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Alignment, Element, Font, Length, Padding};
+use iced::{Alignment, Background, Border, Element, Font, Length, Padding};
 use view_model::palette::Palette;
 use view_model::project::ProjectHeader;
 use view_model::project::{ProjectEvent, ProjectEventKind};
 use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
 
 use crate::assets::Assets;
-use crate::frame::assistant::kit::{self, Kind, text_button};
+use crate::frame::assistant::kit::{self, Kind};
 use crate::frame::assistant::message::{PanelMessage, ProjectMessage};
 use crate::frame::assistant::project_reduce::ProjectControls;
 use crate::frame::assistant::screens;
@@ -130,6 +130,7 @@ fn diff_block<'a>(
 /// (Requirement 15.2).
 pub(crate) fn header<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     palette: Palette,
     project: &'a ProjectHeader,
 ) -> Element<'a, FrameMessage> {
@@ -137,99 +138,63 @@ pub(crate) fn header<'a>(
     let controls = ProjectControls::of(project, panel.chat.running);
     let send =
         |message: ProjectMessage, enabled: bool| enabled.then_some(PanelMessage::Project(message));
-    let status_tone = match project.status {
-        view_model::project::ProjectStatus::Saved => ColorToken::Success,
-        view_model::project::ProjectStatus::Draft => ColorToken::TextMuted,
-        view_model::project::ProjectStatus::UnsavedChanges => ColorToken::Warning,
-    };
-    let errors = if project.errors == 0 {
-        "0 errors".to_owned()
-    } else {
-        format!("{} errors", project.errors)
-    };
-    let chevron = if panel.diagnostics_open {
-        "\u{25be}"
-    } else {
-        "\u{25b8}"
-    };
-
-    let title = row![
-        text(&project.name)
-            .size(px(state, TextSize::Md))
-            .font(BOLD)
-            .color(col(palette, ColorToken::Text)),
-        text(format!("\u{b7} {}", project.status.label()))
-            .size(px(state, TextSize::Sm))
-            .color(col(palette, status_tone)),
-        iced::widget::Space::new().width(Length::Fill),
-        text_button(
+    let mut header: Vec<Element<'a, FrameMessage>> = vec![
+        container(
+            text(&project.name)
+                .size(px(state, TextSize::Md))
+                .font(BOLD)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(col(palette, ColorToken::Text)),
+        )
+        .width(Length::Fill)
+        .clip(true)
+        .into(),
+        kit::icon_button_colored(
             state,
+            assets,
             palette,
-            format!("{errors} {chevron}"),
-            Some(PanelMessage::Project(ProjectMessage::ShowDiagnostics)),
-            if project.errors == 0 {
-                Kind::Ghost
-            } else {
-                Kind::Danger
-            },
-        ),
-    ]
-    .spacing(space(SpaceToken::Xs))
-    .align_y(Alignment::Center);
-
-    let mut buttons: Vec<Element<'a, FrameMessage>> = vec![
-        text_button(
-            state,
-            palette,
+            IconName::Save,
             "Save",
             send(ProjectMessage::Save, controls.save),
-            Kind::Primary,
-        ),
-        text_button(
-            state,
-            palette,
-            "Revert",
-            send(ProjectMessage::Revert, controls.revert),
             Kind::Secondary,
+            action_color(palette, ColorToken::Success),
         ),
-        text_button(
+        kit::icon_button_colored(
             state,
+            assets,
             palette,
+            IconName::Refresh,
+            "Revert to the saved version",
+            send(ProjectMessage::Revert, controls.revert),
+            Kind::Ghost,
+            action_color(palette, ColorToken::Accent),
+        ),
+        kit::icon_button_colored(
+            state,
+            assets,
+            palette,
+            IconName::Close,
             "Close project",
             send(ProjectMessage::Close, controls.close),
-            Kind::Secondary,
+            Kind::Ghost,
+            action_color(palette, ColorToken::Danger),
         ),
     ];
     if !project.ever_saved {
-        buttons.push(text_button(
+        header.push(kit::icon_button_colored(
             state,
+            assets,
             palette,
+            IconName::Trash,
             "Discard draft",
             send(ProjectMessage::Discard, controls.discard),
             Kind::Danger,
+            action_color(palette, ColorToken::Danger),
         ));
     }
 
-    let warning = match project.status {
-        view_model::project::ProjectStatus::Saved => None,
-        view_model::project::ProjectStatus::Draft => Some("This plugin has not been saved yet."),
-        view_model::project::ProjectStatus::UnsavedChanges => {
-            Some("This plugin has changes that are not saved.")
-        }
-    };
-
-    let mut lines: Vec<Element<'a, FrameMessage>> = vec![
-        title.into(),
-        row(buttons).spacing(space(SpaceToken::Xs)).into(),
-    ];
-    if let Some(warning) = warning {
-        lines.push(
-            text(warning)
-                .size(px(state, TextSize::Xs))
-                .color(col(palette, ColorToken::Warning))
-                .into(),
-        );
-    }
+    let mut lines: Vec<Element<'a, FrameMessage>> =
+        vec![row(header).spacing(space(SpaceToken::Xs)).align_y(Alignment::Center).into()];
     match panel.project_confirm {
         Some(ProjectConfirm::Revert) => lines.push(screens::confirm(
             state,
@@ -261,18 +226,68 @@ pub(crate) fn header<'a>(
         lines.push(diagnostics_list(state, palette, &panel.project_diagnostics));
     }
 
-    container(column(lines).spacing(space(SpaceToken::Xs)))
+    let tone = match project.status {
+        view_model::project::ProjectStatus::Saved => ColorToken::Success,
+        view_model::project::ProjectStatus::Draft => ColorToken::TextMuted,
+        view_model::project::ProjectStatus::UnsavedChanges => ColorToken::Warning,
+    };
+    let card = container(column(lines).spacing(space(SpaceToken::Xs)))
         .width(Length::Fill)
         .padding(Padding::from([
             space(SpaceToken::Sm),
             space(SpaceToken::Sm),
         ]))
-        .style(kit::card_style(
-            palette,
-            ColorToken::SurfaceAlt,
-            Some(ColorToken::Border),
-        ))
-        .into()
+        // Just an outline: the fieldset sits on the panel, not on its own fill.
+        .style(move |_| container::Style {
+            background: None,
+            border: Border {
+                color: col(palette, ColorToken::Border),
+                width: 1.0,
+                radius: kit::RADIUS.into(),
+            },
+            ..container::Style::default()
+        });
+    let legend = container(
+        text(project.status.label())
+            .size(px(state, TextSize::Xs))
+            .color(col(palette, tone)),
+    )
+    .padding(Padding::from([0.0, 6.0]))
+    .style(move |_| container::Style {
+        // The panel's own colour, so the border is interrupted invisibly.
+        background: Some(Background::Color(col(palette, ColorToken::Surface))),
+        ..container::Style::default()
+    });
+    // Half the legend's height: the card's top border then runs through the
+    // middle of the label, like a fieldset legend.
+    let shifted = container(card)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 7.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+    iced::widget::stack(vec![
+        shifted.into(),
+        container(legend)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Start)
+            .into(),
+    ])
+    .width(Length::Fill)
+    .into()
+}
+
+/// A soft action colour: the token blended a quarter towards muted text so it
+/// has hue without becoming a bright accent.
+fn action_color(palette: Palette, token: ColorToken) -> iced::Color {
+    kit::mix(
+        col(palette, token),
+        col(palette, ColorToken::TextMuted),
+        0.25,
+    )
 }
 
 /// The Draft's Structured_Diagnostics, one monospace line each (Requirement 15.7).

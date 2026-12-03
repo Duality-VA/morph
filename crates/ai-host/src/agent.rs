@@ -164,6 +164,14 @@ pub enum TurnEvent {
         /// The new text.
         delta: String,
     },
+    /// An API reference topic was read, so the Shell can keep it for the next
+    /// Turn of this conversation.
+    Reference {
+        /// The topic name.
+        topic: String,
+        /// The section the model saw.
+        text: String,
+    },
     /// A Step started; this is also the one Status_Line.
     StepStarted(Step),
     /// A Step finished.
@@ -182,6 +190,9 @@ pub enum TurnEvent {
     },
     /// A card asks for a decision.
     Approval(ApprovalCard),
+    /// The person allowed a capability for a session or a folder, so the Shell
+    /// can keep the Grant for later Turns.
+    Granted(Grant),
     /// A non-fatal warning.
     Warning(String),
     /// A typed failure card.
@@ -284,7 +295,12 @@ pub async fn run(
             Some(ProviderEvent::Reasoning { delta }) => {
                 let _ = events.send(TurnEvent::Reasoning { delta });
             }
-            Some(ProviderEvent::StepStarted { id, tool, label }) => {
+            Some(ProviderEvent::StepStarted {
+                id,
+                tool,
+                label,
+                input,
+            }) => {
                 let reserved = {
                     let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
                     budget.reserve_call()
@@ -298,7 +314,7 @@ pub async fn run(
                 let step = Step {
                     id,
                     label: step_label(&tool, label.as_deref()),
-                    input: String::new(),
+                    input,
                     tool,
                     outcome: StepOutcome::Running,
                     reasoning: String::new(),

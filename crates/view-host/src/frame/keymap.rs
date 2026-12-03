@@ -122,6 +122,9 @@ pub const ASSISTANT_TOGGLE: KeyChord = KeyChord {
 /// The assistant toggle's tooltip label.
 pub const ASSISTANT_TOGGLE_LABEL: &str = "Ctrl+Shift+A";
 
+/// The view switcher's chord label.
+pub const VIEW_SWITCHER_LABEL: &str = "Ctrl+Shift+V";
+
 /// Whether `chord` is the assistant panel's toggle.
 pub fn is_assistant_toggle(chord: KeyChord) -> bool {
     chord.key == ASSISTANT_TOGGLE.key
@@ -132,7 +135,7 @@ pub fn is_assistant_toggle(chord: KeyChord) -> bool {
 }
 
 /// The whole map, one row per binding, in `view.md` §4.7 order.
-pub static KEYMAP: [KeyBinding; 23] = [
+pub static KEYMAP: [KeyBinding; 24] = [
     KeyBinding {
         chord: KeyChord {
             key: KeyName::ArrowLeft,
@@ -363,6 +366,16 @@ pub static KEYMAP: [KeyBinding; 23] = [
         repeats: false,
         label: "Ctrl+Shift+Tab",
     },
+    KeyBinding {
+        chord: KeyChord {
+            key: KeyName::Char('v'),
+            mods: CTRL_SHIFT,
+        },
+        command: FrameCommand::ViewSwitcher,
+        in_text_field: InTextField::Fires,
+        repeats: false,
+        label: VIEW_SWITCHER_LABEL,
+    },
 ];
 
 /// Looks up a chord with an exact key and modifier match.
@@ -390,8 +403,8 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn keymap_has_the_twenty_three_documented_rows() {
-        assert_eq!(KEYMAP.len(), 23);
+    fn keymap_has_the_twenty_four_documented_rows() {
+        assert_eq!(KEYMAP.len(), 24);
         assert_eq!(
             KEYMAP
                 .iter()
@@ -421,6 +434,7 @@ mod tests {
                 "Ctrl+W",
                 "Ctrl+Tab",
                 "Ctrl+Shift+Tab",
+                "Ctrl+Shift+V",
             ]
         );
     }

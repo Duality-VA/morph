@@ -11,7 +11,8 @@ use iced::mouse;
 use iced::widget::container::Style as ContainerStyle;
 use iced::widget::slider;
 use iced::widget::{
-    Responsive, Space, button, column, container, mouse_area, row, rule, scrollable, text, toggler,
+    Responsive, Space, button, column, container, mouse_area, pick_list, row, rule, scrollable,
+    text, toggler,
 };
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 use view_model::icon::IconName;
@@ -26,9 +27,13 @@ use crate::frame::toolbar::ToolbarControl;
 use crate::frame::ui::{BOLD, col, icon_element, px, segment, space};
 use crate::theme;
 
-/// The card's size at full size; a smaller window shrinks it to fit.
-const WIDTH: f32 = 620.0;
-const HEIGHT: f32 = 420.0;
+/// The card's maximum size; it grows with the window and shrinks to fit.
+const WIDTH: f32 = 660.0;
+/// The cap fits the Appearance page at 100%; it scales with the font size so
+/// 120% and 130% do not clip. The longer Keyboard shortcuts page scrolls.
+const HEIGHT: f32 = 500.0;
+/// The share of the window's height the card takes before its cap.
+const HEIGHT_SHARE: f32 = 0.86;
 /// The title bar's height.
 const TITLE_HEIGHT: f32 = 40.0;
 /// The page list's width.
@@ -68,8 +73,16 @@ pub(crate) fn layer<'a>(
         return Space::new().into();
     };
     Responsive::new(move |size| {
-        let width = WIDTH.min(size.width - 16.0).max(320.0);
-        let height = HEIGHT.min(size.height - 16.0).max(240.0);
+        let scale = f32::from(state.settings.font_scale.percent()) / 100.0;
+        let width = (WIDTH * (0.8 + 0.2 * scale))
+            .min(size.width - 16.0)
+            .max(320.0);
+        // Use most of a tall window instead of a fixed height, so a page that
+        // fits does not grow a scrollbar; a short window still fits.
+        let height = (size.height * HEIGHT_SHARE)
+            .min(HEIGHT * scale)
+            .max(280.0)
+            .min((size.height - 16.0).max(1.0));
         let (x, y) = window.origin.map_or(
             ((size.width - width) / 2.0, (size.height - height) / 2.0),
             |(x, y)| (x as f32, y as f32),
@@ -236,8 +249,9 @@ fn nav<'a>(
             .on_press(FrameMessage::SettingsSection(section)),
         )
     });
+    let scale = f32::from(state.settings.font_scale.percent()) / 100.0;
     container(column(rows).spacing(2.0).width(Length::Fill))
-        .width(Length::Fixed(NAV_WIDTH))
+        .width(Length::Fixed((NAV_WIDTH * scale).max(NAV_WIDTH)))
         .height(Length::Fill)
         .padding(Padding::from(space(SpaceToken::Sm)))
         .into()
@@ -283,6 +297,7 @@ fn setting_row<'a>(
             column![
                 text(title)
                     .size(px(state, TextSize::Sm))
+                    .font(BOLD)
                     .color(col(palette, ColorToken::Text)),
                 text(detail)
                     .size(px(state, TextSize::Xs))
@@ -388,33 +403,50 @@ fn appearance<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, Fr
         ),
     ]
     .spacing(2.0);
+    let font_family = pick_list(
+        state.font_families.clone(),
+        Some(settings.font_family.to_owned()),
+        FrameMessage::SetFontFamily,
+    )
+    .text_size(px(state, TextSize::Sm))
+    .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+    .menu_height(Length::Fixed(320.0))
+    .style(theme::crumb_menu(palette))
+    .width(Length::Fixed(190.0));
     vec![
         setting_row(
             state,
             palette,
             "Theme",
-            "Follow Windows, or always light or dark.",
+            "System, light or dark.",
             theme_choices.into(),
         ),
         setting_row(
             state,
             palette,
+            "Font family",
+            "Interface typeface.",
+            font_family.into(),
+        ),
+        setting_row(
+            state,
+            palette,
             "Text size",
-            "Scales the text and the rows with it.",
+            "Scales text.",
             text_size.into(),
         ),
         setting_row(
             state,
             palette,
             "Density",
-            "How tall the rows in the file list are.",
+            "Row height.",
             density.into(),
         ),
         setting_row(
             state,
             palette,
             "Corners",
-            "Rounded or square corners on cards, rows and buttons. The window's own corners follow on the next start.",
+            "Rounded or square corners.",
             row![
                 segment(
                     state,
@@ -437,8 +469,57 @@ fn appearance<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, Fr
     ]
 }
 
+/// Zed's GUI binary is `zeditor` on Linux and `zed` on Windows.
+const ZED_PROGRAM: &str = if cfg!(windows) { "zed" } else { "zeditor" };
+
+/// The editor names the Settings screen offers, paired with the program each
+/// one resolves to. Auto leaves the stored value empty.
+const EDITOR_CHOICES: [(&str, &str); 6] = [
+    ("Auto", ""),
+    ("Kiro", "kiro"),
+    ("Zed", ZED_PROGRAM),
+    ("VS Code", "code"),
+    ("Codium", "codium"),
+    ("Sublime Text", "subl"),
+];
+
+fn editor_label(program: &str) -> String {
+    EDITOR_CHOICES
+        .iter()
+        .find(|(_, value)| *value == program)
+        .map_or_else(
+            || {
+                if program.is_empty() {
+                    "Auto".to_owned()
+                } else {
+                    program.to_owned()
+                }
+            },
+            |(label, _)| (*label).to_owned(),
+        )
+}
+
+fn editor_program(label: &str) -> String {
+    EDITOR_CHOICES
+        .iter()
+        .find(|(name, _)| *name == label)
+        .map_or_else(|| label.to_owned(), |(_, value)| (*value).to_owned())
+}
+
+fn editor_options(program: &str) -> Vec<String> {
+    let mut options: Vec<String> = EDITOR_CHOICES
+        .iter()
+        .map(|(label, _)| (*label).to_owned())
+        .collect();
+    if !program.is_empty() && !EDITOR_CHOICES.iter().any(|(_, value)| *value == program) {
+        options.push(program.to_owned());
+    }
+    options
+}
+
 fn files<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, FrameMessage>> {
     let shown = state.settings.show_hidden;
+    let editor = state.settings.editor;
     vec![
         setting_row(
             state,
@@ -457,6 +538,18 @@ fn files<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, FrameMe
             toggler(state.settings.reopen_tabs)
                 .on_toggle(FrameMessage::SetReopenTabs)
                 .into(),
+        ),
+        setting_row(
+            state,
+            palette,
+            "Code editor",
+            "The application Open in editor and plugin buttons start. Auto detects one.",
+            pick_list(
+                editor_options(editor),
+                Some(editor_label(editor)),
+                |label| FrameMessage::SetEditor(editor_program(&label)),
+            )
+            .into(),
         ),
     ]
 }
@@ -486,6 +579,7 @@ fn command_label(command: FrameCommand) -> &'static str {
         FrameCommand::CloseTab => "Close tab",
         FrameCommand::NextTab => "Next tab",
         FrameCommand::PreviousTab => "Previous tab",
+        FrameCommand::ViewSwitcher => "Open the view switcher",
     }
 }
 
@@ -495,43 +589,61 @@ fn shortcuts<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, Fra
     let mut rows: Vec<Element<'a, FrameMessage>> = KEYMAP
         .iter()
         .map(|binding| {
-            Element::from(
-                row![
-                    text(command_label(binding.command))
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Text))
-                        .width(Length::Fill),
-                    container(
-                        text(binding.label)
-                            .size(px(state, TextSize::Xs))
-                            .color(col(palette, ColorToken::TextMuted)),
-                    )
-                    .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
-                    .style(move |_| ContainerStyle {
-                        background: Some(Background::Color(keycap)),
-                        border: Border {
-                            color: border,
-                            width: 1.0,
-                            radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
-                        },
-                        ..ContainerStyle::default()
-                    }),
-                ]
-                .align_y(Alignment::Center)
-                .height(Length::Fixed(28.0)),
+            shortcut_row(
+                state,
+                palette,
+                command_label(binding.command),
+                binding.label,
+                keycap,
+                border,
             )
         })
         .collect();
-    rows.push(
-        text(format!(
-            "Assistant: {}",
-            crate::frame::keymap::ASSISTANT_TOGGLE_LABEL
-        ))
-        .size(px(state, TextSize::Xs))
-        .color(col(palette, ColorToken::TextMuted))
-        .into(),
-    );
+    // The assistant toggle is intercepted before the frame keymap, but it
+    // belongs in the same list and wears the same keycap.
+    rows.push(shortcut_row(
+        state,
+        palette,
+        "Open the AI side panel",
+        crate::frame::keymap::ASSISTANT_TOGGLE_LABEL,
+        keycap,
+        border,
+    ));
     vec![column(rows).spacing(2.0).width(Length::Fill).into()]
+}
+
+fn shortcut_row<'a>(
+    state: &'a FrameState,
+    palette: Palette,
+    label: &'a str,
+    chord: &'a str,
+    keycap: iced::Color,
+    border: iced::Color,
+) -> Element<'a, FrameMessage> {
+    row![
+        text(label)
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::Text))
+            .width(Length::Fill),
+        container(
+            text(chord)
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted)),
+        )
+        .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+        .style(move |_| ContainerStyle {
+            background: Some(Background::Color(keycap)),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: crate::theme::corner(f32::from(radius_px(Radius::Sm))).into(),
+            },
+            ..ContainerStyle::default()
+        }),
+    ]
+    .align_y(Alignment::Center)
+    .height(Length::Fixed(28.0))
+    .into()
 }
 
 fn about<'a>(

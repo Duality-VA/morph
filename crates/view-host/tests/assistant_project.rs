@@ -732,18 +732,25 @@ fn the_view_switcher_marks_a_draft_view() {
     let mut state = panel(true);
     state.assistant.open = false;
     state.popover = Some(Popover::ViewSwitcher);
+    state.view_modal_plugin = Some("bills".to_owned());
     state.pane.views = vec![
         ViewChoice {
             id: ViewChoiceId::new("default-explorer.tree"),
+            plugin: "default-explorer".to_owned(),
+            plugin_name: "Default Explorer".to_owned(),
+            plugin_description: Some("Browse any folder".to_owned()),
             title: "Tree".to_owned(),
-            icon: IconName::Folder,
+            icon: view_model::icon::ViewIcon::Host(IconName::Folder),
             active: false,
             draft: false,
         },
         ViewChoice {
             id: ViewChoiceId::new("bills.table"),
+            plugin: "bills".to_owned(),
+            plugin_name: "Bills".to_owned(),
+            plugin_description: None,
             title: "Bills table".to_owned(),
-            icon: IconName::Folder,
+            icon: view_model::icon::ViewIcon::Host(IconName::Folder),
             active: false,
             draft: true,
         },

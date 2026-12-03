@@ -83,6 +83,15 @@ pub struct ChildCount {
     pub cut: bool,
 }
 
+/// A folder's total size in bytes, and whether the walk was cut at the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FolderSize {
+    /// The bytes of every file inside, as far as the walk reached.
+    pub bytes: u64,
+    /// Whether the walk stopped at its entry limit.
+    pub cut: bool,
+}
+
 /// One validated scraped value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {

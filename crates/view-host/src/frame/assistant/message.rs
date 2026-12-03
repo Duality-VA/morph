@@ -32,6 +32,10 @@ pub enum ProjectMessage {
     Open(String),
     /// A row's `Fork to edit` was pressed.
     Fork(String),
+    /// A row's delete control was pressed.
+    Delete(String),
+    /// Deleting the plugin was confirmed.
+    ConfirmDelete,
     /// The fork's new id was edited.
     ForkIdEdited(String),
     /// The Fork dialog was confirmed.
@@ -110,6 +114,17 @@ pub enum PanelMessage {
     ComposerChanged(String),
     /// The composer editor produced an edit.
     ComposerAction(ComposerAction),
+    /// An image was pasted from the clipboard.
+    ComposerImagePasted {
+        /// The image width in pixels.
+        width: u32,
+        /// The image height in pixels.
+        height: u32,
+        /// `width * height * 4` RGBA bytes.
+        rgba: Vec<u8>,
+    },
+    /// The pasted image with this identity was removed.
+    ComposerImageRemoved(u64),
     /// Enter was pressed in the composer.
     ComposerSubmitted,
     /// Shift+Enter was pressed in the composer.
@@ -221,6 +236,8 @@ pub enum PanelMessage {
     ScrollToBottom,
     /// The Step_Summary at this timeline position was pressed.
     StepSummaryToggled(usize),
+    /// A group of Project_Events at this timeline position was pressed.
+    ProjectGroupToggled(usize),
     /// The running Turn's step list was pressed.
     LiveStepsToggled,
     /// The transcript scrolled; both values are in pixels.

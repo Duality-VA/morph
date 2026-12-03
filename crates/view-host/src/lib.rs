@@ -11,6 +11,7 @@
 #![warn(missing_docs)]
 
 pub mod assets;
+mod clipboard_image;
 pub mod frame;
 pub mod template;
 pub mod theme;

@@ -153,6 +153,9 @@ fn apply(state: &mut AppState, effects: Vec<PanelEffect>) -> Vec<Command> {
             PanelEffect::CloseProject => {
                 commands.extend(crate::assistant::project::close_project(state));
             }
+            PanelEffect::DeletePlugin(id) => {
+                commands.extend(crate::assistant::project::delete_plugin(state, &id));
+            }
             PanelEffect::RevokePermission { plugin, permission } => {
                 if let Some(permission) = plugin_host::Permission::parse(&permission) {
                     commands.extend(crate::grants::revoke_from_panel(state, &plugin, permission));
@@ -396,35 +399,9 @@ fn card_decision(
         }
         return commands;
     }
-    // A session or folder approval is recorded before the Plan runs, so a
-    // later call in the same Turn reuses it (Requirement 18.1, 18.2).
-    let folder = current_scope(state);
-    if let Some(folder) = folder {
-        match decision {
-            ApprovalDecision::ApproveForSession => {
-                for capability in [
-                    view_model::assistant::Capability::ModifyFiles,
-                    view_model::assistant::Capability::ReadContents,
-                    view_model::assistant::Capability::ReadListing,
-                ] {
-                    state.assistant.session_grants.push(ai_host::Grant {
-                        lifetime: ai_host::GrantLifetime::Session,
-                        capability,
-                        folder: folder.clone(),
-                    });
-                }
-            }
-            ApprovalDecision::ApproveForFolder => {
-                state.settings.assistant.folder_grants.push(
-                    settings::FolderGrantSetting::from_grant(
-                        view_model::assistant::Capability::ModifyFiles,
-                        &folder,
-                    ),
-                );
-            }
-            _ => {}
-        }
-    }
+    // The gate records a session or folder approval and reports it as a
+    // Granted event, so the Grant names the capability and folder the card
+    // actually covered rather than guessing from the current location.
     let mut commands = permission_commands;
     if let Some(reply) = state.assistant.cards.remove(&id) {
         let _ = reply.send(decision);
@@ -433,6 +410,29 @@ fn card_decision(
         commands.extend(crate::update::settings::store_if_changed(state));
     }
     commands
+}
+
+/// Keeps a Grant the gate reported for later Turns.
+fn granted(state: &mut AppState, grant: ai_host::Grant) -> Vec<Command> {
+    match grant.lifetime {
+        ai_host::GrantLifetime::Session => {
+            let held = state.assistant.session_grants.iter().any(|existing| {
+                existing.capability == grant.capability && existing.folder == grant.folder
+            });
+            if !held {
+                state.assistant.session_grants.push(grant);
+            }
+            Vec::new()
+        }
+        ai_host::GrantLifetime::Folder => {
+            let row = settings::FolderGrantSetting::from_grant(grant.capability, &grant.folder);
+            if state.settings.assistant.folder_grants.contains(&row) {
+                return Vec::new();
+            }
+            state.settings.assistant.folder_grants.push(row);
+            crate::update::settings::store_if_changed(state)
+        }
+    }
 }
 
 /// Revoking one Folder_Grant.
@@ -704,6 +704,8 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
         state.assistant.memory.clear();
         state.assistant.memory_conversation = Some(conversation_id);
     }
+    state.assistant.reference.enter(conversation_id);
+    let reference = state.assistant.reference.topics().to_vec();
     let earlier: Vec<crate::command::EarlierCheck> = state
         .assistant
         .memory
@@ -715,7 +717,15 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
         })
         .collect();
     let planned = plan_selection(state);
-    context.selected_names = annotated_names(&planned).into_iter().take(50).collect();
+    let pasted = std::mem::take(&mut state.frame.assistant.pasted_images);
+    let mut names = annotated_names(&planned);
+    for image in &pasted {
+        names.push(format!(
+            "Pasted image {} \u{00d7} {}  [attached]",
+            image.width, image.height
+        ));
+    }
+    context.selected_names = names.into_iter().take(50).collect();
     let attachments = planned
         .into_iter()
         .filter_map(|item| item.request)
@@ -730,7 +740,9 @@ fn start_turn_with(state: &mut AppState, retry: bool) -> Vec<Command> {
         grants,
         effort,
         attachments,
+        pasted,
         earlier,
+        reference,
     }]
 }
 
@@ -769,6 +781,38 @@ fn save_conversation(state: &mut AppState) -> Vec<Command> {
         store,
         conversation,
     }]
+}
+
+/// Rebuilds the API reference cache from a saved Conversation's steps.
+///
+/// The topic text is already in the transcript, so a chat opened after a
+/// restart does not have to read the same sections again.
+fn restore_reference(state: &mut AppState, conversation: &view_model::assistant::Conversation) {
+    state.assistant.reference.enter(conversation.id);
+    for item in &conversation.timeline {
+        let TimelineItem::StepSummary(summary) = item else {
+            continue;
+        };
+        for step in &summary.steps {
+            if step.tool != "api_reference" {
+                continue;
+            }
+            let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&step.input) else {
+                continue;
+            };
+            let Some(topic) = arguments.get("topic").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            // Use the installed section, not the saved copy: an app update may
+            // have changed it since the chat was written.
+            if let Some(section) = ai_host::reference::topic(topic) {
+                state
+                    .assistant
+                    .reference
+                    .record(topic.to_owned(), section.to_owned());
+            }
+        }
+    }
 }
 
 /// The wall clock in milliseconds since the Unix epoch.
@@ -880,6 +924,12 @@ fn turn_event(state: &mut AppState, turn: TurnId, event: TurnEvent) -> Vec<Comma
     match event {
         TurnEvent::Text { delta } => panel(state, PanelMessage::TurnText(delta)),
         TurnEvent::Reasoning { delta } => panel(state, PanelMessage::TurnReasoning(delta)),
+        TurnEvent::Reference { topic, text } => {
+            let conversation = state.frame.assistant.chat.conversation.id;
+            state.assistant.reference.enter(conversation);
+            state.assistant.reference.record(topic, text);
+            Vec::new()
+        }
         TurnEvent::StepStarted(step) => panel(state, PanelMessage::TurnStepStarted(step)),
         TurnEvent::StepFinished {
             id,
@@ -895,6 +945,7 @@ fn turn_event(state: &mut AppState, turn: TurnId, event: TurnEvent) -> Vec<Comma
         ),
         TurnEvent::Status { label } => panel(state, PanelMessage::TurnStatus(label)),
         TurnEvent::Approval(card) => panel(state, PanelMessage::TurnApproval(card)),
+        TurnEvent::Granted(grant) => granted(state, grant),
         TurnEvent::Warning(text) => panel(state, PanelMessage::TurnWarning(text)),
         TurnEvent::Error(card) => panel(state, PanelMessage::TurnError(card)),
         TurnEvent::Ended(end) => {
@@ -1127,6 +1178,24 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
             Vec::new()
         }
         Reply::AssistantProjectRecordSaved => Vec::new(),
+        Reply::AssistantPluginDeleted { plugin, error } => {
+            if let Some(runtime) = state.plugin.as_mut()
+                && let Some(id) = plugin_host::manifest::PluginId::parse(&plugin)
+            {
+                let events = runtime.remove_plugin(&id).unwrap_or_default();
+                let _ = crate::update::views::handle_location_events(state, events);
+            }
+            state.assistant.project.records.remove(&plugin);
+            let mut commands = Vec::new();
+            crate::assistant::project::sync_panel(state);
+            if let Some(error) = error {
+                commands.extend(panel(
+                    state,
+                    PanelMessage::Project(assistant::ProjectMessage::ProjectRefused(error)),
+                ));
+            }
+            commands
+        }
         Reply::AssistantProjectsLoaded(loaded) => {
             for record in loaded.records {
                 state
@@ -1135,8 +1204,7 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
                     .records
                     .insert(record.plugin.clone(), record);
             }
-            // A copy saved in an earlier session still replaces its source.
-            crate::assistant::project::refresh_shadows(state)
+            Vec::new()
         }
         Reply::AssistantReverted { result } => {
             match result {
@@ -1179,6 +1247,7 @@ pub fn reply(state: &mut AppState, reply: Reply) -> Vec<Command> {
         },
         Reply::AssistantPanelOutcome(outcome) => panel_outcome(state, outcome),
         Reply::AssistantChatOpened(conversation) => {
+            restore_reference(state, &conversation);
             let mut commands = panel(
                 state,
                 PanelMessage::ConversationOpened(*conversation.clone()),
@@ -1467,6 +1536,13 @@ fn project_call(
     call: ProjectCall,
     reply: tokio::sync::oneshot::Sender<ProjectOutcome>,
 ) -> Vec<Command> {
+    if state.assistant.turn.is_some()
+        && matches!(&call.request, ProjectRequest::Create(_))
+        && let Some(reason) = create_blocker(state)
+    {
+        let _ = reply.send(failed_outcome(call.step, reason));
+        return Vec::new();
+    }
     match &call.request {
         ProjectRequest::ListPlugins => {
             let text = list_plugins_text(state);
@@ -1692,71 +1768,52 @@ fn source_dir_for(state: &AppState, request: &ProjectRequest) -> Option<std::pat
     })
 }
 
-fn plugin_origin(
-    state: &AppState,
-    info: &plugin_host::PluginInfo,
-) -> view_model::project::PluginOrigin {
-    use plugin_host::PluginSource;
-    use view_model::project::PluginOrigin;
-    match info.source {
-        PluginSource::Bundled => PluginOrigin::Bundled,
-        PluginSource::User | PluginSource::Runtime => {
-            if state
-                .assistant
-                .project
-                .records
-                .contains_key(info.id.as_str())
-            {
-                PluginOrigin::Generated
-            } else {
-                PluginOrigin::Yours
-            }
-        }
-    }
-}
-
-fn plugin_load(status: &plugin_host::LoadStatus) -> view_model::project::PluginLoad {
-    use plugin_host::LoadStatus;
-    use view_model::project::PluginLoad;
-    match status {
-        LoadStatus::Loaded => PluginLoad::Loaded,
-        LoadStatus::Failed { .. } | LoadStatus::Stopped => PluginLoad::Failed,
-        LoadStatus::Loading => PluginLoad::Loading,
-    }
-}
-
 fn list_plugins_text(state: &AppState) -> String {
-    let Some(runtime) = state.plugin.as_ref() else {
+    if state.plugin.is_none() {
         return "the Plugin_Runtime is not running".to_owned();
-    };
-    let views = runtime.views();
-    let rows: Vec<ai_host::tools::project::report::PluginLine> = runtime
-        .plugins()
-        .into_iter()
-        .map(|info| {
-            let titles: Vec<(String, String)> = views
-                .iter()
-                .filter(|view| view.address.plugin().as_str() == info.id.as_str())
-                .map(|view| (view.address.view().as_str().to_owned(), view.title.clone()))
-                .collect();
-            let has_draft = state
-                .assistant
-                .project
-                .session
-                .open
-                .as_ref()
-                .is_some_and(|open| open.plugin.as_str() == info.id.as_str());
-            crate::assistant::project::tools::plugin_line(
-                info.id.as_str(),
-                info.manifest.name(),
-                plugin_origin(state, &info),
-                plugin_load(&info.status),
-                titles,
-                has_draft,
-            )
-        })
-        .collect();
+    }
+    // Use the Landing's rows, not only the loaded plugins: a Draft whose
+    // project is closed is not in the runtime, but it is still on disk and
+    // must be visible so the model opens it instead of creating a duplicate.
+    let rows: Vec<ai_host::tools::project::report::PluginLine> =
+        crate::assistant::project::landing_rows(state)
+            .into_iter()
+            .map(|row| ai_host::tools::project::report::PluginLine {
+                id: row.id,
+                name: row.name,
+                origin: row.origin,
+                load: row.load,
+                views: row.view_titles,
+                has_draft: row.has_draft,
+                unsaved: row.unsaved,
+            })
+            .collect();
     ai_host::tools::project::report::list_plugins_text(&rows)
+}
+
+/// Why the model should not create another plugin in this Turn.
+///
+/// A project that is already open, or an unsaved Draft left from an earlier
+/// session, is the thing the request is almost certainly about. Returning this
+/// as a Tool failure makes the model list and open it instead of building a
+/// second plugin beside it.
+fn create_blocker(state: &AppState) -> Option<String> {
+    if let Some(open) = state.assistant.project.session.open.as_ref() {
+        return Some(format!(
+            "A plugin project is already open (`{}`). Edit it, or close/discard it before creating another.",
+            open.plugin.as_str()
+        ));
+    }
+    let record = state
+        .assistant
+        .project
+        .records
+        .values()
+        .find(|record| record.saved_hash.is_none())?;
+    Some(format!(
+        "An unsaved plugin `{}` already exists. Open it with open_plugin, or discard it before creating another.",
+        record.plugin
+    ))
 }
 
 fn diagnostics_for_open(state: &AppState) -> String {

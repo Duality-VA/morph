@@ -646,7 +646,13 @@ pub(crate) fn hidden_refused(
 }
 
 fn phase_allows(context: &SandboxContext) -> bool {
-    matches!(context.phase.get(), Some(Phase::Update | Phase::ScrapeRun))
+    // `init` may inspect the open folder itself: it receives no entry, so
+    // reading the root's `.git` or README is the only way a project view can
+    // show the current repository's state. `render` stays pure.
+    matches!(
+        context.phase.get(),
+        Some(Phase::Init | Phase::Update | Phase::ScrapeRun)
+    )
 }
 
 pub(crate) fn wait<T: Send + 'static>(

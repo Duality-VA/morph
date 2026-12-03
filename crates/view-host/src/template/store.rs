@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use engine_core::dto::EntryKind;
 use view_model::action::SessionId;
+use view_model::icon::ViewIcon;
 use view_model::value::FieldSet;
 
 /// One entry as a template sees it. No path, native path or platform handle.
@@ -37,11 +38,15 @@ pub struct StoreEntry {
     pub fields: FieldSet,
     /// The folder's item count, when the Shell knows it.
     pub child_count: Option<view_model::value::ChildCount>,
+    /// The folder's recursive size, when the Shell knows it.
+    pub folder_size: Option<view_model::value::FolderSize>,
     /// The display names of the entries this entry's `file` fields name.
     ///
     /// The Shell resolves them from the runtime's id records, because a
     /// found file can sit outside the Location listing.
     pub file_names: HashMap<SessionId, String>,
+    /// A plugin-provided icon, when the view asked for one.
+    pub icon: Option<ViewIcon>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +107,24 @@ impl EntryStore {
     pub fn set_entries(&mut self, entries: Vec<StoreEntry>) {
         self.entries = entries;
         self.revisions();
+    }
+
+    /// Applies the view's per-entry icons, clearing any the previous view set.
+    pub fn set_icons(&mut self, icons: &[(SessionId, ViewIcon)]) {
+        let icon_of = |id: &SessionId| {
+            icons
+                .iter()
+                .find(|(icon_id, _)| icon_id == id)
+                .map(|(_, icon)| icon.clone())
+        };
+        for entry in &mut self.entries {
+            entry.icon = icon_of(&entry.id);
+        }
+        for children in self.children.values_mut() {
+            for entry in children {
+                entry.icon = icon_of(&entry.id);
+            }
+        }
     }
 
     /// Replaces one folder's stored children.
@@ -191,7 +214,9 @@ impl FixtureStore {
             attributes: None,
             fields: FieldSet::new(),
             child_count: None,
+            folder_size: None,
             file_names: HashMap::new(),
+            icon: None,
         }
     }
 

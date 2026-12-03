@@ -218,7 +218,8 @@ pub(crate) fn shortcut(control: ToolbarControl) -> Option<&'static str> {
         ToolbarControl::Rename => FrameCommand::Rename,
         ToolbarControl::Delete => FrameCommand::Trash,
         ToolbarControl::ShowHidden => FrameCommand::ToggleHidden,
-        ToolbarControl::ViewSwitcher | ToolbarControl::Settings => return None,
+        ToolbarControl::ViewSwitcher => FrameCommand::ViewSwitcher,
+        ToolbarControl::Settings => return None,
     };
 
     KEYMAP
@@ -378,7 +379,10 @@ mod tests {
             "New folder (Ctrl+Shift+N)"
         );
         assert_eq!(tooltip(ToolbarControl::Settings), "Settings");
-        assert_eq!(tooltip(ToolbarControl::ViewSwitcher), "View switcher");
+        assert_eq!(
+            tooltip(ToolbarControl::ViewSwitcher),
+            "View switcher (Ctrl+Shift+V)"
+        );
     }
 
     #[test]

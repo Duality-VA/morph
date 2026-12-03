@@ -54,6 +54,8 @@ pub enum Call {
         access: ToolAccess,
         /// The requested topic.
         topic: String,
+        /// The page's byte offset.
+        offset: usize,
     },
 }
 
@@ -393,6 +395,7 @@ fn decode_project(
             return Ok(Call::Reference {
                 access: edit(Vec::new(), Some(project.drafts_root.clone()), false),
                 topic: args.topic,
+                offset: args.offset.unwrap_or(0) as usize,
             });
         }
         "save_plugin" => {

@@ -3,6 +3,11 @@
 The read-only file API. Paths and ids come from `ctx` or `data`; a plugin never
 builds a native path.
 
+`fs.*` is available in `init`, `update` and `scrape.run`; it is not available
+in `matches` or `render`. `init(ctx)` receives `ctx.location.id`, so it can list
+the open folder and read its `.git`, README or other root files once per view.
+`render` stays pure: return the values from `init` in the view state.
+
 ## `fs.list(folder_id, options)`
 
 Pages a folder's entries. Options: `cursor`, `limit` (default 500, maximum

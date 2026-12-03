@@ -15,7 +15,9 @@ use view_model::tokens::{ColorToken, Space as SpaceToken, TextSize};
 
 use crate::assets::Assets;
 use crate::frame::assistant::kit::{self, Kind};
+use crate::frame::assistant::markdown;
 use crate::frame::assistant::message::PanelMessage;
+use crate::frame::assistant::project;
 use crate::frame::assistant::state::{ChatState, THINKING, step_output_text};
 use crate::frame::message::FrameMessage;
 use crate::frame::state::FrameState;
@@ -34,8 +36,26 @@ pub(crate) fn summary_group<'a>(
     chat: &'a ChatState,
 ) -> Element<'a, FrameMessage> {
     let expanded = chat.expanded_summaries.contains(&position);
-    let count = summary.steps.len();
-    let mut label = format!("{count} {}", if count == 1 { "step" } else { "steps" });
+    let commands = summary
+        .steps
+        .iter()
+        .filter(|step| step.tool != "thinking")
+        .count();
+    let thoughts = summary
+        .steps
+        .iter()
+        .filter(|step| step.tool == "thinking" || !step.reasoning.trim().is_empty())
+        .count();
+    let mut label = format!(
+        "{commands} {}",
+        if commands == 1 { "command" } else { "commands" }
+    );
+    if thoughts > 0 {
+        label.push_str(&format!(
+            " \u{b7} {thoughts} {}",
+            if thoughts == 1 { "thought" } else { "thoughts" }
+        ));
+    }
     if summary.duration_ms > 0 {
         label = format!(
             "Worked for {} \u{b7} {label}",
@@ -77,6 +97,64 @@ pub(crate) fn summary_group<'a>(
     let mut group: Vec<Element<'a, FrameMessage>> = vec![header.into()];
     if expanded {
         group.push(step_list(state, assets, palette, &summary.steps, chat));
+    }
+    column(group).spacing(2.0).into()
+}
+
+/// A run of Project_Events, collapsed to one row so a long edit list does not
+/// bury the answer. Expanding it shows each event and its diff.
+pub(crate) fn project_group<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    position: usize,
+    events: &[(usize, &'a view_model::project::ProjectEvent)],
+    chat: &'a ChatState,
+) -> Element<'a, FrameMessage> {
+    let expanded = chat.expanded_project_groups.contains(&position);
+    let label = format!(
+        "{} project {}",
+        events.len(),
+        if events.len() == 1 {
+            "change"
+        } else {
+            "changes"
+        }
+    );
+    let header = button(
+        row![
+            chevron(assets, palette, expanded),
+            icon_element(
+                assets,
+                IconName::File,
+                12.0,
+                col(palette, ColorToken::TextMuted)
+            ),
+            text(label)
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::TextMuted)),
+        ]
+        .spacing(space(SpaceToken::Xs))
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+    .style(kit::button_style(palette, Kind::Ghost, false))
+    .on_press(FrameMessage::Assistant(PanelMessage::ProjectGroupToggled(
+        position,
+    )));
+
+    let mut group: Vec<Element<'a, FrameMessage>> = vec![header.into()];
+    if expanded {
+        for (event_position, event) in events {
+            group.push(project::event_row(
+                state,
+                assets,
+                palette,
+                *event_position,
+                event,
+                chat,
+            ));
+        }
     }
     column(group).spacing(2.0).into()
 }
@@ -222,7 +300,9 @@ fn has_details(step: &Step) -> bool {
     let result = match &step.outcome {
         StepOutcome::Succeeded { output } => !output.is_empty(),
         StepOutcome::Failed { error } => !error.is_empty(),
-        StepOutcome::Running | StepOutcome::NotRun => false,
+        // A running Step opens to say so, and one the Turn ended first opens
+        // to say it did not finish: either way the row is never a dead click.
+        StepOutcome::Running | StepOutcome::NotRun => true,
     };
     result || !step.input.is_empty() || !step.reasoning.is_empty()
 }
@@ -311,12 +391,14 @@ fn details<'a>(
     }
     match &step.outcome {
         StepOutcome::Succeeded { output } if !output.is_empty() => {
-            parts.push(block(
-                state,
-                palette,
-                "Result",
-                code(state, palette, step_output_text(output), false),
-            ));
+            // The API reference is prose, often with tables. Showing it as a
+            // monospaced file hid the very answers it exists to give.
+            let body = if step.tool == "api_reference" {
+                prose(state, palette, step_output_text(output))
+            } else {
+                code(state, palette, step_output_text(output), false)
+            };
+            parts.push(block(state, palette, "Result", body));
         }
         StepOutcome::Failed { error } if !error.is_empty() => {
             parts.push(block(
@@ -326,6 +408,24 @@ fn details<'a>(
                 code(state, palette, error.clone(), true),
             ));
         }
+        StepOutcome::Running => parts.push(block(
+            state,
+            palette,
+            "Result",
+            text("This step is still running.")
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::TextMuted))
+                .into(),
+        )),
+        StepOutcome::NotRun => parts.push(block(
+            state,
+            palette,
+            "Result",
+            text("The turn ended before this step ran.")
+                .size(px(state, TextSize::Sm))
+                .color(col(palette, ColorToken::Warning))
+                .into(),
+        )),
         _ => {}
     }
     if !step.reasoning.is_empty() {
@@ -373,6 +473,17 @@ fn block<'a>(
         body,
     ]
     .spacing(2.0)
+    .into()
+}
+
+/// Markdown prose that scrolls when it grows past [`DETAILS_MAX_HEIGHT`].
+fn prose<'a>(state: &'a FrameState, palette: Palette, value: String) -> Element<'a, FrameMessage> {
+    let document = view_model::markdown::parse(&value);
+    container(scrollable(
+        container(markdown::blocks(state, palette, &document)).width(Length::Fill),
+    ))
+    .max_height(DETAILS_MAX_HEIGHT)
+    .width(Length::Fill)
     .into()
 }
 

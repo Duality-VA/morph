@@ -79,6 +79,37 @@ fn column_required_and_full() {
 }
 
 #[test]
+fn children_written_as_a_named_table_are_accepted() {
+    let named = table("column").with(
+        "children",
+        OwnedSource::table().with_index(1, table("divider")),
+    );
+    let node = convert(&named).expect("named children").node;
+    assert_eq!(
+        node,
+        ViewNode::Column(Layout {
+            children: vec![ViewNode::Divider],
+            ..Layout::default()
+        })
+    );
+
+    let mixed = table("column")
+        .with_index(1, table("spacer"))
+        .with(
+            "children",
+            OwnedSource::table().with_index(1, table("divider")),
+        );
+    let node = convert(&mixed).expect("mixed children").node;
+    assert_eq!(
+        node,
+        ViewNode::Column(Layout {
+            children: vec![ViewNode::Spacer { grow: false }, ViewNode::Divider],
+            ..Layout::default()
+        })
+    );
+}
+
+#[test]
 fn row_required_and_full() {
     assert_eq!(
         convert(&table("row")).expect("row").node,
@@ -231,6 +262,7 @@ fn icon_required_and_full() {
             .expect("icon")
             .node,
         ViewNode::Icon {
+            asset: None,
             name: IconName::Folder,
             tone: Tone::Default,
             size: TextSize::Md,
@@ -243,6 +275,7 @@ fn icon_required_and_full() {
     assert_eq!(
         convert(&full).expect("icon full").node,
         ViewNode::Icon {
+            asset: None,
             name: IconName::FolderOpen,
             tone: Tone::Danger,
             size: TextSize::Xs,
@@ -864,6 +897,16 @@ fn visible_and_folders_follow_their_rules() {
     assert_eq!(
         spec.columns[1].folders,
         view_model::template::FolderCell::Count
+    );
+
+    let sized =
+        convert(&table_with(column_table(&[("folders", string("size"))]))).expect("size");
+    let ViewNode::Table(spec) = sized.node else {
+        panic!("a table");
+    };
+    assert_eq!(
+        spec.columns[1].folders,
+        view_model::template::FolderCell::Size
     );
 
     let wrong = convert(
@@ -1957,6 +2000,7 @@ fn view_node_strategy() -> impl Strategy<Value = ViewNode> {
     });
     let spacer = any::<bool>().prop_map(|grow| ViewNode::Spacer { grow });
     let icon = prop::sample::select(IconName::ALL.to_vec()).prop_map(|name| ViewNode::Icon {
+        asset: None,
         name,
         tone: Tone::Default,
         size: TextSize::Md,

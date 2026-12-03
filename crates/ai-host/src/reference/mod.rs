@@ -10,16 +10,18 @@
 //! `plugin_host::limits`, and one loads every tagged example.
 
 /// The topics, in the order the topic list shows them.
-pub const TOPICS: [&str; 16] = [
+pub const TOPICS: [&str; 18] = [
     "package",
     "manifest",
     "view",
+    "diagnostics",
     "ctx-data",
     "templates",
     "primitives",
     "actions",
     "fs",
     "doc",
+    "git",
     "hash",
     "zlib",
     "scrape",
@@ -35,12 +37,14 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "package" => include_str!("../../instructions/reference/package.md"),
         "manifest" => include_str!("../../instructions/reference/manifest.md"),
         "view" => include_str!("../../instructions/reference/view.md"),
+        "diagnostics" => include_str!("../../instructions/reference/diagnostics.md"),
         "ctx-data" => include_str!("../../instructions/reference/ctx-data.md"),
         "templates" => include_str!("../../instructions/reference/templates.md"),
         "primitives" => include_str!("../../instructions/reference/primitives.md"),
         "actions" => include_str!("../../instructions/reference/actions.md"),
         "fs" => include_str!("../../instructions/reference/fs.md"),
         "doc" => include_str!("../../instructions/reference/doc.md"),
+        "git" => include_str!("../../instructions/reference/git.md"),
         "hash" => include_str!("../../instructions/reference/hash.md"),
         "zlib" => include_str!("../../instructions/reference/zlib.md"),
         "scrape" => include_str!("../../instructions/reference/scrape.md"),
@@ -72,8 +76,8 @@ pub fn functions() -> std::collections::BTreeSet<String> {
 
 /// The `ns.name` spans a line documents, from its backtick-quoted code.
 fn functions_in_line(line: &str) -> Vec<String> {
-    const NAMESPACES: [&str; 9] = [
-        "fs", "ui", "action", "fmt", "log", "doc", "hash", "zlib", "host",
+    const NAMESPACES: [&str; 10] = [
+        "fs", "ui", "action", "fmt", "log", "doc", "git", "hash", "zlib", "host",
     ];
     let mut found = Vec::new();
     let mut rest = line;

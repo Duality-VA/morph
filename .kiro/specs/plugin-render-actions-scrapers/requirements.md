@@ -321,7 +321,7 @@ Table 11.1: element properties. "—" means no default. A property is required w
 | | `options` | sequence of `{ value = string (required), label = string }` | *required*; an empty sequence is accepted; `label` defaults to `value` |
 | | `value` | string | — |
 | | `on_select` | Action_Table | — |
-| `table`, `tree` | `columns` | sequence of `{ field = field reference (required), label = string, width = integer, align = ColumnAlign token }` | `TableSpec::default_columns()`; `width` and `align` defaults in Requirement 12.3; an absent `label` leaves `ColumnSpec.label` none |
+| `table`, `tree` | `columns` | sequence of `{ field = field reference (required), label = string, width = integer, align = ColumnAlign token (`start`, `center` or `end`) }` | `TableSpec::default_columns()`; `width` and `align` defaults in Requirement 12.3; an absent `label` leaves `ColumnSpec.label` none |
 | | `sort` | `{ by = field reference (required), dir = SortDir token }` | —; `dir` defaults to `asc` |
 | | `groups` | sequence of `{ id = string (required), title = string (required), ids = sequence of strings, each built with `SessionId::new` (required) }` | —; an empty sequence gives an empty group list, not none |
 | | `folders_first` | boolean | `true` |

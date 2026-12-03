@@ -42,8 +42,9 @@ futures = "0.3.34"
 # image widget only. The Shell decodes with `image` and passes RGBA pixels.
 iced = { version = "0.14.0", features = ["tokio", "svg", "image-without-codecs"] }
 iced_test = "0.14.0"
-# `image` 0.25.10 decodes thumbnails in the Shell, six formats only (PD-20).
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# `image` 0.25.10 decodes thumbnails in the Shell: the raster formats below
+# (PD-20), plus SVG previews drawn as vectors by the view.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 # `keyring` 4.2.0 stores assistant connection keys in the OS keychain: the
 # Windows Credential Manager and the Linux Secret Service through zbus.
 keyring = "4.2.0"

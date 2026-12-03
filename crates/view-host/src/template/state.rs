@@ -1,11 +1,12 @@
 //! Per-View_Instance template state and the gesture dispatcher.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use view_model::action::{Action, SessionId};
 use view_model::field::FieldRef;
+use view_model::icon::ViewIcon;
 use view_model::selection::{self, Gesture, SelectMode, Selection};
-use view_model::template::{SortDir, SortSpec, TileSize};
+use view_model::template::{ColumnSpec, SortDir, SortSpec, TileSize};
 
 use crate::frame::keymap::{KeyChord, KeyName, Mods};
 use crate::frame::message::FrameMessage;
@@ -22,6 +23,13 @@ use crate::view_area::analysis::{RenderNote, RenderNoteKind};
 
 /// The identity of a Render_Note for the once-per-Definition rule.
 pub(crate) type NoteKey = (RenderNoteKind, String);
+
+/// The next template-instance token.
+fn next_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The state kept per View_Instance.
 #[derive(Debug, Clone)]
@@ -46,9 +54,30 @@ pub struct TemplateState {
     marquee_base: Option<BTreeSet<SessionId>>,
     /// Where the last right-click landed, in window coordinates.
     context_at: (u16, u16),
+    /// The widest content of each column, in pixels.
+    natural: Vec<f32>,
+    /// Column widths the person dragged, keyed by field.
+    overrides: BTreeMap<String, u16>,
+    /// The column whose divider is being dragged, by display index.
+    resizing: Option<usize>,
+    /// Identifies this template instance, so the widget knows to re-report
+    /// its viewport when the state is recreated.
+    token: u64,
+    /// Plugin-provided icons, by entry.
+    icons: Vec<(SessionId, ViewIcon)>,
 }
 
 impl TemplateState {
+    /// The plugin-provided icons for the current Definition.
+    pub fn icons(&self) -> &[(SessionId, ViewIcon)] {
+        &self.icons
+    }
+
+    /// Replaces the plugin-provided icons.
+    pub fn set_icons(&mut self, icons: Vec<(SessionId, ViewIcon)>) {
+        self.icons = icons;
+    }
+
     /// The frame message that opens the right-click menu where it landed.
     fn context_menu(&self, on_entry: bool) -> TemplateOutput {
         TemplateOutput::Frame(FrameMessage::OpenContextMenu(
@@ -92,6 +121,11 @@ impl TemplateState {
             emitted_notes: HashSet::new(),
             marquee_base: None,
             context_at: (0, 0),
+            natural: Vec::new(),
+            overrides: BTreeMap::new(),
+            resizing: None,
+            token: next_token(),
+            icons: Vec::new(),
         };
         state.rebuild(store);
         state.built_from = store.revision();
@@ -162,6 +196,11 @@ impl TemplateState {
     /// Whether the active template reads `child_count`.
     pub fn reads_child_count(&self) -> bool {
         self.config.reads_child_count()
+    }
+
+    /// Whether the active template shows a folder's recursive size.
+    pub fn reads_folder_size(&self) -> bool {
+        self.config.reads_folder_size()
     }
 
     /// The entries of the visible bands, in Display_Order (Requirement 23.3).
@@ -359,6 +398,29 @@ impl TemplateState {
                 self.rebuild(store);
                 outputs.extend(self.new_notes());
             }
+            TemplateMessage::ColumnResizeStarted(index) => {
+                self.resizing = Some(index);
+            }
+            TemplateMessage::ColumnResizeMoved(x) => {
+                if let Some(index) = self.resizing
+                    && let Some(key) = self
+                        .display
+                        .columns
+                        .get(index)
+                        .map(|column| column.field.to_string())
+                {
+                    let before: f32 = self
+                        .column_widths(self.width)
+                        .iter()
+                        .take(index)
+                        .sum();
+                    let width = (x - before).clamp(60.0, 2_000.0) as u16;
+                    self.overrides.insert(key, width);
+                }
+            }
+            TemplateMessage::ColumnResizeEnded => {
+                self.resizing = None;
+            }
             TemplateMessage::ChevronToggled(id) => {
                 if self.expanded.contains(&id) {
                     self.collapse(&id, selection, store, &mut outputs);
@@ -431,6 +493,11 @@ impl TemplateState {
         self.viewport
     }
 
+    /// This template instance's token.
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+
     /// The last reported body width.
     pub fn width(&self) -> f32 {
         self.width
@@ -475,12 +542,61 @@ impl TemplateState {
             emitted_notes: HashSet::new(),
             marquee_base: None,
             context_at: (0, 0),
+            natural: Vec::new(),
+            overrides: BTreeMap::new(),
+            resizing: None,
+            token: next_token(),
+            icons: Vec::new(),
         }
+    }
+
+    /// Replaces the dragged column widths, from the stored settings.
+    pub fn set_column_widths(&mut self, widths: BTreeMap<String, u16>) {
+        self.overrides = widths;
+    }
+
+    /// The dragged column widths, to store.
+    pub fn column_widths_override(&self) -> &BTreeMap<String, u16> {
+        &self.overrides
     }
 
     fn rebuild(&mut self, store: &EntryStore) {
         self.display = display::build(store, self);
+        self.natural = natural_widths(
+            store,
+            &self.display.columns,
+            &self.display.rows,
+            self.metrics.font_scale,
+        );
         self.rebuild_bands();
+    }
+
+    /// The pixel widths of the table's columns: content-sized, honouring any
+    /// width the person dragged, and shrunk together only when they would not
+    /// fit.
+    pub(crate) fn column_widths(&self, available: f32) -> Vec<f32> {
+        let mut widths: Vec<f32> = self
+            .display
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                self.overrides
+                    .get(&column.field.to_string())
+                    .map_or_else(
+                        || self.natural.get(index).copied().unwrap_or(120.0),
+                        |width| f32::from(*width),
+                    )
+            })
+            .collect();
+        let total: f32 = widths.iter().sum();
+        if available.is_finite() && available > 0.0 && total > available {
+            let scale = available / total;
+            for width in &mut widths {
+                *width = (*width * scale).floor();
+            }
+        }
+        widths
     }
 
     fn rebuild_bands(&mut self) {
@@ -856,6 +972,73 @@ fn push_pruned_selection(
     if next != *selection {
         outputs.push(TemplateOutput::Selection(next));
     }
+}
+
+/// The widest content of each column, header included, in pixels.
+fn natural_widths(
+    store: &EntryStore,
+    columns: &[ColumnSpec],
+    rows: &[Row],
+    font_scale: u16,
+) -> Vec<f32> {
+    let text_px = 12.0 * f32::from(font_scale) / 100.0;
+    const CELL_PAD: f32 = 10.0;
+    const COLUMN_GAP: f32 = 8.0;
+    /// One unit of the plugin's `width` weight, in pixels.
+    const COLUMN_UNIT_PX: f32 = 120.0;
+    const MAX_SAMPLED_ROWS: usize = 500;
+    let zone = view_model::format::FixedOffset::UTC;
+    columns
+        .iter()
+        .map(|column| {
+            let header = column
+                .label
+                .clone()
+                .unwrap_or_else(|| crate::template::widget::field_label(&column.field));
+            let mut widest = text_width(&header, text_px) + 16.0;
+            if column.field == FieldRef::Name {
+                widest += 24.0;
+            }
+            for row in rows.iter().take(MAX_SAMPLED_ROWS) {
+                let Row::Entry { id, .. } = row else {
+                    continue;
+                };
+                let Some(entry) = store.get(id) else {
+                    continue;
+                };
+                let cell = crate::template::kind::cell(
+                    entry,
+                    column,
+                    view_model::format::FormatTime {
+                        zone: &zone,
+                        now_ms: 0,
+                    },
+                );
+                let width = match cell.content {
+                    crate::template::kind::CellContent::Text(text) => text_width(&text, text_px),
+                    crate::template::kind::CellContent::Badges(items) => {
+                        text_width(&items.join(", "), text_px)
+                    }
+                    crate::template::kind::CellContent::Check => 14.0,
+                    crate::template::kind::CellContent::Empty => 0.0,
+                };
+                widest = widest.max(width);
+            }
+            // The plugin's `width` is a proportional minimum, so Name (weight
+            // 3 by default) stays wider than the detail columns; content may
+            // still make a column wider than its weight asks for.
+            let weighted = f32::from(column.width.get()) * COLUMN_UNIT_PX;
+            (widest + 2.0 * CELL_PAD + COLUMN_GAP)
+                .max(weighted)
+                .max(60.0)
+        })
+        .collect()
+}
+
+/// `text`'s approximate width at `size` px, using the same average glyph ratio
+/// the breadcrumbs use.
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * 0.58 * size
 }
 
 #[cfg(test)]

@@ -433,6 +433,9 @@ pub struct TestScraperArgs {
 pub struct ApiReferenceArgs {
     /// The topic to return; an unknown topic returns the topic list.
     pub topic: String,
+    /// The byte offset of the page to return; 0 when omitted.
+    #[serde(default)]
+    pub offset: Option<u32>,
 }
 
 /// Arguments for `save_plugin`.

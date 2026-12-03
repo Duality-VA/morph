@@ -90,11 +90,19 @@ fn node_source(node: &ViewNode) -> OwnedSource {
                 .with("wrap", OwnedSource::boolean(*wrap));
             sizing_source(table, *sizing)
         }
-        ViewNode::Icon { name, tone, size } => OwnedSource::table()
-            .with("type", OwnedSource::string("icon"))
-            .with("name", OwnedSource::string(name.as_str()))
-            .with("tone", OwnedSource::string(tone.as_str()))
-            .with("size", OwnedSource::string(size.as_str())),
+        ViewNode::Icon {
+            name,
+            asset,
+            tone,
+            size,
+        } => {
+            let icon_name = asset.as_ref().map_or(name.as_str(), |asset| asset.source());
+            OwnedSource::table()
+                .with("type", OwnedSource::string("icon"))
+                .with("name", OwnedSource::string(icon_name))
+                .with("tone", OwnedSource::string(tone.as_str()))
+                .with("size", OwnedSource::string(size.as_str()))
+        }
         ViewNode::Badge { label, tone } => OwnedSource::table()
             .with("type", OwnedSource::string("badge"))
             .with("label", OwnedSource::string(label))
@@ -298,6 +306,9 @@ fn table_spec_source(element_type: &str, spec: &TableSpec) -> OwnedSource {
     if let Some(group_by) = &spec.group_by {
         table = table.with("group_by", group_by_source(group_by));
     }
+    if let Some(icon) = &spec.icon {
+        table = table.with("icon", OwnedSource::string(&field_text(icon)));
+    }
     if !spec.summary.is_empty() {
         table = table.with("summary", summary_source(&spec.summary));
     }
@@ -395,8 +406,14 @@ fn columns_source(columns: &[ColumnSpec]) -> OwnedSource {
         if !column.visible {
             column_table = column_table.with("visible", OwnedSource::boolean(false));
         }
-        if column.folders == view_model::template::FolderCell::Count {
-            column_table = column_table.with("folders", OwnedSource::string("count"));
+        match column.folders {
+            view_model::template::FolderCell::Count => {
+                column_table = column_table.with("folders", OwnedSource::string("count"));
+            }
+            view_model::template::FolderCell::Size => {
+                column_table = column_table.with("folders", OwnedSource::string("size"));
+            }
+            view_model::template::FolderCell::Default => {}
         }
         table = table.with_index(index as i64 + 1, column_table);
     }
@@ -461,6 +478,24 @@ fn condition_source(table: OwnedSource, condition: &Condition) -> OwnedSource {
         Condition::AfterNow(want) => table.with("after_now", OwnedSource::boolean(*want)),
         Condition::Empty(want) => table.with("empty", OwnedSource::boolean(*want)),
         Condition::Contains(text) => table.with("contains", OwnedSource::string(text)),
+        Condition::All(tests) | Condition::Any(tests) => {
+            let mut values = OwnedSource::table();
+            for (index, test) in tests.iter().enumerate() {
+                values = values.with_index(
+                    index as i64 + 1,
+                    rule_test_source(OwnedSource::table(), test),
+                );
+            }
+            let key = if matches!(condition, Condition::All(_)) {
+                "all"
+            } else {
+                "any"
+            };
+            table.with(key, values)
+        }
+        Condition::Not(test) => {
+            table.with("not", rule_test_source(OwnedSource::table(), test))
+        }
     }
 }
 
@@ -795,6 +830,7 @@ mod tests {
                 sizing: Default::default(),
             },
             ViewNode::Icon {
+                asset: None,
                 name: IconName::Folder,
                 tone: Tone::Accent,
                 size: TextSize::Sm,

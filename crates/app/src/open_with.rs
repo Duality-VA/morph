@@ -25,6 +25,7 @@ pub const KNOWN_GUI_EDITORS: &[&str] = &[
     "code",
     "code-insiders",
     "codium",
+    "kiro",
     "zed",
     "zeditor",
     "subl",
@@ -215,8 +216,8 @@ pub fn resolve(role: Role, env: &dyn RoleEnv) -> Option<ResolvedApp> {
     }
 
     let names: &[&str] = match env.platform() {
-        Platform::Linux => &["code", "zed", "subl"],
-        Platform::Windows => &["code", "zed"],
+        Platform::Linux => &["code", "zed", "zeditor", "kiro", "subl"],
+        Platform::Windows => &["code", "zed", "zeditor", "kiro"],
     };
     for name in names {
         if let Some(program) = lookup_windows(name, env) {
@@ -256,6 +257,13 @@ fn lookup(value: &str, env: &dyn RoleEnv) -> Option<PathBuf> {
     if absolute {
         return env.is_file(path).then(|| path.to_path_buf());
     }
+    // Zed ships as `zeditor` on Linux and `zed` on Windows. Accept the other
+    // spelling so one settings file works on both hosts.
+    let value = if env.platform() == Platform::Windows && value.eq_ignore_ascii_case("zeditor") {
+        "zed"
+    } else {
+        value
+    };
     lookup_windows(value, env)
 }
 
@@ -561,6 +569,29 @@ mod tests {
             .with_file(r"C:\Tools\VS Code\Code.exe");
         let app = resolve(Role::Editor, &env).expect("an app");
         assert_eq!(app.program, PathBuf::from(r"C:\Tools\VS Code\Code.exe"));
+    }
+
+    #[test]
+    fn kiro_is_probed_on_both_hosts() {
+        let env = FakeEnv::linux().with_path("kiro", "/usr/bin/kiro");
+        let app = resolve(Role::Editor, &env).expect("a Linux app");
+        assert_eq!(app.program, PathBuf::from("/usr/bin/kiro"));
+
+        let env = FakeEnv::windows().with_path("kiro.exe", r"C:\Tools\Kiro\kiro.exe");
+        let app = resolve(Role::Editor, &env).expect("a Windows app");
+        assert_eq!(app.program, PathBuf::from(r"C:\Tools\Kiro\kiro.exe"));
+    }
+
+    #[test]
+    fn zed_uses_its_windows_name_from_a_linux_setting() {
+        let env = FakeEnv::windows().with_path("zed.exe", r"C:\Tools\Zed\zed.exe");
+        let env = FakeEnv {
+            setting: Some("zeditor".to_owned()),
+            ..env
+        };
+        let app = resolve(Role::Editor, &env).expect("an app");
+        assert_eq!(app.program, PathBuf::from(r"C:\Tools\Zed\zed.exe"));
+        assert_eq!(app.source, Resolution::Setting);
     }
 
     #[test]

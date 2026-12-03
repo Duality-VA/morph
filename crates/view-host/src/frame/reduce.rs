@@ -165,6 +165,10 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.popover = None;
             vec![Effect::Request(HostRequest::SwitchView(view))]
         }
+        FrameMessage::ViewModalPluginChosen(plugin) => {
+            state.view_modal_plugin = Some(plugin);
+            Vec::new()
+        }
         FrameMessage::SetTheme(theme) => {
             state.settings.theme = theme;
             Vec::new()
@@ -175,6 +179,14 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         }
         FrameMessage::SetDensity(density) => {
             state.settings.density = density;
+            Vec::new()
+        }
+        FrameMessage::SetFontFamily(family) => {
+            state.settings.font_family = Box::leak(family.into_boxed_str());
+            Vec::new()
+        }
+        FrameMessage::SetEditor(editor) => {
+            state.settings.editor = Box::leak(editor.into_boxed_str());
             Vec::new()
         }
         FrameMessage::SystemModeChanged(mode) => {
@@ -526,10 +538,7 @@ fn reduce_toolbar(state: &mut FrameState, control: ToolbarControl) -> Vec<Effect
         ToolbarControl::Rename => action(state, ToolbarControl::Rename, HostRequest::Rename),
         ToolbarControl::Delete => action(state, ToolbarControl::Delete, HostRequest::Trash),
         // Pressing the control of the open menu closes it, as a menu button does.
-        ToolbarControl::ViewSwitcher => {
-            state.popover = toggle_popover(state.popover, Popover::ViewSwitcher);
-            Vec::new()
-        }
+        ToolbarControl::ViewSwitcher => toggle_view_switcher(state),
         ToolbarControl::ShowHidden => toggle_hidden(state),
         // The Settings button opens or closes the Settings window.
         ToolbarControl::Settings => {
@@ -542,6 +551,21 @@ fn reduce_toolbar(state: &mut FrameState, control: ToolbarControl) -> Vec<Effect
             Vec::new()
         }
     }
+}
+
+/// Opens or closes the view switcher and picks the plugin to start on.
+fn toggle_view_switcher(state: &mut FrameState) -> Vec<Effect> {
+    state.popover = toggle_popover(state.popover, Popover::ViewSwitcher);
+    if state.popover == Some(Popover::ViewSwitcher) {
+        state.view_modal_plugin = state
+            .pane
+            .views
+            .iter()
+            .find(|view| view.active)
+            .or_else(|| state.pane.views.first())
+            .map(|view| view.plugin.clone());
+    }
+    Vec::new()
 }
 
 fn toggle_popover(open: Option<Popover>, pressed: Popover) -> Option<Popover> {
@@ -628,6 +652,7 @@ fn apply_command(state: &mut FrameState, command: FrameCommand) -> Vec<Effect> {
                 Vec::new()
             }
         }
+        FrameCommand::ViewSwitcher => toggle_view_switcher(state),
         FrameCommand::NextTab | FrameCommand::PreviousTab => {
             let count = state.tabs.len();
             if count < 2 {

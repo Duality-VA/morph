@@ -172,6 +172,11 @@ pub async fn run_io_with_reader(
             .await
         }
         ProjectRequest::Fork(args) => {
+            if args.new_id.as_str() == args.source.as_str() {
+                return IoOutcome::Failed(
+                    "Choose a different id for the copy; a fork is a new plugin.".to_owned(),
+                );
+            }
             let Some(source) = source_dir.as_deref() else {
                 return IoOutcome::Failed(format!("{} is not available", args.source));
             };
@@ -341,16 +346,19 @@ fn read_package(source: &Path) -> Result<Vec<(String, String)>, String> {
             files.push((name.to_owned(), text));
         }
     }
-    let views = source.join("views");
-    if let Ok(entries) = std::fs::read_dir(&views) {
+    for (folder, suffix) in [("views", ".lua"), ("assets", ".svg")] {
+        let dir = source.join(folder);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !name.ends_with(".lua") {
+            if !name.ends_with(suffix) {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(entry.path()) {
-                files.push((format!("views/{name}"), text));
+                files.push((format!("{folder}/{name}"), text));
             }
         }
     }
@@ -1182,44 +1190,45 @@ pub(crate) async fn folder_files(vfs: &Arc<dyn Vfs>, dir: &VfsPath) -> Vec<(Stri
             files.push((name.to_owned(), read.bytes));
         }
     }
-    let views = match dir.join("views") {
-        Ok(views) => views,
-        Err(_) => return files,
-    };
-    if let Ok(page) = vfs
-        .list(
-            &views,
-            ListOptions {
-                include_hidden: false,
-                follow_symlinks: false,
-                cursor: None,
-                limit: Some(64),
-            },
-        )
-        .await
-    {
-        for entry in page.entries {
-            if !entry.display_name.ends_with(".lua") {
-                continue;
-            }
-            if let Ok(read) = vfs
-                .read(
-                    &entry.path,
-                    ReadOptions {
-                        offset: 0,
-                        max_bytes: 256 * 1024,
-                    },
-                )
-                .await
-            {
-                files.push((format!("views/{}", entry.display_name), read.bytes));
+    for (folder, suffix) in [("views", ".lua"), ("assets", ".svg")] {
+        let Ok(dir) = dir.join(folder) else {
+            continue;
+        };
+        if let Ok(page) = vfs
+            .list(
+                &dir,
+                ListOptions {
+                    include_hidden: false,
+                    follow_symlinks: false,
+                    cursor: None,
+                    limit: Some(64),
+                },
+            )
+            .await
+        {
+            for entry in page.entries {
+                if !entry.display_name.ends_with(suffix) {
+                    continue;
+                }
+                if let Ok(read) = vfs
+                    .read(
+                        &entry.path,
+                        ReadOptions {
+                            offset: 0,
+                            max_bytes: 256 * 1024,
+                        },
+                    )
+                    .await
+                {
+                    files.push((format!("{folder}/{}", entry.display_name), read.bytes));
+                }
             }
         }
     }
     files
 }
 
-async fn trash(vfs: &Arc<dyn Vfs>, sources: &[VfsPath]) -> Result<(), String> {
+pub(crate) async fn trash(vfs: &Arc<dyn Vfs>, sources: &[VfsPath]) -> Result<(), String> {
     let mut handle = vfs
         .start(engine_core::OperationRequest {
             kind: engine_core::OperationKind::Trash,
@@ -1319,8 +1328,9 @@ pub fn plugin_line(
     name: &str,
     origin: PluginOrigin,
     load: PluginLoad,
-    views: Vec<(String, String)>,
+    views: Vec<String>,
     has_draft: bool,
+    unsaved: bool,
 ) -> PluginLine {
     PluginLine {
         id: id.to_owned(),
@@ -1329,6 +1339,7 @@ pub fn plugin_line(
         load,
         views,
         has_draft,
+        unsaved,
     }
 }
 

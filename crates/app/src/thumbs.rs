@@ -5,9 +5,12 @@
 //! broken image records no plugin diagnostic.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 use engine_core::{EntryId, VfsPath};
 use iced::widget::image::Handle;
+use iced::widget::svg;
 use view_model::action::SessionId;
 use view_model::field::FieldRef;
 use view_model::node::{ImageNode, ImageSize, ViewNode};
@@ -18,15 +21,18 @@ use crate::command::Command;
 use crate::state::AppState;
 
 /// The most decodes that may run at once (PD-21).
-pub const DECODE_CONCURRENT: usize = 2;
+pub const DECODE_CONCURRENT: usize = 4;
 /// The largest file the Shell reads for a thumbnail (PD-21).
 pub const MAX_INPUT_BYTES: u64 = 20 * 1024 * 1024;
 /// The largest image, in pixels, the Shell decodes (PD-21).
 pub const MAX_PIXELS: u64 = 40_000_000;
 /// The most decoded RGBA bytes the cache holds (PD-21).
 pub const CACHE_BYTES: usize = 64 * 1024 * 1024;
-/// The six extensions whose entries want a thumbnail, in lower case.
-pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+/// The extensions whose entries want a preview, in lower case. Every one but
+/// `svg` is decoded by the `image` crate; `svg` is drawn by the SVG widget.
+pub const IMAGE_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "tif", "tiff",
+];
 
 /// The identity of one cached thumbnail (Requirement 35.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -61,7 +67,7 @@ pub enum ThumbFailure {
     TooLarge,
     /// The header declares more than [`MAX_PIXELS`].
     TooManyPixels,
-    /// The bytes do not decode as one of the six formats.
+    /// The bytes do not decode as one of the supported formats.
     Decode,
     /// The read failed.
     Read,
@@ -70,7 +76,17 @@ pub enum ThumbFailure {
 #[derive(Debug)]
 enum Cached {
     Ready { handle: Handle, bytes: usize },
+    Svg { handle: svg::Handle, bytes: usize },
     Failed,
+}
+
+impl Cached {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Ready { bytes, .. } | Self::Svg { bytes, .. } => *bytes,
+            Self::Failed => 0,
+        }
+    }
 }
 
 /// The queue and cache of decoded thumbnails.
@@ -85,20 +101,25 @@ pub struct Thumbnails {
     by_session: HashMap<(SessionId, ThumbBucket), ThumbKey>,
     generation: u64,
     tick: u64,
+    /// Where decoded thumbnails are kept between runs.
+    cache_dir: Option<PathBuf>,
 }
 
 impl Thumbnails {
+    /// Sets the persistent thumbnail folder, under the data directory.
+    pub fn set_cache_dir(&mut self, directory: PathBuf) {
+        self.cache_dir = Some(directory);
+    }
+
     /// Queues `wanted` (visible first), binds each id to its key, and returns
     /// the decodes to start, at most [`DECODE_CONCURRENT`] in flight.
-    pub fn demand(&mut self, wanted: &[(ThumbKey, VfsPath)]) -> Vec<Command> {
+    pub fn demand(&mut self, wanted: &[(ThumbKey, VfsPath, SessionId)]) -> Vec<Command> {
         self.by_session.clear();
         let mut seen = HashSet::new();
         let mut queue = VecDeque::new();
-        for (key, path) in wanted {
-            self.by_session.insert(
-                (SessionId::new(key.entry.as_str()), key.bucket),
-                key.clone(),
-            );
+        for (key, path, session) in wanted {
+            self.by_session
+                .insert((session.clone(), key.bucket), key.clone());
             if !seen.insert(key.clone()) {
                 continue;
             }
@@ -137,6 +158,32 @@ impl Thumbnails {
         self.start_next()
     }
 
+    /// Stores one loaded SVG when its generation is current, then starts the
+    /// next job.
+    pub fn finished_svg(
+        &mut self,
+        key: ThumbKey,
+        generation: u64,
+        result: Result<Vec<u8>, ThumbFailure>,
+    ) -> Vec<Command> {
+        self.in_flight.remove(&key);
+        if generation != self.generation {
+            return self.start_next();
+        }
+        match result {
+            Ok(bytes) => {
+                let bytes_len = bytes.len();
+                let handle = svg::Handle::from_memory(bytes);
+                self.insert(key, Cached::Svg {
+                    handle,
+                    bytes: bytes_len,
+                });
+            }
+            Err(_) => self.insert(key, Cached::Failed),
+        }
+        self.start_next()
+    }
+
     /// Drops queued and cached work for an entry that left the Location.
     pub fn forget(&mut self, entry: &EntryId) {
         self.queue.retain(|(key, _)| &key.entry != entry);
@@ -158,9 +205,8 @@ impl Thumbnails {
         self.queue.clear();
         self.in_flight.clear();
         self.by_session.clear();
-        self.cache.clear();
-        self.by_use.clear();
-        self.bytes = 0;
+        // Keep the decoded handles: the 64 MiB cache is shared across folders,
+        // so going back to a folder never decodes its pictures again.
     }
 
     /// The decoded handle, or `None` while it is queued, failed or refused.
@@ -168,6 +214,15 @@ impl Thumbnails {
         let key = self.by_session.get(&(id.clone(), bucket))?;
         match self.cache.get(key) {
             Some(Cached::Ready { handle, .. }) => Some(handle),
+            _ => None,
+        }
+    }
+
+    /// The loaded SVG, or `None` while it is queued, failed or refused.
+    pub fn get_svg(&self, id: &SessionId, bucket: ThumbBucket) -> Option<&svg::Handle> {
+        let key = self.by_session.get(&(id.clone(), bucket))?;
+        match self.cache.get(key) {
+            Some(Cached::Svg { handle, .. }) => Some(handle),
             _ => None,
         }
     }
@@ -191,11 +246,29 @@ impl Thumbnails {
                 break;
             };
             if self.in_flight.insert(key.clone()) {
-                commands.push(Command::DecodeThumb {
-                    generation: self.generation,
-                    key,
-                    path,
-                });
+                let is_svg = path
+                    .as_path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+                if is_svg {
+                    commands.push(Command::LoadSvgThumb {
+                        generation: self.generation,
+                        key,
+                        path,
+                    });
+                } else {
+                    let cache = self
+                        .cache_dir
+                        .as_ref()
+                        .map(|directory| cache_file(directory, &key));
+                    commands.push(Command::DecodeThumb {
+                        generation: self.generation,
+                        key,
+                        path,
+                        cache,
+                    });
+                }
             }
         }
         commands
@@ -203,11 +276,7 @@ impl Thumbnails {
 
     fn insert(&mut self, key: ThumbKey, value: Cached) {
         self.remove(&key);
-        let bytes = match &value {
-            Cached::Ready { bytes, .. } => *bytes,
-            Cached::Failed => 0,
-        };
-        self.bytes += bytes;
+        self.bytes += value.bytes();
         let tick = self.next_tick();
         self.cache.insert(key.clone(), value);
         self.by_use.insert(tick, key);
@@ -216,15 +285,15 @@ impl Thumbnails {
                 break;
             };
             let _ = oldest;
-            if let Some(Cached::Ready { bytes, .. }) = self.cache.remove(&oldest_key) {
-                self.bytes = self.bytes.saturating_sub(bytes);
+            if let Some(value) = self.cache.remove(&oldest_key) {
+                self.bytes = self.bytes.saturating_sub(value.bytes());
             }
         }
     }
 
     fn remove(&mut self, key: &ThumbKey) {
-        if let Some(Cached::Ready { bytes, .. }) = self.cache.remove(key) {
-            self.bytes = self.bytes.saturating_sub(bytes);
+        if let Some(value) = self.cache.remove(key) {
+            self.bytes = self.bytes.saturating_sub(value.bytes());
         }
         self.by_use.retain(|_, stored| stored != key);
     }
@@ -241,6 +310,58 @@ impl Thumbnails {
             self.tick = 1;
         }
         self.tick
+    }
+}
+
+/// The magic at the start of a persistent thumbnail file.
+const CACHE_MAGIC: u32 = 0x4D4F_5250;
+/// The persistent file for one key, under `directory`.
+fn cache_file(directory: &Path, key: &ThumbKey) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    directory.join(format!("{:016x}.rgba", hasher.finish()))
+}
+
+/// Reads one persistent thumbnail: magic, width, height, then RGBA.
+pub(crate) fn read_cached(path: &Path) -> Option<Rgba> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 12 {
+        return None;
+    }
+    let magic = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let width = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let height = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    if magic != CACHE_MAGIC || width == 0 || height == 0 || width > 1_024 || height > 1_024 {
+        return None;
+    }
+    let expected = 12 + (width as usize) * (height as usize) * 4;
+    if bytes.len() != expected {
+        return None;
+    }
+    Some(Rgba {
+        width,
+        height,
+        pixels: bytes[12..].to_vec(),
+    })
+}
+
+/// Writes one persistent thumbnail, best effort, by a temporary file and a
+/// rename so a crash never leaves a half file.
+pub(crate) fn write_cached(path: &Path, rgba: &Rgba) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let mut bytes = Vec::with_capacity(12 + rgba.pixels.len());
+    bytes.extend_from_slice(&CACHE_MAGIC.to_le_bytes());
+    bytes.extend_from_slice(&rgba.width.to_le_bytes());
+    bytes.extend_from_slice(&rgba.height.to_le_bytes());
+    bytes.extend_from_slice(&rgba.pixels);
+    let temporary = path.with_extension("tmp");
+    if std::fs::write(&temporary, &bytes).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
     }
 }
 
@@ -278,7 +399,7 @@ pub fn decode(bytes: Vec<u8>, bucket: ThumbBucket) -> Result<Rgba, ThumbFailure>
     })
 }
 
-/// Whether one entry's extension names one of the six decoders.
+/// Whether one entry's extension names a preview format.
 pub fn is_image_extension(ext: &str) -> bool {
     IMAGE_EXTENSIONS.contains(&ext)
 }
@@ -297,11 +418,11 @@ fn card_image_px(tile: TileSize) -> u16 {
 ///
 /// A `ui.image` id the session does not know records one diagnostic per view
 /// instance and render id (Requirement 36.3).
-pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath)> {
+pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath, SessionId)> {
     let Some(runtime) = state.plugin.as_ref() else {
         return Vec::new();
     };
-    let mut wanted: Vec<(ThumbKey, VfsPath)> = Vec::new();
+    let mut wanted: Vec<(ThumbKey, VfsPath, SessionId)> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |session: &SessionId, bucket: ThumbBucket| {
@@ -315,8 +436,12 @@ pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath)> {
             bytes: resolved.bytes,
             modified: resolved.modified,
         };
-        if seen.insert((key.clone(), resolved.path.clone())) {
-            wanted.push((key, resolved.path));
+        if seen.insert((
+            key.clone(),
+            resolved.path.clone(),
+            session.clone(),
+        )) {
+            wanted.push((key, resolved.path, session.clone()));
         }
     };
     let visible: HashSet<SessionId> = state
@@ -340,7 +465,7 @@ pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath)> {
                     1.0,
                 );
                 for entry in ordered(state) {
-                    if is_image_extension(&entry.ext) {
+                    if visible.contains(&entry.id) && is_image_extension(&entry.ext) {
                         push(&entry.id, bucket);
                     }
                 }
@@ -351,13 +476,16 @@ pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath)> {
                     match &cards.image {
                         Some(CardImage::Entry) => {
                             for entry in ordered(state) {
-                                if is_image_extension(&entry.ext) {
+                                if visible.contains(&entry.id) && is_image_extension(&entry.ext) {
                                     push(&entry.id, bucket);
                                 }
                             }
                         }
                         Some(CardImage::Field(FieldRef::Scraped(name))) => {
                             for entry in ordered(state) {
+                                if !visible.contains(&entry.id) {
+                                    continue;
+                                }
                                 if let Some(FieldValue::File(id)) = entry.fields.get(name) {
                                     push(id, bucket);
                                 }
@@ -420,6 +548,10 @@ pub fn image_size_px(size: ImageSize) -> u16 {
 impl view_host::template::ThumbLookup for AppState {
     fn get(&self, id: &SessionId, bucket: ThumbBucket) -> Option<&Handle> {
         self.thumbs.get(id, bucket)
+    }
+
+    fn get_svg(&self, id: &SessionId, bucket: ThumbBucket) -> Option<&svg::Handle> {
+        self.thumbs.get_svg(id, bucket)
     }
 
     fn known(&self, id: &SessionId) -> bool {
@@ -616,7 +748,7 @@ mod tests {
     #[test]
     fn demand_starts_at_most_two_decodes_and_visible_first() {
         let mut thumbs = Thumbnails::default();
-        let wanted: Vec<(ThumbKey, VfsPath)> = (0..4)
+        let wanted: Vec<(ThumbKey, VfsPath, SessionId)> = (0..4)
             .map(|index| {
                 (
                     key(index, ThumbBucket::Px64),
@@ -625,6 +757,7 @@ mod tests {
                         std::env::temp_dir().join(format!("thumb-{index}")),
                     )
                     .expect("absolute"),
+                    SessionId::new(format!("s{index}")),
                 )
             })
             .collect();
@@ -646,6 +779,7 @@ mod tests {
                 std::env::temp_dir().join("thumb-reset"),
             )
             .expect("absolute"),
+            SessionId::new("s1"),
         )];
         let commands = thumbs.demand(&wanted);
         let Command::DecodeThumb {

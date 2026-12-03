@@ -12,8 +12,7 @@ use iced::{
     Vector, keyboard,
 };
 use view_model::assistant::{
-    ConnectionId, Message, MessageRole, MessageStatus, Mode, Provider, Step, StepOutcome,
-    TimelineItem,
+    ConnectionId, Message, MessageRole, MessageStatus, Mode, Provider, TimelineItem,
 };
 use view_model::icon::IconName;
 use view_model::node::ButtonStyle;
@@ -29,8 +28,9 @@ use crate::frame::assistant::message::PanelMessage;
 use crate::frame::assistant::screens;
 use crate::frame::assistant::state::{
     Catalog, ChatState, ComposerAction, ContextItem, PanelFocus, PanelLayout, PanelPopover,
-    PanelScreen, SetupState, SetupStep, matching_models, panel_layout, step_output_text,
+    PanelScreen, SetupState, SetupStep, matching_models, panel_layout,
 };
+use crate::frame::assistant::timeline;
 use crate::frame::message::FrameMessage;
 use crate::frame::metrics;
 use crate::frame::state::FrameState;
@@ -296,7 +296,7 @@ fn screen_content<'a>(
     let content: Element<'a, FrameMessage> = match state.assistant.screen {
         PanelScreen::Empty => empty_state(state, assets, palette),
         PanelScreen::Setup => match &state.assistant.setup {
-            Some(setup) => setup_screen(state, setup, palette, secret),
+            Some(setup) => setup_screen(state, assets, setup, palette, secret),
             None => empty_state(state, assets, palette),
         },
         PanelScreen::Chat => chat_screen(state, assets, palette),
@@ -362,6 +362,7 @@ fn disabled_button<'a>(
 
 fn setup_screen<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     setup: &'a SetupState,
     palette: Palette,
     secret: Option<&'a str>,
@@ -376,15 +377,23 @@ fn setup_screen<'a>(
                 palette,
                 "Your API key stays on this computer, in the system keychain.",
             ));
-            let mut list: Vec<Element<'a, FrameMessage>> = Vec::new();
-            for provider in Provider::ALL {
-                list.push(provider_row(state, palette, provider));
+            for (title, group) in provider_groups() {
+                let mut list: Vec<Element<'a, FrameMessage>> = vec![
+                    text(title)
+                        .size(px(state, TextSize::Xs))
+                        .font(BOLD)
+                        .color(col(palette, ColorToken::TextMuted))
+                        .into(),
+                ];
+                for provider in group {
+                    list.push(provider_row(state, assets, palette, provider));
+                }
+                children.push(
+                    iced::widget::column(list)
+                        .spacing(space(SpaceToken::Xs))
+                        .into(),
+                );
             }
-            children.push(
-                iced::widget::column(list)
-                    .spacing(space(SpaceToken::Xs))
-                    .into(),
-            );
             children.push(action_button(
                 state,
                 palette,
@@ -395,7 +404,7 @@ fn setup_screen<'a>(
         }
         SetupStep::Credentials | SetupStep::Testing => {
             if let Some(provider) = setup.provider {
-                children.push(provider_card(state, palette, provider));
+                children.push(provider_card(state, assets, palette, provider));
             }
             let fields = setup.fields();
             children.push(labelled(
@@ -504,7 +513,7 @@ fn setup_screen<'a>(
         }
         SetupStep::Model | SetupStep::Saving => {
             if let Some(provider) = setup.provider {
-                children.push(provider_card(state, palette, provider));
+                children.push(provider_card(state, assets, palette, provider));
             }
             if setup.listing_supported {
                 // A listing provider is saved straight after its test; this
@@ -655,52 +664,25 @@ fn setup_crumbs<'a>(
         .into()
 }
 
-/// A provider's initials badge. Morph draws no third-party logos.
-fn provider_badge<'a>(
-    palette: Palette,
-    provider: Provider,
-    size: f32,
-) -> Element<'a, FrameMessage> {
-    let mut fill = col(palette, ColorToken::Accent);
-    fill.a = 0.18;
-    container(
-        text(provider_initials(provider))
-            .size(size * 0.4)
-            .font(BOLD)
-            .color(col(palette, ColorToken::Accent)),
-    )
-    .width(Length::Fixed(size))
-    .height(Length::Fixed(size))
-    .center_x(Length::Fixed(size))
-    .center_y(Length::Fixed(size))
-    .style(move |_| container::Style {
-        background: Some(Background::Color(fill)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: (size / 4.0).into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
-}
-
-/// The two letters a provider badge shows.
-fn provider_initials(provider: Provider) -> &'static str {
-    match provider {
-        Provider::OpenAi => "OA",
-        Provider::Anthropic => "AN",
-        Provider::Gemini => "GE",
-        Provider::OpenRouter => "OR",
-        Provider::Groq => "GQ",
-        Provider::DeepSeek => "DS",
-        Provider::Mistral => "MI",
-        Provider::Xai => "XA",
-        Provider::OpenCodeGo => "OC",
-        Provider::Ollama => "OL",
-        Provider::LmStudio => "LM",
-        Provider::CustomOpenAi => "CU",
-    }
+/// The provider list in the order the setup shows it, under three headings.
+fn provider_groups() -> [(&'static str, Vec<Provider>); 3] {
+    [
+        (
+            "Cloud",
+            Provider::ALL
+                .into_iter()
+                .filter(|provider| !provider.is_local() && *provider != Provider::CustomOpenAi)
+                .collect(),
+        ),
+        (
+            "On this computer",
+            Provider::ALL
+                .into_iter()
+                .filter(|provider| provider.is_local())
+                .collect(),
+        ),
+        ("Other", vec![Provider::CustomOpenAi]),
+    ]
 }
 
 /// The one-line description under a provider's name.
@@ -730,16 +712,14 @@ fn provider_help(provider: Provider) -> Option<&'static str> {
 /// One row of the provider list.
 fn provider_row<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     palette: Palette,
     provider: Provider,
 ) -> Element<'a, FrameMessage> {
-    let mut subtitle = provider_subtitle(provider).to_owned();
-    if provider.is_local() {
-        subtitle.push_str(" \u{b7} local");
-    }
+    let subtitle = provider_subtitle(provider).to_owned();
     button(
         row![
-            provider_badge(palette, provider, 32.0),
+            kit::logo_tile(assets, palette, provider, 36.0),
             iced::widget::column![
                 text(provider.display_name())
                     .size(px(state, TextSize::Md))
@@ -772,12 +752,13 @@ fn provider_row<'a>(
 /// The chosen provider above the credential fields.
 fn provider_card<'a>(
     state: &'a FrameState,
+    assets: &'a Assets,
     palette: Palette,
     provider: Provider,
 ) -> Element<'a, FrameMessage> {
     container(
         row![
-            provider_badge(palette, provider, 36.0),
+            kit::logo_tile(assets, palette, provider, 40.0),
             iced::widget::column![
                 text(provider.display_name())
                     .size(px(state, TextSize::Md))
@@ -902,7 +883,7 @@ fn project_screen<'a>(
     match &state.assistant.project {
         Some(header) => iced::widget::column![
             container(crate::frame::assistant::project::header(
-                state, palette, header
+                state, assets, palette, header
             ))
             .padding(Padding::from([
                 space(SpaceToken::Xs),
@@ -917,6 +898,21 @@ fn project_screen<'a>(
     }
 }
 
+/// Project events the header already explains, so they stay out of the
+/// transcript.
+fn project_noise(item: &TimelineItem) -> bool {
+    matches!(
+        item,
+        TimelineItem::Project(event)
+            if matches!(
+                event.kind,
+                view_model::project::ProjectEventKind::Created
+                    | view_model::project::ProjectEventKind::Opened
+                    | view_model::project::ProjectEventKind::Saved
+            )
+    )
+}
+
 fn chat_screen<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
@@ -925,51 +921,52 @@ fn chat_screen<'a>(
     let chat = &state.assistant.chat;
     let mut children: Vec<Element<'a, FrameMessage>> = Vec::new();
 
-    if chat.mode() == Mode::Plugin {
-        let folder = chat
-            .plugin_folder
-            .clone()
-            .unwrap_or_else(|| "the user plugin folder".to_owned());
-        children.push(
-            container(
-                row![
-                    icon_element(
-                        assets,
-                        IconName::Code,
-                        14.0,
-                        col(palette, ColorToken::Accent)
-                    ),
-                    text(format!("Plugin mode creates plugins in {folder}"))
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::TextMuted)),
-                ]
-                .spacing(space(SpaceToken::Xs))
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([
-                space(SpaceToken::Xs),
-                space(SpaceToken::Md),
-            ]))
-            .style(card_style(palette, None))
-            .into(),
-        );
-    }
-
     let mut transcript: Vec<Element<'a, FrameMessage>> = Vec::new();
     if chat.conversation.timeline.is_empty() {
         transcript.push(empty_conversation(state, assets, palette));
     }
-    for (position, item) in chat.conversation.timeline.iter().enumerate() {
-        transcript.push(timeline_item(state, assets, palette, position, item, chat));
+    let timeline = &chat.conversation.timeline;
+    let mut index = 0;
+    while index < timeline.len() {
+        let item = &timeline[index];
+        if project_noise(item) {
+            index += 1;
+            continue;
+        }
+        if matches!(item, TimelineItem::Project(_)) {
+            let start = index;
+            let mut events = Vec::new();
+            while index < timeline.len() {
+                let TimelineItem::Project(event) = &timeline[index] else {
+                    break;
+                };
+                if project_noise(&timeline[index]) {
+                    break;
+                }
+                events.push((index, event));
+                index += 1;
+            }
+            if events.len() == 1 {
+                transcript.push(timeline_item(
+                    state,
+                    assets,
+                    palette,
+                    start,
+                    &timeline[start],
+                    chat,
+                ));
+            } else if !events.is_empty() {
+                transcript.push(timeline::project_group(
+                    state, assets, palette, start, &events, chat,
+                ));
+            }
+            continue;
+        }
+        transcript.push(timeline_item(state, assets, palette, index, item, chat));
+        index += 1;
     }
-    if let Some(status) = &chat.status {
-        transcript.push(
-            text(status.clone())
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::TextMuted))
-                .into(),
-        );
+    if chat.running {
+        transcript.push(timeline::live_group(state, assets, palette));
     }
     children.push(
         scrollable(
@@ -1078,38 +1075,7 @@ fn timeline_item<'a>(
     match item {
         TimelineItem::Message(message) => message_item(state, assets, palette, message),
         TimelineItem::StepSummary(summary) => {
-            let expanded = chat.expanded_summaries.contains(&position);
-            let chevron = if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            };
-            let mut list: Vec<Element<'a, FrameMessage>> = vec![
-                button(
-                    row![
-                        icon_element(assets, chevron, 12.0, col(palette, ColorToken::TextMuted)),
-                        text(summary.label())
-                            .size(px(state, TextSize::Sm))
-                            .color(col(palette, ColorToken::TextMuted)),
-                    ]
-                    .spacing(space(SpaceToken::Xs))
-                    .align_y(Alignment::Center),
-                )
-                .padding(Padding::from([2.0, space(SpaceToken::Xs)]))
-                .style(theme::primitive_button(palette, ButtonStyle::Ghost))
-                .on_press(FrameMessage::Assistant(PanelMessage::StepSummaryToggled(
-                    position,
-                )))
-                .into(),
-            ];
-            if expanded {
-                for step in &summary.steps {
-                    list.push(step_line(state, palette, step, chat));
-                }
-            }
-            iced::widget::column(list)
-                .spacing(space(SpaceToken::Xs))
-                .into()
+            timeline::summary_group(state, assets, palette, position, summary, chat)
         }
         TimelineItem::Approval(card) => cards::timeline_card(state, assets, palette, card),
         TimelineItem::Success(card) => success_card(state, palette, card),
@@ -1195,72 +1161,6 @@ fn message_item<'a>(
     iced::widget::column(children)
         .spacing(space(SpaceToken::Xs))
         .width(Length::Fill)
-        .into()
-}
-
-fn step_line<'a>(
-    state: &'a FrameState,
-    palette: Palette,
-    step: &'a Step,
-    chat: &'a ChatState,
-) -> Element<'a, FrameMessage> {
-    let expanded = chat.expanded_steps.contains(&step.id);
-    let failure = if matches!(step.outcome, StepOutcome::Failed { .. }) {
-        " \u{2717}"
-    } else {
-        ""
-    };
-    let mut children: Vec<Element<'a, FrameMessage>> = vec![action_button(
-        state,
-        palette,
-        format!(
-            "{}{} \u{b7} {:.1} s",
-            step.label,
-            failure,
-            step.duration_ms as f64 / 1000.0
-        ),
-        PanelMessage::StepToggled(step.id),
-        expanded,
-    )];
-    if expanded {
-        if !step.input.is_empty() {
-            children.push(
-                text(format!("Input: {}", step.input))
-                    .size(px(state, TextSize::Sm))
-                    .color(col(palette, ColorToken::TextMuted))
-                    .into(),
-            );
-        }
-        match &step.outcome {
-            StepOutcome::Succeeded { output } => {
-                children.push(
-                    text(step_output_text(output))
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Text))
-                        .into(),
-                );
-            }
-            StepOutcome::Failed { error } => {
-                children.push(
-                    text(error)
-                        .size(px(state, TextSize::Sm))
-                        .color(col(palette, ColorToken::Danger))
-                        .into(),
-                );
-            }
-            StepOutcome::Running | StepOutcome::NotRun => {}
-        }
-        if !step.reasoning.is_empty() {
-            children.push(
-                text(&step.reasoning)
-                    .size(px(state, TextSize::Sm))
-                    .color(col(palette, ColorToken::TextMuted))
-                    .into(),
-            );
-        }
-    }
-    iced::widget::column(children)
-        .spacing(space(SpaceToken::Xs))
         .into()
 }
 
@@ -1825,7 +1725,7 @@ fn model_picker<'a>(
     for connection in &chat.connections {
         list.push(
             row![
-                provider_badge(palette, connection.provider, 18.0),
+                kit::logo_tile(assets, palette, connection.provider, 18.0),
                 text(if connection.label == connection.provider.display_name() {
                     connection.label.clone()
                 } else {
@@ -2092,6 +1992,58 @@ fn mode_switch<'a>(state: &'a FrameState, palette: Palette) -> Element<'a, Frame
         .into()
 }
 
+/// The images pasted into the composer, each removable by pressing its chip.
+fn pasted_images<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Option<Element<'a, FrameMessage>> {
+    if state.assistant.pasted_images.is_empty() {
+        return None;
+    }
+    let chips: Vec<Element<'a, FrameMessage>> = state
+        .assistant
+        .pasted_images
+        .iter()
+        .map(|image| {
+            let label = format!("Image {} \u{00d7} {}", image.width, image.height);
+            button(
+                row![
+                    icon_element(
+                        assets,
+                        IconName::Image,
+                        12.0,
+                        col(palette, ColorToken::TextMuted)
+                    ),
+                    text(label)
+                        .size(px(state, TextSize::Xs))
+                        .color(col(palette, ColorToken::Text)),
+                    icon_element(
+                        assets,
+                        IconName::Close,
+                        10.0,
+                        col(palette, ColorToken::TextMuted)
+                    ),
+                ]
+                .spacing(space(SpaceToken::Xs))
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([2.0, space(SpaceToken::Sm)]))
+            .style(theme::toolbar_button(palette, false))
+            .on_press(FrameMessage::Assistant(PanelMessage::ComposerImageRemoved(
+                image.id,
+            )))
+            .into()
+        })
+        .collect();
+    Some(
+        iced::widget::Row::with_children(chips)
+            .spacing(space(SpaceToken::Xs))
+            .wrap()
+            .into(),
+    )
+}
+
 /// The composer card: the context line, the editor, and a footer with the
 /// Mode switch, the model dropdown and Send or Stop.
 ///
@@ -2110,6 +2062,21 @@ fn composer<'a>(
             FrameMessage::Assistant(PanelMessage::ComposerAction(ComposerAction(action)))
         })
         .key_binding(|press| {
+            // A copied screenshot attaches instead of pasting its text.
+            // When the clipboard holds text, the editor's own paste runs.
+            if matches!(press.status, text_editor::Status::Focused { .. })
+                && press.modifiers.command()
+                && matches!(press.key.as_ref(), keyboard::Key::Character("v" | "V"))
+                && let Some(image) = crate::clipboard_image::read()
+            {
+                return Some(text_editor::Binding::Custom(FrameMessage::Assistant(
+                    PanelMessage::ComposerImagePasted {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    },
+                )));
+            }
             // Enter sends and Shift+Enter breaks the line (Requirements 9.9,
             // 9.10). While a Turn runs the send is refused by the reducer, so
             // the typed text stays (Requirement 9.11).
@@ -2139,14 +2106,30 @@ fn composer<'a>(
         });
 
     let send: Element<'a, FrameMessage> = if state.assistant.chat.running {
-        button(
-            text("Stop")
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::OnAccent)),
+        let stop = button(
+            container(icon_element(
+                assets,
+                IconName::Stop,
+                ICON_SIZE,
+                col(palette, ColorToken::OnAccent),
+            ))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
         )
-        .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
-        .style(theme::primitive_button(palette, ButtonStyle::Primary))
-        .on_press(FrameMessage::Assistant(PanelMessage::StopPressed))
+        .width(Length::Fixed(ICON_BUTTON))
+        .height(Length::Fixed(ICON_BUTTON))
+        .padding(Padding::from(0))
+        .style(round_button(palette))
+        .on_press(FrameMessage::Assistant(PanelMessage::StopPressed));
+        iced::widget::tooltip(
+            stop,
+            text("Stop").size(px(state, TextSize::Sm)),
+            iced::widget::tooltip::Position::Top,
+        )
+        .gap(space(SpaceToken::Xs))
+        .padding(space(SpaceToken::Xs))
+        .style(theme::tooltip(palette))
+        .delay(crate::frame::metrics::TOOLTIP_DELAY)
         .into()
     } else {
         let enabled = state.assistant.can_send();
@@ -2236,8 +2219,14 @@ fn composer<'a>(
     .align_y(Alignment::Center);
 
     let focused = state.assistant.focus == PanelFocus::Composer;
+    let mut items: Vec<Element<'a, FrameMessage>> = vec![context.into()];
+    if let Some(pasted) = pasted_images(state, assets, palette) {
+        items.push(pasted);
+    }
+    items.push(editor.into());
+    items.push(footer.into());
     let card = container(
-        iced::widget::column![context, editor, footer]
+        iced::widget::column(items)
             .spacing(space(SpaceToken::Xs))
             .width(Length::Fill),
     )

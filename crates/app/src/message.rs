@@ -166,6 +166,15 @@ pub enum Reply {
         /// The pixels or the failure.
         result: std::result::Result<crate::thumbs::Rgba, crate::thumbs::ThumbFailure>,
     },
+    /// A `folders = "size"` walk answered.
+    SvgThumbLoaded {
+        /// The Thumbnail_Cache generation the load belongs to.
+        generation: u64,
+        /// The cache key.
+        key: crate::thumbs::ThumbKey,
+        /// The SVG bytes or the failure.
+        result: std::result::Result<Vec<u8>, crate::thumbs::ThumbFailure>,
+    },
     /// One page of an expanded folder's child listing (Requirement 13.1).
     ChildListed {
         /// The generation the page belongs to.
@@ -187,6 +196,16 @@ pub enum Reply {
         id: plugin_host::SessionId,
         /// The count or the engine error.
         result: std::result::Result<view_model::value::ChildCount, engine_core::EngineError>,
+    },
+    /// A `folders = "size"` walk answered.
+    FolderSizeMeasured {
+        /// The Folder_Size generation the request belongs to.
+        generation: u64,
+        /// The measured folder's Session_Id.
+        id: plugin_host::SessionId,
+        /// The size or the engine error.
+        result:
+            std::result::Result<view_model::value::FolderSize, engine_core::EngineError>,
     },
     /// A `create_dir` answered (Requirement 18.2).
     Created {
@@ -344,6 +363,13 @@ pub enum Reply {
     },
     /// One Project_Store record was written.
     AssistantProjectRecordSaved,
+    /// A plugin the user owns was deleted from the landing.
+    AssistantPluginDeleted {
+        /// The plugin id.
+        plugin: String,
+        /// Why part of the delete failed, when it did.
+        error: Option<String>,
+    },
     /// The History list the Chat_Store loaded.
     AssistantHistory(Vec<view_host::frame::assistant::HistoryRow>),
     /// A History mutation ended.

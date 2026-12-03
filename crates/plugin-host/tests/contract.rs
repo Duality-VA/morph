@@ -156,8 +156,14 @@ fn the_registry_is_sorted_by_address_and_carries_title_and_icon() {
     );
     assert_eq!(views[0].title, "Alpha");
     assert_eq!(views[1].title, "Beta");
-    assert_eq!(views[1].icon, view_model::icon::IconName::Folder);
-    assert_eq!(views[0].icon, view_model::icon::IconName::Views);
+    assert_eq!(
+        views[1].icon,
+        view_model::icon::ViewIcon::Host(view_model::icon::IconName::Folder)
+    );
+    assert_eq!(
+        views[0].icon,
+        view_model::icon::ViewIcon::Host(view_model::icon::IconName::Views)
+    );
     assert!(
         runtime
             .views()
@@ -172,7 +178,10 @@ fn an_unknown_icon_falls_back_to_views_with_one_warning() {
     assert_eq!(status(&runtime, "unknown-icon"), LoadStatus::Loaded);
     let views = views_for(&runtime, "unknown-icon");
     assert_eq!(views.len(), 1);
-    assert_eq!(views[0].icon, view_model::icon::IconName::Views);
+    assert_eq!(
+        views[0].icon,
+        view_model::icon::ViewIcon::Host(view_model::icon::IconName::Views)
+    );
 
     let plugin = id(&runtime, "unknown-icon");
     let messages: Vec<String> = runtime

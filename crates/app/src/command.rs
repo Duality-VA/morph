@@ -127,6 +127,17 @@ pub enum Command {
         key: crate::thumbs::ThumbKey,
         /// The file to read.
         path: VfsPath,
+        /// The persistent cache file this decode reads or writes.
+        cache: Option<std::path::PathBuf>,
+    },
+    /// Load one SVG entry's bytes for the image slot.
+    LoadSvgThumb {
+        /// The Thumbnail_Cache generation the load belongs to.
+        generation: u64,
+        /// The cache key.
+        key: crate::thumbs::ThumbKey,
+        /// The file to read.
+        path: VfsPath,
     },
     /// One page of an expanded folder's child listing (Requirement 13.1).
     ListChild {
@@ -150,6 +161,17 @@ pub enum Command {
         /// The folder's Session_Id.
         id: plugin_host::SessionId,
         /// The folder to list.
+        path: VfsPath,
+        /// Whether the Location's hidden rule includes hidden entries.
+        include_hidden: bool,
+    },
+    /// Measure one folder's recursive size for a `folders = "size"` column.
+    MeasureFolderSize {
+        /// The Folder_Size generation the request belongs to.
+        generation: u64,
+        /// The folder's Session_Id.
+        id: plugin_host::SessionId,
+        /// The folder to walk.
         path: VfsPath,
         /// Whether the Location's hidden rule includes hidden entries.
         include_hidden: bool,
@@ -297,8 +319,12 @@ pub enum Command {
         effort: Option<String>,
         /// The selected files that travel with the message.
         attachments: Vec<AttachmentRequest>,
+        /// Images pasted into the composer, as RGBA pixels.
+        pasted: Vec<view_host::frame::assistant::state::PastedImage>,
         /// The results kept from earlier turns, to be checked against the disk.
         earlier: Vec<EarlierCheck>,
+        /// API reference topics already read in this conversation.
+        reference: Vec<(String, String)>,
     },
     /// Stop one Turn.
     AssistantStop {
@@ -398,6 +424,18 @@ pub enum Command {
         root: VfsPath,
         /// The plugin id whose record goes.
         plugin: String,
+    },
+    /// Delete a plugin the user owns, after confirmation: the plugin folder
+    /// moves to the Trash and its draft folder and project record go.
+    AssistantDeletePlugin {
+        /// The plugin id.
+        plugin: String,
+        /// `<Config_Directory>/plugins`.
+        user_plugins: VfsPath,
+        /// `<Data_Directory>/plugin-drafts`.
+        drafts: VfsPath,
+        /// `<Data_Directory>/plugin-projects`.
+        records: VfsPath,
     },
     /// Revert the open Draft to its Saved_Plugin.
     AssistantRevert {
@@ -611,8 +649,14 @@ async fn decode_thumb(
     vfs: &Arc<dyn Vfs>,
     path: &VfsPath,
     bucket: view_model::template::ThumbBucket,
+    cache: Option<std::path::PathBuf>,
 ) -> std::result::Result<crate::thumbs::Rgba, crate::thumbs::ThumbFailure> {
     use crate::thumbs::{MAX_INPUT_BYTES, ThumbFailure};
+    if let Some(cache) = &cache
+        && let Some(rgba) = crate::thumbs::read_cached(cache)
+    {
+        return Ok(rgba);
+    }
     let entry = vfs.stat(path).await.map_err(|_| ThumbFailure::Read)?;
     if entry.kind != EntryKind::File {
         return Err(ThumbFailure::NotAFile);
@@ -635,9 +679,49 @@ async fn decode_thumb(
         return Err(ThumbFailure::TooLarge);
     }
     let bytes = read.bytes;
-    tokio::task::spawn_blocking(move || crate::thumbs::decode(bytes, bucket))
+    let rgba = tokio::task::spawn_blocking(move || crate::thumbs::decode(bytes, bucket))
         .await
-        .map_err(|_| ThumbFailure::Decode)?
+        .map_err(|_| ThumbFailure::Decode)??;
+    if let Some(cache) = cache {
+        crate::thumbs::write_cached(&cache, &rgba);
+    }
+    Ok(rgba)
+}
+
+/// Reads one SVG's bytes, bounded like a raster thumbnail. A file that is not
+/// clearly SVG is reported as a decode failure rather than handed to the
+/// renderer.
+async fn load_svg(
+    vfs: &Arc<dyn Vfs>,
+    path: &VfsPath,
+) -> std::result::Result<Vec<u8>, crate::thumbs::ThumbFailure> {
+    use crate::thumbs::{MAX_INPUT_BYTES, ThumbFailure};
+    let entry = vfs.stat(path).await.map_err(|_| ThumbFailure::Read)?;
+    if entry.kind != EntryKind::File {
+        return Err(ThumbFailure::NotAFile);
+    }
+    if entry.size.is_some_and(|size| size > MAX_INPUT_BYTES) {
+        return Err(ThumbFailure::TooLarge);
+    }
+    let max_bytes = entry.size.unwrap_or(MAX_INPUT_BYTES).min(MAX_INPUT_BYTES);
+    let read = vfs
+        .read(
+            path,
+            ReadOptions {
+                offset: 0,
+                max_bytes,
+            },
+        )
+        .await
+        .map_err(|_| ThumbFailure::Read)?;
+    if !read.eof {
+        return Err(ThumbFailure::TooLarge);
+    }
+    let head = String::from_utf8_lossy(&read.bytes[..read.bytes.len().min(512)]).to_ascii_lowercase();
+    if !head.contains("<svg") {
+        return Err(ThumbFailure::Decode);
+    }
+    Ok(read.bytes)
 }
 
 /// Entries a folder-size walk visits before it reports "at least" and stops,
@@ -886,10 +970,25 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             generation,
             key,
             path,
+            cache,
         } => {
             ctx.handle.spawn(async move {
-                let result = decode_thumb(&ctx.vfs, &path, key.bucket).await;
+                let result = decode_thumb(&ctx.vfs, &path, key.bucket, cache).await;
                 let _ = sink.send(Msg::Reply(Reply::ThumbDecoded {
+                    generation,
+                    key,
+                    result,
+                }));
+            });
+        }
+        Command::LoadSvgThumb {
+            generation,
+            key,
+            path,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = load_svg(&ctx.vfs, &path).await;
+                let _ = sink.send(Msg::Reply(Reply::SvgThumbLoaded {
                     generation,
                     key,
                     result,
@@ -928,6 +1027,21 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             ctx.handle.spawn(async move {
                 let result = count_entries(&ctx.vfs, &path, include_hidden).await;
                 let _ = sink.send(Msg::Reply(Reply::ChildrenCounted {
+                    generation,
+                    id,
+                    result,
+                }));
+            });
+        }
+        Command::MeasureFolderSize {
+            generation,
+            id,
+            path,
+            include_hidden,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = measure_folder_size(&ctx.vfs, &path, include_hidden).await;
+                let _ = sink.send(Msg::Reply(Reply::FolderSizeMeasured {
                     generation,
                     id,
                     result,
@@ -1301,7 +1415,9 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             grants,
             effort,
             attachments,
+            pasted,
             earlier,
+            reference,
         } => {
             let bridge_sink = sink.clone();
             let vfs = Arc::clone(&ctx.vfs);
@@ -1354,9 +1470,23 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                     }
                 };
                 let connection = ai_host::ConnectionSecret { connection, secret };
-                let attachments = read_attachments(&vfs, &attachments, &sink).await;
+                let mut attachments = read_attachments(&vfs, &attachments, &sink).await;
+                attachments.extend(read_pasted_images(pasted, &sink));
                 let mut context = context;
                 context.earlier = check_earlier(&vfs, earlier, context.show_hidden).await;
+                // Reference topics are immutable for this app version, so they
+                // travel as unchanged earlier results instead of being read
+                // again every Turn.
+                let at_ms = now_millis();
+                context.earlier.extend(reference.into_iter().map(|(topic, text)| {
+                    ai_host::EarlierResult {
+                        tool: "api_reference".to_owned(),
+                        args: topic,
+                        at_ms,
+                        freshness: ai_host::Freshness::Unchanged,
+                        text,
+                    }
+                }));
                 let mode = context.mode;
                 let environment: Arc<dyn ai_host::ToolEnvironment> = Arc::new(
                     crate::assistant::bridge::ShellEnvironment::new(bridge_sink, turn),
@@ -1497,6 +1627,57 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                         "could not remove the project record: {error}"
                     ))));
                 }
+            });
+        }
+        Command::AssistantDeletePlugin {
+            plugin,
+            user_plugins,
+            drafts,
+            records,
+        } => {
+            let vfs = Arc::clone(&ctx.vfs);
+            let sink = sink.clone();
+            ctx.handle.spawn(async move {
+                let mut error = None;
+                // A saved plugin moves to the Trash, so the delete is undoable.
+                if let Ok(dir) = user_plugins.join(&plugin) {
+                    match vfs.stat(&dir).await {
+                        Ok(_) => {
+                            if let Err(failure) =
+                                crate::assistant::project::tools::trash(&vfs, &[dir]).await
+                            {
+                                error = Some(format!("could not delete the plugin: {failure}"));
+                            }
+                        }
+                        Err(engine_core::EngineError::NotFound { .. }) => {}
+                        Err(failure) => {
+                            error = Some(format!("could not delete the plugin: {failure}"));
+                        }
+                    }
+                }
+                // The draft folder is working state, so it goes for good.
+                if let Ok(dir) = drafts.join(&plugin)
+                    && let Ok(mut handle) = vfs
+                        .start(engine_core::OperationRequest {
+                            kind: engine_core::OperationKind::DeletePermanently,
+                            sources: vec![dir],
+                            destination: None,
+                        })
+                        .await
+                {
+                    while let Some(event) = handle.next().await {
+                        if matches!(event, engine_core::OperationEvent::Finished(_)) {
+                            break;
+                        }
+                    }
+                }
+                let store = crate::assistant::project::store::ProjectStore::new(records);
+                if let Err(failure) = store.remove(&vfs, &plugin).await {
+                    error = Some(error.unwrap_or(format!(
+                        "could not remove the project record: {failure}"
+                    )));
+                }
+                let _ = sink.send(Msg::Reply(Reply::AssistantPluginDeleted { plugin, error }));
             });
         }
         Command::AssistantDraftReload {
@@ -1731,6 +1912,55 @@ async fn read_attachments(
     attachments
 }
 
+/// Encodes pasted clipboard pixels as PNG attachments for the next Turn.
+fn read_pasted_images(
+    images: Vec<view_host::frame::assistant::state::PastedImage>,
+    sink: &tokio::sync::mpsc::UnboundedSender<Msg>,
+) -> Vec<ai_host::Attachment> {
+    use view_model::attachment::{AttachmentKind, ImageType};
+
+    let mut attachments = Vec::new();
+    for (index, image) in images.into_iter().enumerate() {
+        let Some(rgba) = image::RgbaImage::from_raw(image.width, image.height, image.rgba) else {
+            let _ = sink.send(Msg::Reply(Reply::AssistantWarning(
+                "A pasted image was not valid and was not sent.".to_owned(),
+            )));
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if image::DynamicImage::ImageRgba8(rgba)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .is_err()
+        {
+            let _ = sink.send(Msg::Reply(Reply::AssistantWarning(
+                "A pasted image could not be prepared and was not sent.".to_owned(),
+            )));
+            continue;
+        }
+        let kind = AttachmentKind::Image(ImageType::Png);
+        if bytes.len() as u64 > kind.max_bytes() {
+            let _ = sink.send(Msg::Reply(Reply::AssistantWarning(format!(
+                "Pasted image {} is too large to attach and was not sent.",
+                index + 1
+            ))));
+            continue;
+        }
+        let _ = sink.send(Msg::Reply(Reply::AssistantPrivacy {
+            path: None,
+            bytes: bytes.len() as u64,
+        }));
+        attachments.push(ai_host::Attachment {
+            name: format!("pasted-image-{}.png", index + 1),
+            kind,
+            bytes,
+        });
+    }
+    attachments
+}
+
 /// The tool result to keep for later turns, or `None` for one that is not
 /// worth keeping: a failure, a content tool, or a path that cannot be read.
 ///
@@ -1808,6 +2038,62 @@ async fn count_entries(
     })
 }
 
+/// Walks one folder and returns the bytes of every file inside it, or a cut
+/// total when the entry budget runs out.
+async fn measure_folder_size(
+    vfs: &Arc<dyn Vfs>,
+    path: &VfsPath,
+    include_hidden: bool,
+) -> Result<view_model::value::FolderSize, engine_core::EngineError> {
+    let mut pending = vec![path.clone()];
+    let mut bytes = 0u64;
+    let mut visited = 0u64;
+    let mut cut = false;
+    while let Some(folder) = pending.pop() {
+        let mut cursor = None;
+        loop {
+            let page = match vfs
+                .list(
+                    &folder,
+                    ListOptions {
+                        include_hidden,
+                        follow_symlinks: false,
+                        cursor,
+                        limit: Some(1_000),
+                    },
+                )
+                .await
+            {
+                Ok(page) => page,
+                // A folder that cannot be read still leaves the bytes found so
+                // far, marked as a cut total.
+                Err(_) => {
+                    cut = true;
+                    break;
+                }
+            };
+            for entry in page.entries {
+                visited += 1;
+                if visited > crate::folder_size::ENTRY_LIMIT {
+                    return Ok(view_model::value::FolderSize { bytes, cut: true });
+                }
+                match entry.kind {
+                    engine_core::EntryKind::Directory => pending.push(entry.path),
+                    engine_core::EntryKind::File => {
+                        bytes = bytes.saturating_add(entry.size.unwrap_or(0));
+                    }
+                    _ => {}
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+    }
+    Ok(view_model::value::FolderSize { bytes, cut })
+}
+
 pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1865,6 +2151,22 @@ mod tests {
     use view_model::attachment::{AttachmentKind, ImageType};
 
     use super::*;
+
+    #[test]
+    fn a_pasted_image_becomes_a_png_attachment() {
+        let (sink, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let images = vec![view_host::frame::assistant::state::PastedImage {
+            id: 1,
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        }];
+        let attachments = read_pasted_images(images, &sink);
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].kind, AttachmentKind::Image(ImageType::Png));
+        assert!(attachments[0].bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(replies.try_recv().is_ok(), "the privacy record is emitted");
+    }
 
     /// A provider over the Fake_Provider, so the test touches no real disk.
     fn fake_provider() -> Arc<dyn Vfs> {
@@ -1927,6 +2229,7 @@ mod tests {
             &vfs,
             &fake_path("p/big.png"),
             view_model::template::ThumbBucket::Px64,
+            None,
         ));
         assert_eq!(result, Err(crate::thumbs::ThumbFailure::TooLarge));
     }
@@ -1948,6 +2251,7 @@ mod tests {
                 &vfs,
                 &fake_path("p/picture.png"),
                 view_model::template::ThumbBucket::Px64,
+                None,
             ))
             .expect("decode");
         assert!(rgba.width.max(rgba.height) <= 64, "{rgba:?}");

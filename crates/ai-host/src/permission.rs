@@ -237,7 +237,7 @@ impl PermissionGate {
 
         match access.capability {
             Capability::ReadListing | Capability::ReadContents => {
-                if contained && !access.hidden && !access.symlink {
+                if (contained && !access.hidden && !access.symlink) || self.matches_grant(access) {
                     return GateDecision::Allow(AllowedCall {
                         request: request_of(access),
                     });
@@ -484,6 +484,46 @@ mod tests {
         .expect("absolute");
         assert!(matches!(
             gate.decide(&access(Capability::ReadContents, outside)),
+            GateDecision::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn a_read_grant_allows_reads_inside_its_folder_only() {
+        let outside = VfsPath::new(
+            ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-granted"),
+        )
+        .expect("absolute");
+        let mut gate = PermissionGate::new(scope(), Mode::Assist);
+        gate.grant(Grant {
+            lifetime: GrantLifetime::Folder,
+            capability: Capability::ReadListing,
+            folder: outside.clone(),
+        });
+        assert!(matches!(
+            gate.decide(&access(
+                Capability::ReadListing,
+                outside.join("icons").expect("a child")
+            )),
+            GateDecision::Allow(_)
+        ));
+        // Listing a folder does not imply reading its files.
+        assert!(matches!(
+            gate.decide(&access(
+                Capability::ReadContents,
+                outside.join("README.md").expect("a child")
+            )),
+            GateDecision::Ask(_)
+        ));
+        // A different folder still asks.
+        let other = VfsPath::new(
+            ProviderId::new("local"),
+            std::env::temp_dir().join("morph-ai-other-granted"),
+        )
+        .expect("absolute");
+        assert!(matches!(
+            gate.decide(&access(Capability::ReadListing, other)),
             GateDecision::Ask(_)
         ));
     }

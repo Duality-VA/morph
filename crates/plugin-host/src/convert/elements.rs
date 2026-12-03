@@ -186,6 +186,7 @@ impl ElementType {
                 "align_x",
                 "align_y",
                 "max_width",
+                "children",
             ],
             Self::Container => &[
                 "type",
@@ -198,8 +199,11 @@ impl ElementType {
                 "align_y",
                 "max_width",
                 "radius",
+                "children",
             ],
-            Self::Scrollable => &["type", "id", "direction", "width", "height"],
+            Self::Scrollable => &[
+                "type", "id", "direction", "width", "height", "children",
+            ],
             Self::Spacer => &["type", "grow"],
             Self::Divider => &["type"],
             Self::Text => &[
@@ -229,6 +233,7 @@ impl ElementType {
                 "group_by",
                 "summary",
                 "folders_first",
+                "icon",
             ],
             Self::Tree => &[
                 "type",
@@ -237,6 +242,7 @@ impl ElementType {
                 "groups",
                 "summary",
                 "folders_first",
+                "icon",
             ],
             Self::Grid => &[
                 "type",
@@ -304,6 +310,15 @@ pub(crate) fn convert_with_issued<S: Source>(
     root: &S,
     issued: Option<&HashSet<usize>>,
 ) -> Result<Converted, Rejection> {
+    convert_with_dir(root, issued, None)
+}
+
+/// Converts one Definition, resolving `assets/*.svg` icons from `dir`.
+pub(crate) fn convert_with_dir<S: Source>(
+    root: &S,
+    issued: Option<&HashSet<usize>>,
+    dir: Option<&std::path::Path>,
+) -> Result<Converted, Rejection> {
     let Shape::Table(_) = root.shape() else {
         return Err(Rejection::bare(format!(
             "render must return an element, found {}",
@@ -317,6 +332,7 @@ pub(crate) fn convert_with_issued<S: Source>(
         template_seen: false,
         warnings: Vec::new(),
         issued: issued.cloned(),
+        dir: dir.map(std::path::Path::to_path_buf),
     };
     let path = ElementPath::root(None);
     let type_name = checked_type_name(root, &path)?;
@@ -392,6 +408,8 @@ pub(super) struct Walker {
     /// The Host_Action identities issued in the current render, when the
     /// caller enforces the same-render rule (Requirements 37.2, 49.2).
     issued: Option<HashSet<usize>>,
+    /// The plugin directory, for `assets/*.svg` icons.
+    dir: Option<std::path::PathBuf>,
 }
 
 impl Walker {
@@ -497,7 +515,14 @@ impl Walker {
                 let align_y = template_props::align_axis(self, &table, &path, "align_y")?;
                 let max_width = template_props::max_width(self, &table, &path)?;
                 let radius = template_props::radius(self, &table, &path)?;
-                let children = self.children(&table, &path, &sequence, 1)?;
+                let mut children = self.children(&table, &path, &sequence, 1)?;
+                children.extend(self.named_children(&table, &path, 1)?);
+                if children.len() > 1 {
+                    return Err(Rejection::at(
+                        &path,
+                        "a container needs exactly one child",
+                    ));
+                }
                 ViewNode::Container {
                     padding,
                     tone,
@@ -517,7 +542,14 @@ impl Walker {
                 let direction = self
                     .token::<ScrollDirection, _>(&table, &path, "direction")?
                     .unwrap_or(ScrollDirection::Vertical);
-                let children = self.children(&table, &path, &sequence, 1)?;
+                let mut children = self.children(&table, &path, &sequence, 1)?;
+                children.extend(self.named_children(&table, &path, 1)?);
+                if children.len() > 1 {
+                    return Err(Rejection::at(
+                        &path,
+                        "a scrollable needs exactly one child",
+                    ));
+                }
                 ViewNode::Scrollable {
                     id,
                     direction,
@@ -545,15 +577,45 @@ impl Walker {
                 wrap: self.boolean(&table, &path, "wrap")?.unwrap_or(true),
                 sizing: template_props::sizing(self, &table, &path)?,
             },
-            ElementType::Icon => ViewNode::Icon {
-                name: self.required_token::<IconName, _>(&table, &path, "name")?,
-                tone: self
-                    .token::<Tone, _>(&table, &path, "tone")?
-                    .unwrap_or(Tone::Default),
-                size: self
-                    .token::<TextSize, _>(&table, &path, "size")?
-                    .unwrap_or(TextSize::Md),
-            },
+            ElementType::Icon => {
+                let requested = self.required_string(&table, &path, "name")?;
+                let (name, asset) = if let Some(icon) = IconName::from_name(&requested) {
+                    (icon, None)
+                } else {
+                    match self
+                        .dir
+                        .as_deref()
+                        .and_then(|dir| crate::contract::read_icon_asset(dir, &requested).ok())
+                    {
+                        Some(bytes) => (
+                            IconName::Views,
+                            Some(view_model::icon::ViewIcon::Asset {
+                                path: requested,
+                                bytes,
+                            }),
+                        ),
+                        None => {
+                            self.warn(
+                                &path,
+                                "name",
+                                WarningReason::InvalidToken,
+                                Some(requested),
+                            );
+                            (IconName::Views, None)
+                        }
+                    }
+                };
+                ViewNode::Icon {
+                    name,
+                    asset,
+                    tone: self
+                        .token::<Tone, _>(&table, &path, "tone")?
+                        .unwrap_or(Tone::Default),
+                    size: self
+                        .token::<TextSize, _>(&table, &path, "size")?
+                        .unwrap_or(TextSize::Md),
+                }
+            }
             ElementType::Badge => ViewNode::Badge {
                 label: self.required_string(&table, &path, "label")?,
                 tone: self
@@ -718,7 +780,8 @@ impl Walker {
         if overridden && align_present {
             self.warn(path, "align", WarningReason::Ignored, None);
         }
-        let children = self.children(table, path, sequence, usize::MAX)?;
+        let mut children = self.children(table, path, sequence, usize::MAX)?;
+        children.extend(self.named_children(table, path, usize::MAX)?);
         Ok(Layout {
             gap,
             align,
@@ -729,6 +792,36 @@ impl Walker {
             align_y,
             max_width,
         })
+    }
+
+    /// Children written as a named `children` table, as well as the positional
+    /// array. The blank starter used this form, and the API documents
+    /// `children`, so both are accepted.
+    fn named_children<S: Source>(
+        &mut self,
+        table: &S,
+        path: &ElementPath,
+        maximum: usize,
+    ) -> Result<Vec<ViewNode>, Rejection> {
+        let value = table
+            .get("children")
+            .map_err(|error| Rejection::at(path, error.0))?;
+        match value.shape() {
+            Shape::Nil => Ok(Vec::new()),
+            Shape::Table(children) => {
+                let keys = keys_of(&children).map_err(|error| Rejection::at(path, error))?;
+                let sequence = Sequence::from_keys(&keys);
+                self.children(&children, path, &sequence, maximum)
+            }
+            Shape::Other(name) => {
+                self.warn(path, "children", WarningReason::InvalidToken, Some(name.to_owned()));
+                Ok(Vec::new())
+            }
+            _ => {
+                self.warn(path, "children", WarningReason::InvalidToken, None);
+                Ok(Vec::new())
+            }
+        }
     }
 
     fn children<S: Source>(
@@ -939,16 +1032,6 @@ impl Walker {
         key: &str,
     ) -> Result<Option<T>, Rejection> {
         self.token(table, path, key)
-    }
-
-    fn required_token<T: Token, S: Source>(
-        &mut self,
-        table: &S,
-        path: &ElementPath,
-        key: &str,
-    ) -> Result<T, Rejection> {
-        self.token(table, path, key)?
-            .ok_or_else(|| Rejection::at(path, format!("missing required property `{key}`")))
     }
 
     fn boolean<S: Source>(
@@ -1168,6 +1251,14 @@ impl Walker {
             self.warn(path, "group_by", WarningReason::GroupsWin, None);
             group_by = None;
         }
+        let icon = match template_props::field_value(self, table, path, "icon", "icon")? {
+            Some(FieldRef::Scraped(name)) => Some(FieldRef::Scraped(name)),
+            Some(_) => {
+                self.warn(path, "icon", WarningReason::Ignored, None);
+                None
+            }
+            None => None,
+        };
         let mut spec = TableSpec {
             columns,
             sort: self.sort(table, path)?,
@@ -1175,6 +1266,8 @@ impl Walker {
             group_by,
             summary: template_props::summary(self, table, path, "table")?,
             folders_first: self.boolean(table, path, "folders_first")?.unwrap_or(true),
+            icon,
+            icons: Vec::new(),
         };
         template_props::check_computed_refs(self, path, &mut spec);
         Ok(spec)
@@ -1678,11 +1771,15 @@ impl Walker {
                 path,
                 "folders",
                 &format!("{column_label}.folders"),
-                &["default", "count"],
+                &["default", "count", "size"],
             )? {
-                Some(name) if name == "count" => {
+                Some(name) if name == "count" || name == "size" => {
                     if matches!(field, FieldRef::Size) {
-                        FolderCell::Count
+                        if name == "size" {
+                            FolderCell::Size
+                        } else {
+                            FolderCell::Count
+                        }
                     } else {
                         self.warn(
                             path,

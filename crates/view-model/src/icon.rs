@@ -71,6 +71,18 @@ pub enum IconName {
     Assistant,
     /// The view switcher.
     Views,
+    /// A list of rows.
+    Rows,
+    /// A desktop monitor.
+    Desktop,
+    /// A download arrow.
+    Download,
+    /// A save/disk.
+    Save,
+    /// A plugin, as a puzzle piece.
+    Plugin,
+    /// Stop the running work.
+    Stop,
     /// Search.
     Search,
     /// A starred item.
@@ -105,7 +117,7 @@ pub enum IconName {
 
 impl IconName {
     /// Every icon name.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 55] = [
         Self::Folder,
         Self::FolderOpen,
         Self::File,
@@ -140,6 +152,12 @@ impl IconName {
         Self::Settings,
         Self::Assistant,
         Self::Views,
+        Self::Rows,
+        Self::Desktop,
+        Self::Download,
+        Self::Save,
+        Self::Plugin,
+        Self::Stop,
         Self::Search,
         Self::Star,
         Self::Tag,
@@ -194,6 +212,12 @@ impl IconName {
             Self::Settings => "settings",
             Self::Assistant => "assistant",
             Self::Views => "views",
+            Self::Rows => "rows",
+            Self::Desktop => "desktop",
+            Self::Download => "download",
+            Self::Save => "save",
+            Self::Plugin => "plugin",
+            Self::Stop => "stop",
             Self::Search => "search",
             Self::Star => "star",
             Self::Tag => "tag",
@@ -249,6 +273,12 @@ impl IconName {
             "settings" => Some(Self::Settings),
             "assistant" => Some(Self::Assistant),
             "views" => Some(Self::Views),
+            "rows" => Some(Self::Rows),
+            "desktop" => Some(Self::Desktop),
+            "download" => Some(Self::Download),
+            "save" => Some(Self::Save),
+            "plugin" => Some(Self::Plugin),
+            "stop" => Some(Self::Stop),
             "search" => Some(Self::Search),
             "star" => Some(Self::Star),
             "tag" => Some(Self::Tag),
@@ -269,6 +299,62 @@ impl IconName {
     }
 }
 
+/// The icon one view wears in the switcher and its toolbar button.
+///
+/// A plugin usually names a host icon, but it may also ship an SVG in its
+/// `assets/` folder. The bytes travel with the view so the frame never has to
+/// reach into the plugin's directory.
+#[derive(Clone, Debug)]
+pub enum ViewIcon {
+    /// One of the closed host icons.
+    Host(IconName),
+    /// A plugin-relative SVG, already read and bounded by the host.
+    Asset {
+        /// The plugin-relative path, used in diagnostics.
+        path: String,
+        /// The SVG bytes.
+        bytes: std::sync::Arc<[u8]>,
+    },
+}
+
+impl Default for ViewIcon {
+    fn default() -> Self {
+        Self::Host(IconName::Views)
+    }
+}
+
+/// Two asset icons are the same when they name the same plugin-relative path;
+/// the bytes are loaded fresh with the plugin and need not be compared.
+impl PartialEq for ViewIcon {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Host(left), Self::Host(right)) => left == right,
+            (Self::Asset { path: left, .. }, Self::Asset { path: right, .. }) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ViewIcon {}
+
+impl ViewIcon {
+    /// The host icon, or the fallback when this is an asset.
+    pub fn host(self) -> IconName {
+        match self {
+            Self::Host(icon) => icon,
+            Self::Asset { .. } => IconName::Views,
+        }
+    }
+
+    /// The name to write back into Lua: a host name or an asset path.
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Host(icon) => icon.as_str(),
+            Self::Asset { path, .. } => path,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,7 +363,7 @@ mod tests {
 
     #[test]
     fn all_icon_names_are_present_and_unique() {
-        assert_eq!(IconName::ALL.len(), 49);
+        assert_eq!(IconName::ALL.len(), 55);
 
         let names = IconName::ALL
             .into_iter()

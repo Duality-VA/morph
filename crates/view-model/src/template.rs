@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 
 use crate::action::SessionId;
 use crate::field::FieldRef;
+use crate::icon::ViewIcon;
 
 /// The `format` of a column, a card field or a summary item (Requirement 20.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +85,10 @@ pub struct TableSpec {
     pub summary: Vec<SummaryItem>,
     /// Whether folders sort before files.
     pub folders_first: bool,
+    /// A per-entry icon field: a host name or an `assets/*.svg` path.
+    pub icon: Option<FieldRef>,
+    /// The icons resolved for the entries that asked for one.
+    pub icons: Vec<(SessionId, ViewIcon)>,
 }
 
 impl TableSpec {
@@ -187,6 +192,8 @@ pub enum FolderCell {
     Default,
     /// The folder's item count.
     Count,
+    /// The folder's recursive size in bytes.
+    Size,
 }
 
 /// A computed column's source and default effect.
@@ -212,18 +219,21 @@ impl Default for ComputedSpec {
 pub enum ColumnAlign {
     /// Align to the start.
     Start,
+    /// Center the content.
+    Center,
     /// Align to the end.
     End,
 }
 
 impl ColumnAlign {
     /// Every alignment.
-    pub const ALL: [Self; 2] = [Self::Start, Self::End];
+    pub const ALL: [Self; 3] = [Self::Start, Self::Center, Self::End];
 
     /// The alignment's Lua spelling.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Start => "start",
+            Self::Center => "center",
             Self::End => "end",
         }
     }
@@ -232,6 +242,7 @@ impl ColumnAlign {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "start" => Some(Self::Start),
+            "center" => Some(Self::Center),
             "end" => Some(Self::End),
             _ => None,
         }
@@ -297,6 +308,8 @@ pub enum Bucket {
     Year,
     /// The first character, uppercased.
     FirstLetter,
+    /// Today, Yesterday and the older relative windows.
+    RelativeDate,
 }
 
 impl Bucket {
@@ -306,6 +319,7 @@ impl Bucket {
             Self::Month => "month",
             Self::Year => "year",
             Self::FirstLetter => "first_letter",
+            Self::RelativeDate => "relative_date",
         }
     }
 
@@ -315,6 +329,7 @@ impl Bucket {
             "month" => Some(Self::Month),
             "year" => Some(Self::Year),
             "first_letter" => Some(Self::FirstLetter),
+            "relative_date" => Some(Self::RelativeDate),
             _ => None,
         }
     }

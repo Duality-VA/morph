@@ -99,8 +99,8 @@ pub struct ViewInfo {
     pub address: ViewAddress,
     /// The label for the view switcher.
     pub title: String,
-    /// The host icon name.
-    pub icon: view_model::icon::IconName,
+    /// The host icon or the plugin's own SVG.
+    pub icon: view_model::icon::ViewIcon,
     /// Whether this view belongs to the Draft_Plugin.
     pub draft: bool,
 }

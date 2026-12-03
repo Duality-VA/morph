@@ -137,6 +137,7 @@ impl App {
     /// Builds the state with the frame showing the loading state.
     fn new(shell: Arc<Shell>) -> Self {
         let mut state = AppState::new(shell.plugin_dirs.clone(), shell.config_dir.clone());
+        state.frame.font_families = crate::fonts::families();
         state
             .view_area
             .set_listing(ListingPhase::Pending { since: state.now });
@@ -408,6 +409,14 @@ fn command_task(
 pub fn run(startup: Startup) -> anyhow::Result<()> {
     let shell = Arc::new(Shell::new(&startup)?);
     let bootstrap = Arc::clone(&shell);
+    // Apply the saved family before the first frame, so the window does not
+    // flash the fallback. The async settings load still runs as usual.
+    let font = std::fs::read_to_string(&shell.config_dir.settings_file)
+        .ok()
+        .and_then(|text| crate::settings::parse(&text).ok())
+        .map(|settings| settings.sanitised().font_family)
+        .unwrap_or_else(|| crate::fonts::DEFAULT.to_owned());
+    crate::fonts::apply(&font);
 
     let outcome = iced::application(
         move || {
@@ -431,7 +440,7 @@ pub fn run(startup: Startup) -> anyhow::Result<()> {
     .subscription(App::subscription)
     .font(INTER_REGULAR)
     .font(INTER_BOLD)
-    .default_font(Font::with_name("Inter"))
+    .default_font(Font::DEFAULT)
     .window(iced::window::Settings {
         size: view_host::frame::metrics::DEFAULT_WINDOW.into(),
         min_size: Some(view_host::frame::metrics::MIN_WINDOW.into()),

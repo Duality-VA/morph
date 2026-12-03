@@ -43,6 +43,7 @@ fn row() -> ViewNode {
         children: vec![
             text("a row of text"),
             ViewNode::Icon {
+                asset: None,
                 name: view_model::icon::IconName::File,
                 tone: Tone::Muted,
                 size: TextSize::Sm,

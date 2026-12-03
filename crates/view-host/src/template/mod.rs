@@ -184,6 +184,15 @@ impl TemplateSpec {
             .any(|column| column.visible && &column.field == field)
     }
 
+    /// Whether the template shows a folder's recursive size.
+    pub fn reads_folder_size(&self) -> bool {
+        self.columns.iter().any(|column| {
+            column.visible
+                && matches!(column.field, FieldRef::Size)
+                && column.folders == FolderCell::Size
+        })
+    }
+
     /// Whether the template reads `child_count` anywhere.
     pub fn reads_child_count(&self) -> bool {
         fn is_count(field: &FieldRef) -> bool {
@@ -355,6 +364,8 @@ pub struct TemplateMetrics {
     pub row_height: u32,
     /// The tile width and height, when this is a grid.
     pub tile_px: Option<(u32, u32)>,
+    /// The interface's font scale as a percentage, for text measurement.
+    pub font_scale: u16,
 }
 
 impl TemplateMetrics {
@@ -375,6 +386,7 @@ impl TemplateMetrics {
             tile_size,
             row_height: u32::from(row_height_px(density)),
             tile_px: tile_size.map(|size| band::tile_px(size, density)),
+            font_scale: 100,
         }
     }
 }
@@ -441,6 +453,12 @@ pub enum TemplateMessage {
     MiddlePress(RowHit),
     /// A column header was clicked.
     HeaderClicked(FieldRef),
+    /// A column divider was pressed; the index is the column before it.
+    ColumnResizeStarted(usize),
+    /// The pointer moved to this x while a divider was dragged.
+    ColumnResizeMoved(f32),
+    /// The divider drag ended, so the widths can be stored.
+    ColumnResizeEnded,
     /// A tree chevron was toggled.
     ChevronToggled(SessionId),
     /// A key was pressed.
@@ -497,6 +515,11 @@ pub enum TemplateOutput {
 pub trait ThumbLookup {
     /// The decoded thumbnail, or `None` while it is queued, failed or refused.
     fn get(&self, id: &SessionId, bucket: ThumbBucket) -> Option<&iced::widget::image::Handle>;
+
+    /// The loaded SVG, when the entry is one.
+    fn get_svg(&self, _id: &SessionId, _bucket: ThumbBucket) -> Option<&iced::widget::svg::Handle> {
+        None
+    }
 
     /// Whether `id` resolves in the open session; `false` draws an empty box.
     fn known(&self, id: &SessionId) -> bool;
@@ -561,6 +584,26 @@ impl RoleLookup for NoRoles {
     fn label(&self, _role: view_model::action::Role) -> Option<&str> {
         None
     }
+}
+
+/// The per-entry icons a Definition carries.
+pub fn template_icons(node: &ViewNode) -> &[(SessionId, view_model::icon::ViewIcon)] {
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        match node {
+            ViewNode::Table(spec) | ViewNode::Tree(spec) => return &spec.icons,
+            ViewNode::Column(layout) | ViewNode::Row(layout) => {
+                for child in layout.children.iter().rev() {
+                    stack.push(child);
+                }
+            }
+            ViewNode::Container { child, .. } | ViewNode::Scrollable { child, .. } => {
+                stack.push(child);
+            }
+            _ => {}
+        }
+    }
+    &[]
 }
 
 /// Borrows the configuration of a Template_Node.

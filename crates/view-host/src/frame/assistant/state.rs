@@ -155,6 +155,19 @@ impl ContextItem {
     }
 }
 
+/// One image pasted into the composer, waiting for the next message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedImage {
+    /// The panel-assigned identity used to remove it.
+    pub id: u64,
+    /// The image width in pixels.
+    pub width: u32,
+    /// The image height in pixels.
+    pub height: u32,
+    /// `width * height * 4` RGBA bytes.
+    pub rgba: Vec<u8>,
+}
+
 /// One Connection's model catalog in the model picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Catalog {
@@ -649,6 +662,8 @@ pub struct ChatState {
     pub expanded_summaries: BTreeSet<usize>,
     /// The timeline positions of the Project_Event rows whose diff is open.
     pub expanded_events: BTreeSet<usize>,
+    /// The timeline positions of the grouped Project_Event rows that are open.
+    pub expanded_project_groups: BTreeSet<usize>,
     /// Whether the running Turn's step list is expanded.
     pub live_expanded: bool,
     /// The expanded Step ids.
@@ -727,6 +742,7 @@ impl Default for ChatState {
             status: None,
             expanded_summaries: BTreeSet::new(),
             expanded_events: BTreeSet::new(),
+            expanded_project_groups: BTreeSet::new(),
             live_expanded: false,
             expanded_steps: BTreeSet::new(),
             anim: 0,
@@ -796,6 +812,7 @@ impl ChatState {
         self.status = None;
         self.expanded_summaries.clear();
         self.expanded_events.clear();
+        self.expanded_project_groups.clear();
         self.live_expanded = false;
         self.expanded_steps.clear();
         self.current_steps.clear();
@@ -1010,6 +1027,13 @@ impl ChatState {
         }
 
         let mut steps = std::mem::take(&mut self.current_steps);
+        // A Step the Turn ended before it finished must not look like it is
+        // still running for ever: say that it did not run.
+        for step in &mut steps {
+            if matches!(step.outcome, StepOutcome::Running) {
+                step.outcome = StepOutcome::NotRun;
+            }
+        }
         if !self.thinking.is_empty() {
             steps.push(Step {
                 id: StepId::from_bytes([u8::MAX; 16]),
@@ -1222,6 +1246,10 @@ pub struct PanelState {
     pub composer: String,
     /// The composer editor's content.
     pub composer_editor: EditorContent,
+    /// Images pasted into the composer, sent with the next message.
+    pub pasted_images: Vec<PastedImage>,
+    /// The identity the next pasted image takes.
+    pub next_pasted_image: u64,
     /// The model picker's search text.
     pub model_search: String,
     /// The transcript's scroll anchor.
@@ -1276,6 +1304,13 @@ pub enum LandingDialog {
         /// The id of the copy.
         new_id: String,
     },
+    /// Confirm deleting a plugin the user owns.
+    Delete {
+        /// The plugin id.
+        id: String,
+        /// The display name, for the question.
+        name: String,
+    },
 }
 
 /// The Plugin_Landing's state.
@@ -1307,6 +1342,8 @@ impl Default for PanelState {
             opened_card_parts: Vec::new(),
             composer: String::new(),
             composer_editor: EditorContent::new(),
+            pasted_images: Vec::new(),
+            next_pasted_image: 0,
             model_search: String::new(),
             transcript_scroll: ScrollState::default(),
             setup: None,
@@ -1365,7 +1402,9 @@ impl PanelState {
 
     /// Whether Send is enabled (Requirements 9.9, 9.12).
     pub fn can_send(&self) -> bool {
-        !self.chat.running && self.chat.has_connection() && !self.composer.trim().is_empty()
+        !self.chat.running
+            && self.chat.has_connection()
+            && (!self.composer.trim().is_empty() || !self.pasted_images.is_empty())
     }
 }
 

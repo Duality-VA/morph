@@ -50,3 +50,13 @@ or path. The Shell resolves the user's editor, asks once per plugin and role,
 and starts that one application with the entry's path as its only argument. If
 no editor resolves, Morph says `No application is configured for editor` and
 starts nothing.
+
+The open folder itself is available in `render` as `data.location.id`, so a
+project view can use:
+
+```lua
+ui.button {
+  label = "Open project",
+  on_press = action.open_with(data.location.id, "editor"),
+}
+```

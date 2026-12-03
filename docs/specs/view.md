@@ -402,7 +402,13 @@ agrees on what a PDF looks like:
 
 Plugins can name any of these icons plus the frame's UI icons (`search`,
 `star`, `tag`, `calendar`, `chevron-*`, …). `view-model::IconName` is the closed
-set of 45 names; `assets/icons/manifest.toml` maps each to its Tabler source.
+set; `assets/icons/manifest.toml` maps each to its Tabler source.
+
+A view's `icon` may instead be an SVG in the plugin's own package, written as
+`assets/<name>.svg`. The host reads it once at load, bounds it to 256 KiB, keeps
+it inside the plugin directory and reports a warning with the `views` fallback
+when the file is missing or not an SVG. Inline `ui.icon` nodes still take a host
+icon name.
 
 The extension table maps `png jpg jpeg gif bmp webp svg tiff ico heic` to
 `image`; `mp4 mkv mov avi webm wmv flv m4v` to `video`; `mp3 wav flac ogg m4a aac
@@ -453,16 +459,30 @@ occurrence in the Display_Order, so a faulty store cannot duplicate a row.
 `[a-z][a-z0-9_]*` and is at most 64 bytes. Values are
 formatted by type: sizes like `fmt.size`, times like `fmt.date`, lists as tags,
 booleans as a check mark. A missing scraped value shows nothing, not an error.
-`child_count` shows a folder's item count and is empty until the Shell knows it.
+`child_count` shows a folder's item count as `n items` and is blank for a file;
+a folder whose count is still loading reads `…`.
+
+**Per-entry icons (F3).** A table or tree may take `icon = "fields.<name>"`.
+The field is a scraped text value: a host icon name or a plugin-relative
+`assets/<name>.svg`. The host resolves the value for every visible entry and
+draws it in place of the normal folder/file icon; a missing value or a missing
+asset leaves that entry on the normal icon and files a warning. The template and
+its layout both carry the same field.
 
 **Formats, rules and visibility (F3).** A column takes `format` (`text`, `size`,
 `count`, `date`, `relative`, `number(decimals)`, `money(currency)`, `percent`),
-`rules`, `visible` and `folders = "count"`. The first matching rule supplies the
+`rules`, `visible` and `folders`. The first matching rule supplies the
 tone, an optional badge and optional text; a mismatched format shows the plain
-text and files one Render_Note. `visible = false` keeps the column in the spec
+text and files one Render_Note. A rule tests its own field unless it names one;
+`all`, `any` and `not` compose nested tests, so the list is an
+`if`/`elseif`/`else` over the entry, not a fixed set of comparisons. `visible = false` keeps the column in the spec
 for sorting but drops it from the header and cells. `folders = "count"` replaces
-a folder's size with `1 item`, `n items` or `10,000+ items`, and the size column
-then sorts folders by count and files by size in two runs.
+a folder's size with `1 item`, `n items` or `10,000+ items`, and leaves a file
+cell blank; the size column then sorts folders by count and files by size in two
+runs. `folders = "size"` replaces a folder's size with the recursive size,
+measured lazily by the host (visible rows first, cached by the folder's modified
+time); a walk cut at the entry limit reads `≥ 12.3 MB`, and a file keeps its own
+size. Both options apply only to the `size` column.
 
 **Computed columns (F3).** A column with `key` and `from` is computed. Its rules
 read `from`, and `default` is shown when none matches. Sorting uses
@@ -471,10 +491,14 @@ read `from`, and `default` is shown when none matches. Sorting uses
 **Host groups (F3).** `group_by = "fields.vendor"` or
 `group_by = { field = "modified", bucket = "month" }` builds groups in ascending
 key order: text by natural order, numbers numerically, booleans `No` then `Yes`,
-times by day, `month` or `year`. Entries that do not fit the bucket and keys
-past the 200-group cap go to a trailing `Other` group. Explicit `groups` wins
-when both are set. A changed `group_by` or new store revision rebuilds the
-groups without a `render` call.
+times by day, `month` or `year`, or `relative_date` for the fixed Windows-style
+windows `Today`, `Yesterday`, `Earlier this week`, `Last week`,
+`Earlier this month`, `Last month`, `Earlier this year`, `A long time ago`.
+Entries that do not fit the bucket and keys past the 200-group cap go to a
+trailing `Other` group. Explicit `groups` wins when both are set and keeps the
+plugin's order. A changed `group_by` or new store revision rebuilds the groups
+without a `render` call. Table, grid and cards all take these properties; a
+tree does not.
 
 **Summary strip (F3).** `summary` holds at most six items over the displayed
 entries: `count`, `sum`, `min`, `max` or `avg`, with an optional `format` and a
@@ -577,7 +601,7 @@ ui.table {
     columns = {
         { field = "name" },                                  -- always first; shows the icon
         { field = "fields.title", label = "Title", width = 3 },
-        { field = "size", align = "end" },
+        { field = "size", align = "center", folders = "size" },
         { field = "modified" },
     },
     sort = { by = "name", dir = "asc" },
@@ -587,6 +611,13 @@ ui.table {
 
 - `columns` defaults to name, size, kind, modified. `width` is a relative
   weight (default 1; name defaults to 3). `label` defaults to the field's name.
+  The host gives each column at least `weight × 120` logical pixels and enough
+  room for its content, then shrinks the columns together only when they do not
+  fit.
+- `align` is `start`, `center` or `end`, and applies to both the heading and
+  the cells. It defaults to `end` for `size` and `start` for every other field.
+- Dragging a column divider resizes that column. The dragged width overrides
+  the computed one and is remembered in the settings across restarts.
 - The host normalises the column list for every Definition, Rust-built ones
   included: an empty list uses the defaults, a non-empty list with no `name`
   gains a weight-3 `name` column at the front, and a misplaced or repeated `name`
@@ -594,7 +625,6 @@ ui.table {
   diagnostic each. The header, the sort mark, the widths, the alignment and the
   cells all read the normalised list.
 - The header stays visible while scrolling.
-- Column resizing by dragging is a Should.
 
 ### 6.3 Tree
 
@@ -637,14 +667,18 @@ ui.grid {
 - A grid Group_Header is drawn at the row height and each group starts on a new
   tile row below its header.
 - **Thumbnails.** For image files, a thumbnail replaces the icon. The Shell
-  decodes off the UI thread, only for PNG, JPEG, GIF, WebP, BMP and TIFF, from
-  at most 20 MiB. A header over 40 megapixels is refused before any pixel is
-  decoded. The bucket is the smallest of 64, 128 and 256 pixels that covers the
+  decodes off the UI thread for PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, from
+  at most 20 MiB; an SVG file is read as bounded bytes and drawn as vector art
+  at the slot size instead of being decoded. A header over 40 megapixels is
+  refused before any pixel is decoded. The bucket is the smallest of 64, 128 and 256 pixels that covers the
   slot's logical size times the display scale, so a 64 px tile does not hold
   256 px of pixels; EXIF orientation is applied and the longer side is at most
-  the bucket. At most two decodes run at once, visible tiles first behind a
-  100 ms viewport debounce, and the cache holds at most 64 MiB of RGBA bytes,
-  evicting the least recently demanded key. A broken image draws the entry icon
+  the bucket. At most four decodes run at once, and only tiles in the viewport
+  are decoded. The in-memory cache holds at most 64 MiB of RGBA bytes and is
+  shared across folders, evicting the least recently demanded key. Decoded
+  thumbnails are also written under `<Data_Directory>/thumbnails`, keyed by
+  entry id, bucket, size and modified time, so a restart reuses them instead of
+  decoding again. A broken image draws the entry icon
   at the slot size and records no plugin diagnostic; it is not retried until its
   size or modified time changes. Cards `image = "entry"` and `image =
   "fields.<name>"`, grid tiles, and `ui.image` all use the same lookup.
@@ -712,7 +746,7 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 | | `spacer` | `grow` (bool) |
 | | `divider` | — |
 | Content | `text` | `value`, `size`, `tone`, `weight`, `wrap` |
-| | `icon` | `name`, `tone`, `size` |
+| | `icon` | `name` (host icon or `assets/<name>.svg`), `tone`, `size` |
 | | `badge` | `label`, `tone` |
 | | `progress` | `value` 0–1, `tone`. Doubles as a bar in charts such as `timeline`'s density bars |
 | | `image` | `entry` (id), `size` (`sm`, `md`, `lg`): one image file shown through the thumbnail path. A non-string `entry` warns and draws an empty box |
@@ -726,6 +760,11 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 A container's `tone` is `SurfaceTone` (`surface`, `raised`, `none`), a different
 set from the text and icon `Tone` values (`default`, `muted`, `accent`, `danger`,
 `warning`, `success`).
+
+Layout children are the table's positional entries, and a `children = { ... }`
+table is accepted too (the two forms may be combined). This keeps the shipped
+Blank starter and older plugins working.
+
 
 - `on_*` properties take an **action table** (`plugin.md` §10.2). For `input`,
   `toggle`, and `select`, the host adds the new `value` to a copy of the action

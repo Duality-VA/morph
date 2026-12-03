@@ -374,8 +374,6 @@ pub struct Runtime {
     drafts: BTreeMap<PluginId, DraftSlot>,
     /// The outstanding draft `Load` Sequence_Number of each plugin.
     draft_additions: BTreeMap<PluginId, Seq>,
-    /// Plugins whose views are not offered because a saved copy replaces them.
-    pub(crate) shadowed: std::collections::BTreeSet<PluginId>,
     /// The Preview_Workers running or queued.
     pub(crate) previews: BTreeMap<crate::preview::PreviewTicket, crate::preview::PreviewRun>,
     /// Preview jobs waiting for the one running worker.
@@ -518,7 +516,6 @@ impl Runtime {
             additions: BTreeMap::new(),
             drafts: BTreeMap::new(),
             draft_additions: BTreeMap::new(),
-            shadowed: std::collections::BTreeSet::new(),
             previews: BTreeMap::new(),
             preview_queue: VecDeque::new(),
             next_preview: 0,
@@ -742,19 +739,35 @@ impl Runtime {
     /// arrives as `LocationEvent::DraftLoaded`.
     pub fn load_draft(&mut self, plugin: PreparedPlugin) -> Result<Seq, RuntimeError> {
         let id = plugin.manifest.id().clone();
-        let saved_status = self.status(&id);
-        let saved_views = if let Some(slot) = self.drafts.remove(&id) {
-            let views = slot.saved_views.clone();
-            self.retire_draft(&id, slot.worker);
-            views
-        } else {
-            self.shared
-                .views
+        {
+            let mut diagnostics = self
+                .shared
+                .diagnostics
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&id)
-                .cloned()
-                .unwrap_or_default()
+                .unwrap_or_else(PoisonError::into_inner);
+            diagnostics.clear(&id);
+        }
+        self.register_diagnostics(&id, &plugin.warnings);
+        // Keep the Saved_Plugin's status and views from the first draft load.
+        // A later reload's current status is the draft's, not the saved
+        // plugin's: capturing it again would make a failed draft look like a
+        // failed saved plugin when the project closes.
+        let (saved_status, saved_views) = if let Some(slot) = self.drafts.remove(&id) {
+            let views = slot.saved_views.clone();
+            let status = slot.saved_status;
+            self.retire_draft(&id, slot.worker);
+            (status, views)
+        } else {
+            (
+                self.status(&id),
+                self.shared
+                    .views
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
         };
 
         let test = test_config(&self.config, &id);
@@ -1200,26 +1213,14 @@ impl Runtime {
         }
     }
 
-    /// Sets the plugins whose views the switcher does not offer.
+    /// Starts a fresh View_Instance for the Active_View.
     ///
-    /// A user who saves a copy of a built-in plugin wants the copy in its
-    /// place, not beside it. The shadowed plugin stays loaded and keeps its
-    /// files; only its views leave the offered list. Returns the events of
-    /// choosing again when the set changed and a Location is open.
-    pub fn set_shadowed(
-        &mut self,
-        plugins: std::collections::BTreeSet<PluginId>,
-    ) -> Vec<LocationEvent> {
-        if self.shadowed == plugins {
-            return Vec::new();
-        }
-        self.shadowed = plugins;
-        self.decide()
-    }
-
-    /// Whether `plugin` is hidden by a saved copy.
-    pub fn is_shadowed(&self, plugin: &PluginId) -> bool {
-        self.shadowed.contains(plugin)
+    /// Use this when the Shell lost its Template_State but the host still has
+    /// the view active: choosing it again would return no events, because the
+    /// host sees no change. The new instance renders asynchronously.
+    pub fn restart_active_view(&mut self) -> Vec<LocationEvent> {
+        self.end_instance();
+        self.activate_instance()
     }
 
     /// Every registered view, sorted by address.

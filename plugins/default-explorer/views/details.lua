@@ -2,7 +2,7 @@
 local details = {
     id = "details",
     title = "Details",
-    icon = "views",
+    icon = "rows",
 
     matches = function(ctx) return 1 end,
 
@@ -11,10 +11,10 @@ local details = {
     render = function(state, data)
         return ui.table {
             columns = {
-                { field = "name" },
-                { field = "size", align = "end" },
-                { field = "kind", label = "Type" },
-                { field = "modified" },
+                { field = "name", align = "start" },
+                { field = "size", align = "center", folders = "size" },
+                { field = "kind", label = "Type", align = "center" },
+                { field = "modified", align = "center" },
             },
         }
     end,

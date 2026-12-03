@@ -102,6 +102,24 @@ pub(crate) fn icon_element<'a, M: Clone + 'a>(
         .into()
 }
 
+fn view_icon_element<'a, M: Clone + 'a>(
+    cx: &Cx<'a, '_, M>,
+    icon: &view_model::icon::ViewIcon,
+    size: f32,
+    color: Color,
+) -> Element<'a, M> {
+    match icon {
+        view_model::icon::ViewIcon::Host(name) => icon_element(cx, *name, size, color),
+        view_model::icon::ViewIcon::Asset { bytes, .. } => svg(
+            iced::widget::svg::Handle::from_memory(bytes.to_vec()),
+        )
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_, _| SvgStyle { color: Some(color) })
+        .into(),
+    }
+}
+
 fn empty_slot<'a, M: Clone + 'a>() -> Element<'a, M> {
     Space::new()
         .width(Length::Fixed(0.0))
@@ -496,9 +514,15 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             }
             widget.into()
         }
-        ViewNode::Icon { name, tone, size } => {
-            icon_element(cx, *name, px(cx, *size), col(cx, tone.color()))
-        }
+        ViewNode::Icon {
+            name,
+            asset,
+            tone,
+            size,
+        } => match asset {
+            Some(asset) => view_icon_element(cx, asset, px(cx, *size), col(cx, tone.color())),
+            None => icon_element(cx, *name, px(cx, *size), col(cx, tone.color())),
+        },
         ViewNode::Badge { label, tone } => container(
             text(label.as_str())
                 .size(px(cx, TextSize::Xs))

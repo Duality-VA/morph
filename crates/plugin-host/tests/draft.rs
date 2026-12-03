@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use engine_core::{DirectoryPage, Entry, EntryId, EntryKind, ProviderId, VfsPath};
-use plugin_host::{LocationEvent, Responses, Runtime, RuntimeConfig, ViewAddress, ViewChoice};
+use plugin_host::{
+    LoadStatus, LocationEvent, Responses, Runtime, RuntimeConfig, ViewAddress, ViewChoice,
+};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/add")
@@ -82,6 +84,32 @@ fn next_response(responses: &mut Responses) -> plugin_host::Response {
         assert!(std::time::Instant::now() < deadline, "no response");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+}
+
+fn wait_draft_failed(runtime: &mut Runtime, responses: &mut Responses) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let response = next_response(responses);
+        for event in runtime.observe(&response) {
+            if let LocationEvent::DraftLoaded {
+                result,
+                diagnostics,
+                ..
+            } = event
+            {
+                assert!(result.is_err(), "the broken draft fails");
+                assert!(
+                    diagnostics.iter().any(|diagnostic| matches!(
+                        diagnostic.severity,
+                        plugin_host::Severity::Error
+                    )),
+                    "the failure carries a diagnostic"
+                );
+                return;
+            }
+        }
+    }
+    panic!("the broken reload did not answer");
 }
 
 fn wait_draft_loaded(runtime: &mut Runtime, responses: &mut Responses) -> Vec<ViewAddress> {
@@ -267,6 +295,46 @@ fn draft_views_stay_offered_after_navigating_to_another_folder() {
 }
 
 #[test]
+fn a_reloaded_draft_forgets_the_previous_loads_diagnostics() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let saved_root = temp.path().join("plugins");
+    copy_plugin(&fixtures().join("scored"), &saved_root.join("scored"));
+    let draft_dir = temp.path().join("draft").join("scored");
+    draft_plugin(&draft_dir);
+    let manifest = draft_dir.join("plugin.toml");
+    let clean = std::fs::read_to_string(&manifest).expect("manifest");
+    let (mut runtime, mut responses) = start(&saved_root);
+
+    std::fs::write(&manifest, format!("{clean}\nunknown_key = true\n")).expect("warn");
+    let warned = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
+    runtime.load_draft(warned).expect("the draft starts");
+    let _ = wait_draft_loaded(&mut runtime, &mut responses);
+    let plugin = runtime
+        .plugins()
+        .into_iter()
+        .find(|info| info.id.as_str() == "scored")
+        .expect("the draft plugin")
+        .id;
+    assert!(
+        runtime
+            .diagnostics(&plugin)
+            .expect("diagnostics")
+            .iter()
+            .any(|diagnostic| matches!(diagnostic.severity, plugin_host::Severity::Warning)),
+        "the unknown manifest key warns"
+    );
+
+    std::fs::write(&manifest, clean).expect("fix it");
+    let fixed = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
+    runtime.load_draft(fixed).expect("the fixed draft starts");
+    let _ = wait_draft_loaded(&mut runtime, &mut responses);
+    assert!(
+        runtime.diagnostics(&plugin).expect("diagnostics").is_empty(),
+        "the previous load's warning is gone"
+    );
+}
+
+#[test]
 fn a_failed_draft_load_keeps_the_previous_views_and_reports_it() {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let saved_root = temp.path().join("plugins");
@@ -274,6 +342,12 @@ fn a_failed_draft_load_keeps_the_previous_views_and_reports_it() {
     let draft_dir = temp.path().join("draft").join("scored");
     draft_plugin(&draft_dir);
     let (mut runtime, mut responses) = start(&saved_root);
+    let plugin_id = runtime
+        .plugins()
+        .into_iter()
+        .find(|info| info.id.as_str() == "scored")
+        .expect("the saved plugin")
+        .id;
     let prepared = plugin_host::prepare_plugin(&draft_dir).expect("prepared draft");
     runtime.load_draft(prepared).expect("draft starts");
     let _ = wait_draft_loaded(&mut runtime, &mut responses);
@@ -281,34 +355,35 @@ fn a_failed_draft_load_keeps_the_previous_views_and_reports_it() {
     std::fs::write(draft_dir.join("init.lua"), "return { views = { nope } }").expect("break it");
     let broken = plugin_host::prepare_plugin(&draft_dir).expect("still preparable");
     runtime.load_draft(broken).expect("the reload starts");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        let response = next_response(&mut responses);
-        for event in runtime.observe(&response) {
-            if let LocationEvent::DraftLoaded {
-                result,
-                diagnostics,
-                ..
-            } = event
-            {
-                assert!(result.is_err(), "the broken draft fails");
-                assert!(
-                    diagnostics.iter().any(|diagnostic| matches!(
-                        diagnostic.severity,
-                        plugin_host::Severity::Error
-                    )),
-                    "the failure carries a diagnostic"
-                );
-                assert!(
-                    runtime
-                        .views()
-                        .iter()
-                        .any(|view| view.address.as_str() == "scored.cards"),
-                    "the previous draft views stay on screen"
-                );
-                return;
-            }
-        }
-    }
-    panic!("the broken reload did not answer");
+    wait_draft_failed(&mut runtime, &mut responses);
+    assert!(
+        runtime
+            .views()
+            .iter()
+            .any(|view| view.address.as_str() == "scored.cards"),
+        "the previous draft views stay on screen"
+    );
+
+    // A reload after a failure used to record the failure as the saved
+    // plugin's status, because it captured the current status instead of the
+    // one from the first draft load.
+    let broken_again = plugin_host::prepare_plugin(&draft_dir).expect("still preparable");
+    runtime
+        .load_draft(broken_again)
+        .expect("the second reload starts");
+    wait_draft_failed(&mut runtime, &mut responses);
+
+    // Closing the project after a failed reload must show the saved plugin,
+    // not the draft's failure; the saved worker was fine all along.
+    runtime.unload_draft(&plugin_id).expect("the draft unloads");
+    let status = runtime
+        .plugins()
+        .into_iter()
+        .find(|info| info.id == plugin_id)
+        .expect("the saved plugin is still registered")
+        .status;
+    assert!(
+        matches!(status, LoadStatus::Loaded),
+        "closing the project reports the saved plugin, got {status:?}"
+    );
 }

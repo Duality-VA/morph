@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use std::sync::Arc;
 
-use iced::font::{Family, Style, Weight};
+use iced::font::{Style, Weight};
 use iced::widget::text::Span;
 use iced::widget::{container, rich_text, row, text};
 use iced::{Background, Element, Font, Length, Padding};
@@ -220,7 +220,6 @@ impl Look {
             return None;
         }
         Some(Font {
-            family: Family::Name("Inter"),
             weight: if self.bold {
                 Weight::Bold
             } else {
@@ -494,7 +493,7 @@ mod tests {
         assert_eq!(styled.len(), 1);
         assert_eq!(styled[0].text.as_ref(), "deep");
         let font = styled[0].font.expect("the nested look carries a font");
-        assert_eq!(font.family, Family::Name("Inter"));
+        assert_eq!(font.family, iced::font::Family::SansSerif);
         assert_eq!(font.weight, Weight::Bold);
         assert_eq!(font.style, Style::Italic);
     }

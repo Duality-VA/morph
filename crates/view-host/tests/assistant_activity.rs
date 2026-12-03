@@ -290,6 +290,36 @@ fn the_indicator_animates_only_while_a_turn_runs() {
 }
 
 #[test]
+fn a_step_the_turn_ended_first_is_not_left_running() {
+    let mut state = chat();
+    start(&mut state);
+    reduce(
+        &mut state,
+        PanelMessage::TurnStepStarted(step(1, "api_reference", "Reading the API reference")),
+    );
+    reduce(
+        &mut state,
+        PanelMessage::TurnEnded {
+            end: TurnEnd::Incomplete,
+            duration_ms: 1_000,
+        },
+    );
+
+    let summary = state
+        .assistant
+        .chat
+        .conversation
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            TimelineItem::StepSummary(summary) => Some(summary),
+            _ => None,
+        })
+        .expect("a step summary");
+    assert_eq!(summary.steps[0].outcome, StepOutcome::NotRun);
+}
+
+#[test]
 fn each_turns_summary_expands_on_its_own() {
     let mut state = chat();
     for turn in 0..2u8 {
