@@ -195,7 +195,9 @@ async fn a_failure_after_text_is_incomplete() {
 #[tokio::test]
 async fn no_tool_call_runs_beyond_the_budget() {
     let mut script = Vec::new();
-    for _ in 0..40 {
+    // One call more than the budget allows, so the Turn is stopped by the
+    // budget rather than by the script running out.
+    for _ in 0..=usize::from(ai_host::MAX_TOOL_CALLS) {
         script.push(FakeScriptItem::ToolCall {
             tool: "read_file".to_owned(),
             arguments: r#"{"path":"a.txt"}"#.to_owned(),
