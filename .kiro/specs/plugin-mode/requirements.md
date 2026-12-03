@@ -317,7 +317,7 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 
 ### Requirement 13: [F2] Plugin landing screen
 
-> **Amended 2026-12-02 after the first run with real prompts.** The Plugin_Landing is a project hub, like the start screen of a code editor. Criteria 1 and 2 now read as the Amendment below; criteria 3 to 8 stay, with `Fork to edit` renamed `Make my copy`. The list is grouped into `Your plugins` (Yours and Generated) and `Installed` (Bundled), each a bordered group with a count, so a row carries no origin badge or id: only the name, a one-line description (the view titles when there is none) and a `Draft` or `Failed` mark. The header and `New plugin` stay in place and the list scrolls.
+> **Amended 2026-12-02 after the first run with real prompts.** The Plugin_Landing is a project hub, like the start screen of a code editor. Criteria 1 and 2 now read as the Amendment below; criteria 3 to 8 stay, with `Fork to edit` renamed `Make my copy`. The list is grouped into `Built-in plugins` (Bundled) and then `My plugins` (Yours and Generated), each a bordered group with a count, so a row carries no origin badge or id: only the name, a one-line description (the view titles when there is none) and a `Draft` or `Failed` mark. The header and `New plugin` stay in place and the list scrolls.
 >
 > **Amendment.** WHEN the Mode switch is set to `Plugin` and no Plugin_Project is open, THE Panel SHALL show the Plugin_Landing: a centred column with an icon, the title `Build a view for any folder`, one sentence on what Plugin mode does, a `New plugin` button, and the plugin list of criterion 3. THE Plugin_Landing SHALL have no composer. THE Mode switch SHALL sit at the bottom centre of the Panel. A chat starts once a plugin is open or created, and the Project_Screen has the composer.
 
@@ -933,7 +933,7 @@ Requirements 45 to 50 were added after the first approval. They are placed under
 
 ## Amendments from the first run with real prompts (2026-12-02)
 
-- **A saved fork is its own plugin.** A fork always gets a new id, and saving it installs it in Your plugins without hiding or replacing the Bundled source. Both plugins stay listed, and the switcher offers both sets of views; the copy's draft views carry the `Draft` mark until Save.
+- **A saved fork is its own plugin.** A fork always gets a new id, and saving it installs it in My plugins without hiding or replacing the Bundled source. Both plugins stay listed, and the switcher offers both sets of views; the copy's draft views carry the `Draft` mark until Save.
 - **Save keeps the view.** The draft stays on screen until the Saved_Plugin has loaded, then the host ends the draft and shows the view the user was on. The user never has to switch views to see a saved change.
 - **A draft updates live.** Every Edit_Tool reload shows in the view area, including for a plugin that exists only as a draft. A Preview_Worker never changes a plugin's status, views or exit state.
 - **A view that reads `child_count` starts the counting.** Choosing a view, reloading a draft and saving each re-check whether the active template needs folder counts.

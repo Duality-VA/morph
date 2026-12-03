@@ -338,6 +338,36 @@ impl PartialEq for ViewIcon {
 impl Eq for ViewIcon {}
 
 impl ViewIcon {
+    /// Whether the host should tint this icon with a tone colour.
+    ///
+    /// Host icons are outlines drawn in the current colour, so they are always
+    /// tinted. A plugin SVG keeps its own colours (a multi-colour file-type
+    /// icon pack stays recognisable) unless it is written in `currentColor` or
+    /// names no colour at all, which marks it as a monochrome outline.
+    pub fn tinted(&self) -> bool {
+        match self {
+            Self::Host(_) => true,
+            Self::Asset { bytes, .. } => svg_is_monochrome(bytes),
+        }
+    }
+}
+
+/// Whether SVG bytes use `currentColor` or name no explicit colour.
+fn svg_is_monochrome(bytes: &[u8]) -> bool {
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    if contains(b"currentColor") {
+        return true;
+    }
+    // An explicit colour shows as a hex value or an rgb() call in a fill,
+    // stroke or style attribute. `url(#id)` references are not colours.
+    !(contains(b"=\"#")
+        || contains(b"='#")
+        || contains(b":#")
+        || contains(b": #")
+        || contains(b"rgb("))
+}
+
+impl ViewIcon {
     /// The host icon, or the fallback when this is an asset.
     pub fn host(self) -> IconName {
         match self {

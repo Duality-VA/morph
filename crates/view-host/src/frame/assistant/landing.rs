@@ -4,7 +4,7 @@
 //! Connection. There is no composer on this screen; a chat starts once a
 //! plugin is open.
 
-use iced::widget::{button, column, container, row, rule, scrollable, text};
+use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 use view_model::icon::IconName;
 use view_model::palette::Palette;
@@ -21,7 +21,6 @@ use crate::frame::assistant::ui;
 use crate::frame::message::FrameMessage;
 use crate::frame::state::FrameState;
 use crate::frame::ui::{BOLD, col, icon_element, px, space};
-use crate::theme;
 
 /// The Starters the New dialog offers, in display order.
 const STARTERS: [Starter; 5] = [
@@ -197,8 +196,8 @@ fn error_notice<'a>(
     .into()
 }
 
-/// The plugins in two sections: `Your plugins` (Yours and Generated) and
-/// `Installed` (Bundled). Each section is one bordered group with a hairline
+/// The plugins in two sections: `Built-in plugins` (Bundled) first, then
+/// `My plugins` (Yours and Generated, from the user plugin directory). Each section is one bordered group with a hairline
 /// between rows. The header above stays put and this list scrolls, so a long
 /// list never pushes `New plugin` out of view.
 fn plugin_list<'a>(
@@ -213,17 +212,25 @@ fn plugin_list<'a>(
         .iter()
         .partition(|plugin| plugin.origin == PluginOrigin::Bundled);
 
-    let mut sections: Vec<Element<'a, FrameMessage>> = vec![section(
+    let mut sections: Vec<Element<'a, FrameMessage>> = Vec::new();
+    if !installed.is_empty() {
+        sections.push(section(
+            state,
+            assets,
+            palette,
+            "Built-in plugins",
+            "",
+            &installed,
+        ));
+    }
+    sections.push(section(
         state,
         assets,
         palette,
-        "Your plugins",
+        "My plugins",
         "No plugins of your own yet",
         &own,
-    )];
-    if !installed.is_empty() {
-        sections.push(section(state, assets, palette, "Installed", "", &installed));
-    }
+    ));
     scrollable(
         column(sections)
             .spacing(space(SpaceToken::Lg))
@@ -273,15 +280,17 @@ fn section<'a>(
             .into(),
         );
     }
-    for (index, plugin) in plugins.iter().enumerate() {
-        if index > 0 {
-            rows.push(rule::horizontal(1).style(theme::separator(palette)).into());
-        }
+    for plugin in plugins {
         rows.push(plugin_row(state, assets, palette, plugin));
     }
-    column![heading, column(rows).width(Length::Fill)]
-        .spacing(space(SpaceToken::Md))
-        .into()
+    column![
+        heading,
+        column(rows)
+            .spacing(space(SpaceToken::Sm))
+            .width(Length::Fill)
+    ]
+    .spacing(space(SpaceToken::Md))
+    .into()
 }
 
 /// A quiet rounded count beside a section heading: no outline, just a subtle
@@ -308,37 +317,27 @@ fn count_pill<'a>(
     .into()
 }
 
-/// One plugin: its name, with a `Draft` or `Failed` mark when it needs
-/// attention, and one line on what it does. A click opens it, or asks to copy
-/// it when it is installed with Morph.
-/// The longest description a row shows, in characters.
-const DETAIL_CHARS: usize = 56;
-
-/// `text` cut to `limit` characters with an ellipsis, or unchanged when short.
-fn shorten(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(limit.saturating_sub(1)).collect();
-    format!("{}\u{2026}", cut.trim_end())
-}
+/// The width of the delete control, reserved on cards that have none.
+const DELETE_SLOT: f32 = 26.0;
 
 /// The most view titles a row shows before summarising the rest with `+N`.
 const VIEW_OVERVIEW: usize = 3;
 
+/// One plugin as a card: an icon tile, its name with a `Draft` or `Failed`
+/// mark when it needs attention, what it does, its views as chips, and the
+/// action (`Open`, or `Fork to edit` for a built-in one).
 fn plugin_row<'a>(
     state: &'a FrameState,
     assets: &'a Assets,
     palette: Palette,
     plugin: &'a PluginRow,
 ) -> Element<'a, FrameMessage> {
-    // The name fills the line and clips, so a long name such as
-    // `default-explorer-modified` cannot push the status badges or the action
-    // out of the row. The id and origin badge are gone: the row's section
-    // already says where the plugin came from.
+    // The name fills its line and clips, so a long name cannot push the
+    // status marks out of the card.
     let name = container(
         text(&plugin.name)
-            .size(px(state, TextSize::Sm))
+            .size(px(state, TextSize::Md))
+            .font(BOLD)
             .color(col(palette, ColorToken::Text))
             .wrapping(iced::widget::text::Wrapping::None),
     )
@@ -353,7 +352,6 @@ fn plugin_row<'a>(
     if plugin.load == PluginLoad::Failed {
         top.push(badge(state, palette, "Failed", ColorToken::Danger));
     }
-    let (action_label, message) = row_action(plugin);
 
     let detail = match plugin
         .description
@@ -364,65 +362,108 @@ fn plugin_row<'a>(
         None if plugin.view_titles.is_empty() => "No views".to_owned(),
         None => String::new(),
     };
-    // One line, so the description ends in an ellipsis instead of wrapping.
-    let bottom = row![
-        container(
-            text(shorten(&detail, DETAIL_CHARS))
+    // The action and the delete control share the name's line. Built-in
+    // plugins get an empty slot the size of the delete control, so every
+    // card's action button lands in the same column.
+    let (action_label, message) = row_action(plugin);
+    top.push(
+        button(
+            text(action_label)
                 .size(px(state, TextSize::Xs))
-                .color(col(palette, ColorToken::TextMuted))
                 .wrapping(iced::widget::text::Wrapping::None),
         )
-        .width(Length::Fill)
-        .clip(true),
-        text(action_label)
-            .size(px(state, TextSize::Xs))
-            .color(col(palette, ColorToken::Accent))
-            .wrapping(iced::widget::text::Wrapping::None),
-    ]
-    .spacing(space(SpaceToken::Xs))
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    // The views line lives inside the row button too, so hover and the active
-    // highlight cover the whole card instead of stopping above the views.
-    let mut content: Vec<Element<'a, FrameMessage>> = vec![
+        .padding(Padding::from([4.0, space(SpaceToken::Sm)]))
+        .style(kit::button_style(palette, Kind::Secondary, false))
+        .on_press(FrameMessage::Assistant(project(message)))
+        .into(),
+    );
+    top.push(
+        if matches!(plugin.origin, PluginOrigin::Yours | PluginOrigin::Generated) {
+            delete_button(assets, palette, plugin)
+        } else {
+            iced::widget::Space::new()
+                .width(Length::Fixed(DELETE_SLOT))
+                .into()
+        },
+    );
+    let mut text_column: Vec<Element<'a, FrameMessage>> = vec![
         row(top)
             .spacing(space(SpaceToken::Sm))
             .align_y(Alignment::Center)
             .into(),
-        bottom.into(),
     ];
+    if !detail.is_empty() {
+        text_column.push(
+            text(detail)
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted))
+                .wrapping(iced::widget::text::Wrapping::Word)
+                .into(),
+        );
+    }
     if !plugin.view_titles.is_empty() {
-        content.push(view_overview(state, palette, &plugin.view_titles));
+        text_column.push(view_chips(state, palette, &plugin.view_titles));
     }
 
-    let mut controls: Vec<Element<'a, FrameMessage>> = vec![
-        button(column(content).spacing(2.0).width(Length::Fill))
-            .width(Length::Fill)
-            .padding(Padding::from([
-                space(SpaceToken::Sm),
-                space(SpaceToken::Sm),
-            ]))
-            .style(kit::button_style(palette, Kind::Ghost, false))
-            .on_press(FrameMessage::Assistant(project(message)))
-            .into(),
-    ];
-    if matches!(
-        plugin.origin,
-        PluginOrigin::Yours | PluginOrigin::Generated
-    ) {
-        controls.push(delete_button(assets, palette, plugin));
-    }
-    let line = row(controls)
-        .spacing(space(SpaceToken::Xs))
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
+    // The plugin's own mark: a small rounded tile, so a card has a left edge
+    // to read from.
+    let tile = container(icon_element(
+        assets,
+        IconName::Views,
+        18.0,
+        col(palette, ColorToken::Accent),
+    ))
+    .width(Length::Fixed(32.0))
+    .height(Length::Fixed(32.0))
+    .center_x(Length::Fixed(32.0))
+    .center_y(Length::Fixed(32.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(col(palette, ColorToken::SurfaceAlt))),
+        border: Border {
+            radius: 8.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
 
-    let mut lines: Vec<Element<'a, FrameMessage>> = vec![line.into()];
-    for permission in &plugin.permissions {
+    let body = row![
+        tile,
+        column(text_column)
+            .spacing(space(SpaceToken::Xs))
+            .width(Length::Fill),
+    ]
+    .spacing(space(SpaceToken::Md))
+    .align_y(Alignment::Start)
+    .width(Length::Fill);
+
+    let mut lines: Vec<Element<'a, FrameMessage>> = vec![body.into()];
+    // A granted permission needs no line: the list stays about the plugin.
+    // A pending one keeps its Grant button, since the plugin cannot work
+    // without it.
+    for permission in plugin
+        .permissions
+        .iter()
+        .filter(|permission| permission.state != PermissionState::Granted)
+    {
         lines.push(permission_line(state, palette, &plugin.id, permission));
     }
-    column(lines).width(Length::Fill).into()
+    container(
+        column(lines)
+            .spacing(space(SpaceToken::Sm))
+            .width(Length::Fill),
+    )
+    .padding(Padding::from(space(SpaceToken::Md)))
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(col(palette, ColorToken::Surface))),
+        border: Border {
+            color: col(palette, ColorToken::Border),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 /// The trash control on a plugin the user owns; pressing it asks first.
@@ -445,37 +486,41 @@ fn delete_button<'a>(
     .into()
 }
 
-/// A plugin's views at a glance: the first few titles as chips, and `+N` when
-/// there are more. Not a full list, and not interactive yet.
-fn view_overview<'a>(
+/// A plugin's views at a glance: the first few titles as small chips, and
+/// `+N` when there are more. Not interactive.
+fn view_chips<'a>(
     state: &'a FrameState,
     palette: Palette,
     titles: &'a [String],
 ) -> Element<'a, FrameMessage> {
-    let shown = titles
+    let chip = |label: String| -> Element<'a, FrameMessage> {
+        container(
+            text(label)
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::TextMuted))
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding(Padding::from([1.0, 8.0]))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(col(palette, ColorToken::SurfaceAlt))),
+            border: Border {
+                radius: 999.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+    };
+    let mut chips: Vec<Element<'a, FrameMessage>> = titles
         .iter()
         .take(VIEW_OVERVIEW)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
+        .map(|title| chip(title.clone()))
+        .collect();
     let extra = titles.len().saturating_sub(VIEW_OVERVIEW);
-    let label = if extra > 0 {
-        format!("{shown}  +{extra}")
-    } else {
-        shown
-    };
-    container(
-        text(label)
-            // A touch smaller than the description, and monospaced, so the
-            // view names read as metadata rather than a second sentence.
-            .size(px(state, TextSize::Xs) * 0.9)
-            .font(iced::Font::MONOSPACE)
-            .color(col(palette, ColorToken::TextMuted))
-            .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .clip(true)
-    .into()
+    if extra > 0 {
+        chips.push(chip(format!("+{extra}")));
+    }
+    row(chips).spacing(space(SpaceToken::Xs)).into()
 }
 
 fn badge<'a>(
@@ -640,9 +685,9 @@ fn fork_dialog<'a>(
             text(format!(
                 "Copy {source} as a new plugin; the installed one stays available."
             ))
-                .size(px(state, TextSize::Sm))
-                .color(col(palette, ColorToken::TextMuted))
-                .into(),
+            .size(px(state, TextSize::Sm))
+            .color(col(palette, ColorToken::TextMuted))
+            .into(),
             ui::labelled(
                 state,
                 palette,

@@ -758,9 +758,7 @@ pub fn landing_rows(state: &crate::state::AppState) -> Vec<view_model::project::
         {
             continue;
         }
-        if !user_plugins.join(&record.plugin).exists()
-            && !drafts.join(&record.plugin).exists()
-        {
+        if !user_plugins.join(&record.plugin).exists() && !drafts.join(&record.plugin).exists() {
             continue;
         }
         let has_draft = open_id.as_deref() == Some(record.plugin.as_str());

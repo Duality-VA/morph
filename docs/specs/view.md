@@ -55,7 +55,7 @@ name them (`tone = "muted"`) and never see the values.
 |---|---|---|
 | Colour (semantic) | `background`, `surface`, `surface_alt`, `border`, `text`, `text_muted`, `accent`, `on_accent`, `selection`, `on_selection`, `danger`, `warning`, `success` | Light and dark palettes in `assets/themes/light.toml` and `dark.toml` |
 | Tone (for plugins) | `default`, `muted`, `accent`, `danger`, `warning`, `success` | Map to the colours above |
-| Text size | `xs` 11, `sm` 12, `md` 13 (base), `lg` 15, `xl` 18 | Logical pixels at 100 %, rounded half up; each is multiplied by the font-scale setting; line height is 1.3× |
+| Text size | `xs` 11, `sm` 12, `md` 13 (base), `lg` 15, `xl` 18, `xxl` 22 (a view's title) | Logical pixels at 100 %, rounded half up; each is multiplied by the font-scale setting; line height is 1.3× |
 | Weight | `regular`, `bold` | |
 | Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 | Pixels, on a 4 px grid |
 | Radius | `none` 0, `sm` 4, `md` 6 | Pixels |
@@ -404,6 +404,10 @@ Plugins can name any of these icons plus the frame's UI icons (`search`,
 `star`, `tag`, `calendar`, `chevron-*`, …). `view-model::IconName` is the closed
 set; `assets/icons/manifest.toml` maps each to its Tabler source.
 
+A plugin SVG keeps its own colours when it names them, so a multi-colour icon
+pack stays recognisable; it takes the requested tone only when it is written in
+`currentColor` or names no colour at all. Host icons are always tinted.
+
 A view's `icon` may instead be an SVG in the plugin's own package, written as
 `assets/<name>.svg`. The host reads it once at load, bounds it to 256 KiB, keeps
 it inside the plugin directory and reports a warning with the `views` fallback
@@ -430,7 +434,7 @@ first allowed press per plugin and scheme opens `Open link?` with the plugin
 name, the URI in selectable wrapping text, and `Open` / `Cancel`; Escape
 cancels. A row button or widget whose action is an Open_With_Action shows
 `Open in <display>`, or `No editor configured` when the role resolves to
-nothing. Its first press per plugin and role opens `Open in <display>?` with the
+nothing. A `button` with such an action also draws the application's name after its label (`Open project · Kiro`), so it is visible without hovering; a role that resolves to nothing draws no name. Its first press per plugin and role opens `Open in <display>?` with the
 plugin, the entry name and the program path. After a launch the status bar shows
 `Opening <entry name> in <display>` for five seconds.
 
@@ -467,10 +471,11 @@ The field is a scraped text value: a host icon name or a plugin-relative
 `assets/<name>.svg`. The host resolves the value for every visible entry and
 draws it in place of the normal folder/file icon; a missing value or a missing
 asset leaves that entry on the normal icon and files a warning. The template and
-its layout both carry the same field.
+its layout both carry the same field. The template may sit anywhere in the
+layout (inside rows, columns or containers); its icons are resolved the same way.
 
 **Formats, rules and visibility (F3).** A column takes `format` (`text`, `size`,
-`count`, `date`, `relative`, `number(decimals)`, `money(currency)`, `percent`),
+`count`, `date`, `day` (the date without the time, `4 Nov 2026`), `relative`, `number(decimals)`, `money(currency)`, `percent`),
 `rules`, `visible` and `folders`. The first matching rule supplies the
 tone, an optional badge and optional text; a mismatched format shows the plain
 text and files one Render_Note. A rule tests its own field unless it names one;
@@ -666,6 +671,15 @@ ui.grid {
   `lg` 208×168 / 220×192.
 - A grid Group_Header is drawn at the row height and each group starts on a new
   tile row below its header.
+- **Sheet previews.** For `xlsx xlsm xlsb xls ods csv tsv` files the Shell
+  draws the first non-empty rows (at most 12) and columns (at most 4) of the
+  first sheet as a small page, read through the same bounded Reader as
+  `doc.read`. The page is parsed and rasterised to a bitmap of the usual
+  64, 128 or 256 pixel bucket on a blocking thread, never on the UI thread, so
+  the view only draws a finished image (a tile shows its icon until it
+  arrives). The bitmap is cached under `<Data_Directory>/thumbnails` by entry,
+  size and modified time, like an image thumbnail. Grid tiles and cards with
+  `image = "entry"` show it in the image slot.
 - **Thumbnails.** For image files, a thumbnail replaces the icon. The Shell
   decodes off the UI thread for PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, from
   at most 20 MiB; an SVG file is read as bounded bytes and drawn as vector art
@@ -741,7 +755,7 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 | Category | Primitive | Key properties |
 |---|---|---|
 | Layout | `column`, `row` | `gap`, `align`, `padding`, children |
-| | `container` | `padding`, `tone` (`surface`, `raised`, `none`, a `SurfaceTone`), `border` (bool), one child |
+| | `container` | `padding`, `tone` (a `SurfaceTone`: `surface`, `raised`, `none`, `card`, `accent`, `success`, `warning`, `danger`), `border` (bool), `radius` (`none`, `sm`, `md`), one child |
 | | `scrollable` | `id`, `direction` (`vertical`, `horizontal`), one child |
 | | `spacer` | `grow` (bool) |
 | | `divider` | — |
@@ -757,7 +771,12 @@ Primitives let a plugin build its own layout around, or instead of, a template.
 | | `tooltip` (Should) | `text`, one child |
 | Templates | `table`, `tree`, `grid` | §6 |
 
-A container's `tone` is `SurfaceTone` (`surface`, `raised`, `none`), a different
+`card` draws the surface fill with a hairline border, the `md` radius and a
+soft shadow, for a panel that sits above the view area. `accent`, `success`,
+`warning` and `danger` draw a light wash of that colour with a hairline of the
+same colour, for status banners and pills.
+
+A container's `tone` is `SurfaceTone`, a different
 set from the text and icon `Tone` values (`default`, `muted`, `accent`, `danger`,
 `warning`, `success`).
 

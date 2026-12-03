@@ -257,3 +257,46 @@ fn a_corner_radius_token_reaches_the_container_style() {
         .radius
     );
 }
+
+fn fill_both() -> Sizing {
+    Sizing {
+        width: Length::Fill,
+        height: Length::Fill,
+    }
+}
+
+#[test]
+fn a_growing_spacer_in_a_filling_column_pushes_the_last_child_to_the_bottom() {
+    let found = draw(
+        ViewNode::Column(Layout {
+            size: fill_both(),
+            children: vec![text("top"), ViewNode::Spacer { grow: true }, text("bottom")],
+            ..Layout::default()
+        }),
+        &["top", "bottom"],
+    );
+    assert!(bounds(&found, "top").y < 40.0);
+    assert!(
+        bounds(&found, "bottom").y > 500.0,
+        "{:?}",
+        bounds(&found, "bottom")
+    );
+}
+
+#[test]
+fn a_growing_spacer_in_a_filling_row_pushes_the_last_child_to_the_end() {
+    let found = draw(
+        ViewNode::Row(Layout {
+            size: fill_both(),
+            children: vec![text("left"), ViewNode::Spacer { grow: true }, text("right")],
+            ..Layout::default()
+        }),
+        &["left", "right"],
+    );
+    assert!(bounds(&found, "left").x < 40.0);
+    assert!(
+        bounds(&found, "right").x > 800.0,
+        "{:?}",
+        bounds(&found, "right")
+    );
+}

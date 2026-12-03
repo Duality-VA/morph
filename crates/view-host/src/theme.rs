@@ -462,25 +462,52 @@ pub fn container_tone_rounded(
     radius: Option<view_model::layout::CornerRadius>,
 ) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
+        // A tinted surface is a light wash of its tone with a hairline of the
+        // same tone, the look the frame's own notices use.
+        if let Some(token) = tone.wash() {
+            let tint = color(palette.get(token));
+            let mut edge = rounded(Color { a: 0.35, ..tint }, 1.0, Radius::Md);
+            if let Some(radius) = radius {
+                edge.radius = corner(f32::from(radius.px())).into();
+            }
+            return container::Style {
+                text_color: Some(color(palette.get(ColorToken::Text))),
+                background: Some(background(Color { a: 0.12, ..tint })),
+                border: edge,
+                shadow: Shadow::default(),
+                snap: true,
+            };
+        }
         let fill = match tone {
-            SurfaceTone::Surface => Some(ColorToken::Surface),
+            SurfaceTone::Surface | SurfaceTone::Card => Some(ColorToken::Surface),
             SurfaceTone::Raised => Some(ColorToken::SurfaceAlt),
-            SurfaceTone::None => None,
+            _ => None,
         };
 
-        let mut edge = if border {
+        // A card always has its hairline and corners; `border` only matters
+        // for the flat surfaces.
+        let mut edge = if border || tone == SurfaceTone::Card {
             rounded(color(palette.get(ColorToken::Border)), 1.0, Radius::Md)
         } else {
             Border::default()
         };
         if let Some(radius) = radius {
-            edge.radius = f32::from(radius.px()).into();
+            edge.radius = corner(f32::from(radius.px())).into();
         }
+        let shadow = if tone == SurfaceTone::Card {
+            Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 12.0,
+            }
+        } else {
+            Shadow::default()
+        };
         container::Style {
             text_color: Some(color(palette.get(ColorToken::Text))),
             background: fill.map(|token| background(color(palette.get(token)))),
             border: edge,
-            shadow: Shadow::default(),
+            shadow,
             snap: true,
         }
     }

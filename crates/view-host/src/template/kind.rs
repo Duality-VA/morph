@@ -273,9 +273,7 @@ fn content_of(
             }
             FieldRef::Size if column.folders == FolderCell::Size => {
                 match (entry.kind, entry.folder_size) {
-                    (EntryKind::Directory, Some(size)) => {
-                        CellContent::Text(folder_size_text(size))
-                    }
+                    (EntryKind::Directory, Some(size)) => CellContent::Text(folder_size_text(size)),
                     // The walk is queued; an ellipsis says the size is coming.
                     (EntryKind::Directory, None) => CellContent::Text("\u{2026}".to_owned()),
                     _ => cell_text(entry, field, at.zone),

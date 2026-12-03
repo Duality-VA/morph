@@ -13,7 +13,6 @@ use crate::project::DiagnosticDto;
 /// The most bytes one Plugin-mode Tool result carries.
 pub const RESULT_CAP: usize = 4 * 1024;
 
-
 /// The most diagnostics an Edit_Report shows.
 pub const REPORT_DIAGNOSTICS: usize = 10;
 
@@ -30,7 +29,6 @@ pub const PREVIEW_ROWS: usize = 5;
 pub fn cap_result(text: &str) -> String {
     cap_with(text, RESULT_CAP, "ask for a narrower range")
 }
-
 
 fn cap_with(text: &str, cap: usize, advice: &str) -> String {
     if text.len() <= cap {

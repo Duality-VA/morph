@@ -50,6 +50,30 @@ macro_rules! provider_bytes {
     };
 }
 
+/// The bundled logo of one code editor, a single-colour SVG tinted by the
+/// caller, keyed by the name the Settings screen shows. An editor with no
+/// bundled logo (Auto, or a program the user typed) has none.
+pub fn editor_logo(label: &str) -> Option<&'static [u8]> {
+    macro_rules! editor_bytes {
+        ($name:literal) => {
+            &include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/editors/",
+                $name,
+                ".svg"
+            ))[..]
+        };
+    }
+    Some(match label {
+        "Kiro" => editor_bytes!("kiro"),
+        "Zed" => editor_bytes!("zed"),
+        "VS Code" => editor_bytes!("vscode"),
+        "Codium" => editor_bytes!("codium"),
+        "Sublime Text" => editor_bytes!("sublime"),
+        _ => return None,
+    })
+}
+
 /// A provider's embedded logo, a single-colour SVG tinted by the caller.
 ///
 /// A provider with no published logo, the custom OpenAI-compatible server,
@@ -245,6 +269,11 @@ impl Assets {
             // caller builds `Assets` some other way.
             None => svg::Handle::from_memory(icon_bytes(icon)),
         }
+    }
+
+    /// The logo handle of the editor the Settings screen calls `label`.
+    pub fn editor_handle(&self, label: &str) -> Option<svg::Handle> {
+        editor_logo(label).map(svg::Handle::from_memory)
     }
 
     /// The cached logo handle of `provider`, when it has one.

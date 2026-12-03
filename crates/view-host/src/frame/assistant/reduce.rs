@@ -228,10 +228,7 @@ pub fn reduce(state: &mut FrameState, message: PanelMessage) -> Vec<PanelEffect>
             Vec::new()
         }
         PanelMessage::ComposerImageRemoved(id) => {
-            state
-                .assistant
-                .pasted_images
-                .retain(|image| image.id != id);
+            state.assistant.pasted_images.retain(|image| image.id != id);
             Vec::new()
         }
         PanelMessage::ComposerSubmitted | PanelMessage::SendPressed => send(state),

@@ -204,8 +204,7 @@ pub enum Reply {
         /// The measured folder's Session_Id.
         id: plugin_host::SessionId,
         /// The size or the engine error.
-        result:
-            std::result::Result<view_model::value::FolderSize, engine_core::EngineError>,
+        result: std::result::Result<view_model::value::FolderSize, engine_core::EngineError>,
     },
     /// A `create_dir` answered (Requirement 18.2).
     Created {

@@ -93,12 +93,10 @@ fn children_written_as_a_named_table_are_accepted() {
         })
     );
 
-    let mixed = table("column")
-        .with_index(1, table("spacer"))
-        .with(
-            "children",
-            OwnedSource::table().with_index(1, table("divider")),
-        );
+    let mixed = table("column").with_index(1, table("spacer")).with(
+        "children",
+        OwnedSource::table().with_index(1, table("divider")),
+    );
     let node = convert(&mixed).expect("mixed children").node;
     assert_eq!(
         node,
@@ -899,8 +897,7 @@ fn visible_and_folders_follow_their_rules() {
         view_model::template::FolderCell::Count
     );
 
-    let sized =
-        convert(&table_with(column_table(&[("folders", string("size"))]))).expect("size");
+    let sized = convert(&table_with(column_table(&[("folders", string("size"))]))).expect("size");
     let ViewNode::Table(spec) = sized.node else {
         panic!("a table");
     };

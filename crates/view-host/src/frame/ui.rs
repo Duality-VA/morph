@@ -684,9 +684,7 @@ fn menu_width(state: &FrameState, lines: &[MenuLine]) -> f32 {
                 let per = items
                     .iter()
                     .filter_map(|item| match item {
-                        MenuLine::Item { label, .. } => {
-                            Some(text_width(label, small_px).max(icon))
-                        }
+                        MenuLine::Item { label, .. } => Some(text_width(label, small_px).max(icon)),
                         _ => None,
                     })
                     .fold(0.0_f32, f32::max);
@@ -769,13 +767,7 @@ fn context_menu_layer<'a>(
                 .max(0.0);
             layers.push(
                 container(menu_card(
-                    state,
-                    assets,
-                    palette,
-                    sub_lines,
-                    sub_width,
-                    false,
-                    true,
+                    state, assets, palette, sub_lines, sub_width, false, true,
                 ))
                 .padding(Padding::default().left(sub_left).top(sub_top))
                 .into(),
@@ -836,13 +828,11 @@ pub(crate) fn view_icon_element<'a>(
 ) -> Element<'a, FrameMessage> {
     match icon {
         view_model::icon::ViewIcon::Host(name) => icon_element(assets, name, size, color),
-        view_model::icon::ViewIcon::Asset { bytes, .. } => {
-            svg(Handle::from_memory(bytes.to_vec()))
-                .width(size)
-                .height(size)
-                .style(move |_, _| SvgStyle { color: Some(color) })
-                .into()
-        }
+        view_model::icon::ViewIcon::Asset { bytes, .. } => svg(Handle::from_memory(bytes.to_vec()))
+            .width(size)
+            .height(size)
+            .style(move |_, _| SvgStyle { color: Some(color) })
+            .into(),
     }
 }
 
@@ -2201,7 +2191,12 @@ fn view_switcher_modal<'a>(
         .view_modal_plugin
         .as_deref()
         .filter(|id| groups.iter().any(|group| group.id == *id))
-        .or_else(|| groups.iter().find(|group| group.active).map(|group| group.id.as_str()))
+        .or_else(|| {
+            groups
+                .iter()
+                .find(|group| group.active)
+                .map(|group| group.id.as_str())
+        })
         .or_else(|| groups.first().map(|group| group.id.as_str()))
         .map(str::to_owned);
     let views: Vec<&'a ViewChoice> = selected
@@ -2217,10 +2212,9 @@ fn view_switcher_modal<'a>(
             .any(|other| other.name == group.name)
     });
     // Enough for the content, up to the window's cap; the panes scroll past it.
-    let natural = (44.0
-        + (groups.len() as f32 * 72.0).max(views.len() as f32 * MENU_ROW + 12.0)
-        + 20.0)
-        .max(200.0);
+    let natural =
+        (44.0 + (groups.len() as f32 * 72.0).max(views.len() as f32 * MENU_ROW + 12.0) + 20.0)
+            .max(200.0);
 
     Responsive::new(move |size| {
         let width = 560.0_f32.min(size.width - 32.0).max(300.0);
@@ -2294,8 +2288,7 @@ fn view_switcher_modal<'a>(
             }
         }
         let right = container(
-            scrollable(column(right_rows).spacing(2.0).width(Length::Fill))
-                .height(Length::Fill),
+            scrollable(column(right_rows).spacing(2.0).width(Length::Fill)).height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)

@@ -116,6 +116,10 @@ pub enum FrameMessage {
     /// The editor program the Settings screen chose changed. Empty means
     /// auto-detect.
     SetEditor(String),
+    /// The Code editor button was pressed: open or close its menu.
+    ToggleEditorMenu,
+    /// A press outside the Code editor menu closed it.
+    CloseEditorMenu,
     /// The platform theme changed.
     SystemModeChanged(SystemMode),
     /// The divider was pressed.

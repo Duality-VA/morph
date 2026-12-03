@@ -193,8 +193,12 @@ pub(crate) fn header<'a>(
         ));
     }
 
-    let mut lines: Vec<Element<'a, FrameMessage>> =
-        vec![row(header).spacing(space(SpaceToken::Xs)).align_y(Alignment::Center).into()];
+    let mut lines: Vec<Element<'a, FrameMessage>> = vec![
+        row(header)
+            .spacing(space(SpaceToken::Xs))
+            .align_y(Alignment::Center)
+            .into(),
+    ];
     match panel.project_confirm {
         Some(ProjectConfirm::Revert) => lines.push(screens::confirm(
             state,
@@ -260,14 +264,12 @@ pub(crate) fn header<'a>(
     });
     // Half the legend's height: the card's top border then runs through the
     // middle of the label, like a fieldset legend.
-    let shifted = container(card)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 7.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        });
+    let shifted = container(card).width(Length::Fill).padding(Padding {
+        top: 7.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
     iced::widget::stack(vec![
         shifted.into(),
         container(legend)

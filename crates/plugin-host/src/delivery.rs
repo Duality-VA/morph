@@ -209,14 +209,17 @@ impl Runtime {
                 self.session_contains_id(&SessionId::from(id.clone()))
             }
             ActionRoute::Host(HostAction::OpenWith { id, .. }) => {
-                self.session_contains_id(&SessionId::from(id.clone()))
+                let id = SessionId::from(id.clone());
+                self.session_contains_id(&id) || self.is_location_id(&id)
             }
             _ => false,
         };
         let entry_is_file_or_folder = match &route {
             ActionRoute::Host(HostAction::OpenWith { id, .. }) => self
-                .resolve_id(&SessionId::from(id.clone()))
-                .is_some_and(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Directory)),
+                .resolve_open_target(&SessionId::from(id.clone()))
+                .is_some_and(|target| {
+                    matches!(target.kind, EntryKind::File | EntryKind::Directory)
+                }),
             _ => false,
         };
         let has_update = self

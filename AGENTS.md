@@ -16,6 +16,20 @@
   test from MOR-17 to MOR-25 that caught a defect the unit tests missed, with the
   shrunk input and fixing commit, plus the candidates that remain unconfirmed.
 
+## Plugin development
+
+- [Plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md) — read
+  before writing or changing a Lua view plugin: the package layout, the full API by
+  phase, every `ui.*` element and token, templates, scrapers, worked examples (a
+  git-aware Project view and a Bills ledger) and an offline checker
+  (`scripts/check.lua`). It needs no in-app assistant or API key.
+- When a layout needs something the API lacks, add a reusable, domain-neutral
+  capability (a `view-model` type, the `plugin-host` converter, the `view-host`
+  renderer, and `docs/specs/plugin.md` / `view.md`), then update the skill in the
+  same change. Never hardcode a view in Rust.
+- The only bundled plugin is `plugins/default-explorer`. User plugins live in
+  `~/.config/morph/plugins` (Linux) or `%APPDATA%\morph\plugins` (Windows).
+
 ## Local tests
 
 Run `make test`. It runs `cargo nextest run --workspace` and then

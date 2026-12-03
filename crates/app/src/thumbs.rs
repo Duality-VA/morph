@@ -34,6 +34,23 @@ pub const IMAGE_EXTENSIONS: [&str; 10] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "tif", "tiff",
 ];
 
+/// The spreadsheet extensions whose entries get a sheet preview: the first
+/// rows of the first sheet drawn as a small SVG page.
+pub const SHEET_EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
+
+/// The preview's font families, first match wins. The SVG renderer resolves
+/// names against the system fonts, and a bare `sans-serif` maps to a face
+/// that most Linux systems lack, so concrete Linux and Windows faces come first.
+const FONTS: &str =
+    "Noto Sans, DejaVu Sans, Liberation Sans, Segoe UI, Arial, Helvetica, sans-serif";
+
+/// The side of the square page the sheet preview is drawn on, in SVG units.
+const SVG_SIDE: f32 = 128.0;
+
+/// The most rows and columns a sheet preview draws.
+const SHEET_ROWS: usize = 12;
+const SHEET_COLUMNS: usize = 4;
+
 /// The identity of one cached thumbnail (Requirement 35.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
@@ -174,10 +191,13 @@ impl Thumbnails {
             Ok(bytes) => {
                 let bytes_len = bytes.len();
                 let handle = svg::Handle::from_memory(bytes);
-                self.insert(key, Cached::Svg {
-                    handle,
-                    bytes: bytes_len,
-                });
+                self.insert(
+                    key,
+                    Cached::Svg {
+                        handle,
+                        bytes: bytes_len,
+                    },
+                );
             }
             Err(_) => self.insert(key, Cached::Failed),
         }
@@ -251,11 +271,27 @@ impl Thumbnails {
                     .extension()
                     .and_then(|extension| extension.to_str())
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+                let is_sheet = path
+                    .as_path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| is_sheet_extension(&extension.to_ascii_lowercase()));
                 if is_svg {
                     commands.push(Command::LoadSvgThumb {
                         generation: self.generation,
                         key,
                         path,
+                    });
+                } else if is_sheet {
+                    let cache = self
+                        .cache_dir
+                        .as_ref()
+                        .map(|directory| cache_file(directory, &key));
+                    commands.push(Command::LoadSheetThumb {
+                        generation: self.generation,
+                        key,
+                        path,
+                        cache,
                     });
                 } else {
                     let cache = self
@@ -404,6 +440,257 @@ pub fn is_image_extension(ext: &str) -> bool {
     IMAGE_EXTENSIONS.contains(&ext)
 }
 
+/// Whether one entry's extension names a spreadsheet the Shell previews.
+pub fn is_sheet_extension(ext: &str) -> bool {
+    SHEET_EXTENSIONS.contains(&ext)
+}
+
+/// Whether an entry gets a thumbnail at all: an image or a spreadsheet.
+pub fn is_preview_extension(ext: &str) -> bool {
+    is_image_extension(ext) || is_sheet_extension(ext)
+}
+
+/// The fonts the sheet previews draw with, loaded once, on first use, by
+/// whichever blocking thread gets there first.
+fn preview_fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
+        std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut database = resvg::usvg::fontdb::Database::new();
+            database.load_system_fonts();
+            std::sync::Arc::new(database)
+        })
+        .clone()
+}
+
+/// Builds the sheet preview of a spreadsheet's bytes: the first non-empty
+/// rows of its first sheet, drawn as a small page with a header band, and
+/// rasterised to `bucket` pixels square.
+///
+/// This runs on a blocking thread. Parsing the page and laying out its text is
+/// the expensive part, so it is done here once and the UI thread only ever
+/// draws the finished bitmap, like any other thumbnail.
+pub fn sheet_preview(bytes: &[u8], ext: &str, bucket: ThumbBucket) -> Result<Rgba, ThumbFailure> {
+    let opts = plugin_host::ReadOpts {
+        max_rows: 60,
+        max_text: 8 * 1024,
+        ..plugin_host::ReadOpts::default()
+    };
+    let mut bounds = plugin_host::Bounds::with_timeout(std::time::Duration::from_secs(2));
+    let result = plugin_host::read_bytes(bytes, ext, &opts, &mut bounds)
+        .map_err(|_| ThumbFailure::Decode)?;
+    let table = result.tables.first().ok_or(ThumbFailure::Decode)?;
+    rasterise(sheet_svg(table).as_bytes(), u32::from(bucket.px()))
+}
+
+/// Rasterises a square `SVG_SIDE` page to `side` pixels, as straight RGBA.
+fn rasterise(svg: &[u8], side: u32) -> Result<Rgba, ThumbFailure> {
+    let options = resvg::usvg::Options {
+        fontdb: preview_fonts(),
+        ..resvg::usvg::Options::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(svg, &options).map_err(|_| ThumbFailure::Decode)?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).ok_or(ThumbFailure::Decode)?;
+    let scale = side as f32 / SVG_SIDE;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    // tiny-skia holds premultiplied pixels; the image handle wants straight alpha.
+    let mut pixels = Vec::with_capacity(pixmap.pixels().len() * 4);
+    for pixel in pixmap.pixels() {
+        let straight = pixel.demultiply();
+        pixels.extend_from_slice(&[
+            straight.red(),
+            straight.green(),
+            straight.blue(),
+            straight.alpha(),
+        ]);
+    }
+    Ok(Rgba {
+        width: side,
+        height: side,
+        pixels,
+    })
+}
+
+/// Draws the first rows of `table` as an SVG page.
+fn sheet_svg(table: &plugin_host::ReaderTable) -> String {
+    use plugin_host::Cell;
+    use std::fmt::Write as _;
+
+    let rows: Vec<&Vec<Cell>> = table
+        .rows
+        .iter()
+        .filter(|row| row.iter().any(|cell| *cell != Cell::Empty))
+        .take(SHEET_ROWS)
+        .collect();
+    // Columns that hold something in the drawn rows, left to right.
+    let width = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let mut used: Vec<usize> = (0..width)
+        .filter(|column| {
+            rows.iter()
+                .any(|row| row.get(*column).is_some_and(|cell| *cell != Cell::Empty))
+        })
+        .collect();
+    // Keep the label column and the right-most ones, where totals usually sit.
+    if used.len() > SHEET_COLUMNS {
+        let tail = used.split_off(used.len() - (SHEET_COLUMNS - 1));
+        used.truncate(1);
+        used.extend(tail);
+    }
+
+    const SIDE: f32 = SVG_SIDE;
+    const PAGE_X: f32 = 14.0;
+    const PAGE_W: f32 = 100.0;
+    const TOP: f32 = 8.0;
+    const BAND: f32 = 9.0;
+    const ROW: f32 = 8.8;
+    // The first column holds labels, so it gets the most room.
+    let weights: Vec<f32> = used
+        .iter()
+        .enumerate()
+        .map(|(index, _)| if index == 0 { 1.8 } else { 1.0 })
+        .collect();
+    let total: f32 = weights.iter().sum::<f32>().max(1.0);
+    let mut lefts = Vec::with_capacity(used.len());
+    let mut x = PAGE_X;
+    for weight in &weights {
+        lefts.push((x, PAGE_W * weight / total));
+        x += PAGE_W * weight / total;
+    }
+
+    let mut out = String::with_capacity(4096);
+    let _ = write!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {SIDE} {SIDE}\" width=\"{SIDE}\" height=\"{SIDE}\">"
+    );
+    let page_h = SIDE - TOP * 2.0;
+    let _ = write!(
+        out,
+        "<rect x=\"{}\" y=\"{}\" width=\"{PAGE_W}\" height=\"{page_h}\" rx=\"3\" fill=\"#ffffff\" stroke=\"#c9d3cc\" stroke-width=\"0.8\"/>",
+        PAGE_X, TOP
+    );
+    let _ = write!(
+        out,
+        "<path d=\"M{x0} {y1} V{y0r} a3 3 0 0 1 3 -3 H{x1r} a3 3 0 0 1 3 3 V{y1} Z\" fill=\"#21a366\"/>",
+        x0 = PAGE_X,
+        y0r = TOP + 3.0,
+        y1 = TOP + BAND,
+        x1r = PAGE_X + PAGE_W - 3.0,
+    );
+    let body_top = TOP + BAND;
+    for (index, row) in rows.iter().enumerate() {
+        let y = body_top + ROW * index as f32;
+        if y + ROW > TOP + page_h - 2.0 {
+            break;
+        }
+        if index % 2 == 1 {
+            let _ = write!(
+                out,
+                "<rect x=\"{}\" y=\"{y}\" width=\"{PAGE_W}\" height=\"{ROW}\" fill=\"#f1f6f3\"/>",
+                PAGE_X
+            );
+        }
+        let _ = write!(
+            out,
+            "<line x1=\"{}\" y1=\"{y2}\" x2=\"{}\" y2=\"{y2}\" stroke=\"#dfe6e1\" stroke-width=\"0.4\"/>",
+            PAGE_X,
+            PAGE_X + PAGE_W,
+            y2 = y + ROW
+        );
+        for (slot, column) in used.iter().enumerate() {
+            let Some(cell) = row.get(*column) else {
+                continue;
+            };
+            let (text, numeric) = match cell {
+                Cell::Empty => continue,
+                Cell::Text(value) => (value.trim().to_owned(), false),
+                Cell::Integer(value) => (group_digits(&value.to_string()), true),
+                Cell::Number(value) => (group_digits(&format!("{value:.2}")), true),
+                Cell::Bool(value) => (value.to_string(), false),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let (left, span) = lefts[slot];
+            // About 0.55 em per character at the 6.2 unit font size.
+            let fits = ((span - 2.0) / 3.4).floor().max(1.0) as usize;
+            let shown = clip_chars(&text, fits);
+            let bold = index == 0 || (slot == 0 && looks_like_total(&text));
+            let (anchor, tx) = if numeric {
+                ("end", left + span - 1.5)
+            } else {
+                ("start", left + 1.5)
+            };
+            let _ = write!(
+                out,
+                "<text x=\"{tx:.1}\" y=\"{:.1}\" font-family=\"{FONTS}\" font-size=\"6.2\" text-anchor=\"{anchor}\" fill=\"{}\"{}>{}</text>",
+                y + ROW - 2.0,
+                if numeric { "#1d4f36" } else { "#2b2f33" },
+                if bold { " font-weight=\"bold\"" } else { "" },
+                xml_escape(&shown),
+            );
+        }
+    }
+    out.push_str("</svg>");
+    out
+}
+
+/// `1234567.50` as `1,234,567.50`, so amounts read at a glance.
+fn group_digits(number: &str) -> String {
+    let (sign, rest) = number
+        .strip_prefix('-')
+        .map_or(("", number), |rest| ("-", rest));
+    let (int, frac) = rest
+        .split_once('.')
+        .map_or((rest, None), |(i, f)| (i, Some(f)));
+    let mut grouped = String::new();
+    for (index, digit) in int.chars().enumerate() {
+        if index > 0 && (int.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    match frac {
+        Some(frac) if frac.trim_end_matches('0').is_empty() => format!("{sign}{grouped}"),
+        Some(frac) => format!("{sign}{grouped}.{frac}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+fn looks_like_total(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("total") || lower.contains("due") || lower.contains("payable")
+}
+
+fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The displayed size of a card's image slot.
 fn card_image_px(tile: TileSize) -> u16 {
     match tile {
@@ -436,11 +723,7 @@ pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath, SessionId)> {
             bytes: resolved.bytes,
             modified: resolved.modified,
         };
-        if seen.insert((
-            key.clone(),
-            resolved.path.clone(),
-            session.clone(),
-        )) {
+        if seen.insert((key.clone(), resolved.path.clone(), session.clone())) {
             wanted.push((key, resolved.path, session.clone()));
         }
     };
@@ -465,7 +748,7 @@ pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath, SessionId)> {
                     1.0,
                 );
                 for entry in ordered(state) {
-                    if visible.contains(&entry.id) && is_image_extension(&entry.ext) {
+                    if visible.contains(&entry.id) && is_preview_extension(&entry.ext) {
                         push(&entry.id, bucket);
                     }
                 }
@@ -476,7 +759,7 @@ pub fn wanted(state: &mut AppState) -> Vec<(ThumbKey, VfsPath, SessionId)> {
                     match &cards.image {
                         Some(CardImage::Entry) => {
                             for entry in ordered(state) {
-                                if visible.contains(&entry.id) && is_image_extension(&entry.ext) {
+                                if visible.contains(&entry.id) && is_preview_extension(&entry.ext) {
                                     push(&entry.id, bucket);
                                 }
                             }
@@ -582,6 +865,36 @@ mod tests {
     use super::*;
     use image::{ImageFormat, RgbaImage};
     use proptest::prelude::*;
+
+    #[test]
+    fn a_sheet_preview_is_a_finished_bitmap_with_the_page_drawn_in_it() {
+        let csv = b"Vendor,Qty,Amount\nAcme,2,1200\nTotal,,1200\n";
+        let started = std::time::Instant::now();
+        let first = sheet_preview(csv, "csv", ThumbBucket::Px128).expect("a preview");
+        let first_took = started.elapsed();
+        let started = std::time::Instant::now();
+        let second = sheet_preview(csv, "csv", ThumbBucket::Px128).expect("a preview");
+        eprintln!(
+            "sheet preview: first {first_took:?}, next {:?}",
+            started.elapsed()
+        );
+
+        assert_eq!((first.width, first.height), (128, 128));
+        assert_eq!(first.pixels.len(), 128 * 128 * 4);
+        assert_eq!(first, second, "the same sheet draws the same bitmap");
+        // The page is opaque white in the middle and the corners stay clear.
+        let at = |x: usize, y: usize| &first.pixels[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4];
+        assert_eq!(at(0, 0)[3], 0, "outside the page is transparent");
+        assert_eq!(at(64, 100)[3], 255, "the page is opaque");
+        // Text and the header band mean the page is not a flat fill.
+        let distinct: std::collections::HashSet<&[u8]> = first.pixels.chunks(4).collect();
+        assert!(distinct.len() > 8, "{} colours", distinct.len());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_sheet_gives_a_failure_not_a_panic() {
+        assert!(sheet_preview(b"\x00\x01 not a workbook", "xlsx", ThumbBucket::Px64).is_err());
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let image = RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255]));

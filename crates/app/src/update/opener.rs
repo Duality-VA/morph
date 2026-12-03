@@ -212,7 +212,7 @@ pub fn open_with_requested(
     let Some(entry) = state
         .plugin
         .as_ref()
-        .and_then(|runtime| runtime.resolve_id(id))
+        .and_then(|runtime| runtime.resolve_open_target(id))
     else {
         return OpenWithDecision::NoApp;
     };
@@ -258,7 +258,7 @@ pub fn confirm_open_with(
     let Some(entry) = state
         .plugin
         .as_ref()
-        .and_then(|runtime| runtime.resolve_id(id))
+        .and_then(|runtime| runtime.resolve_open_target(id))
     else {
         return Vec::new();
     };
@@ -343,7 +343,7 @@ fn note_launch(
     let entry_name = state
         .plugin
         .as_ref()
-        .and_then(|runtime| runtime.resolve_id(id))
+        .and_then(|runtime| runtime.resolve_open_target(id))
         .map(|entry| entry.name.clone());
     let display = state
         .resolved_roles
@@ -359,7 +359,7 @@ fn note_launch(
 
 fn open_with_command(
     app: &crate::open_with::ResolvedApp,
-    entry: &plugin_host::ResolvedId,
+    entry: &plugin_host::OpenTarget,
 ) -> Command {
     Command::OpenWith {
         program: app.program.clone(),

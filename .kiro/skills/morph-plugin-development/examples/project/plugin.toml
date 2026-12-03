@@ -1,0 +1,7 @@
+id = "project"
+name = "Project"
+version = "1.0.0"
+api_version = "1"
+entry = "init.lua"
+description = "A project workspace: a Material-icon folder tree beside a card with the git branch, last commit, tracked and untracked changes, the README summary and Open project."
+permissions = ["hidden_entries"]

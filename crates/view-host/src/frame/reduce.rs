@@ -187,6 +187,21 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         }
         FrameMessage::SetEditor(editor) => {
             state.settings.editor = Box::leak(editor.into_boxed_str());
+            if let Some(window) = state.settings_window.as_mut() {
+                window.editor_menu = false;
+            }
+            Vec::new()
+        }
+        FrameMessage::ToggleEditorMenu => {
+            if let Some(window) = state.settings_window.as_mut() {
+                window.editor_menu = !window.editor_menu;
+            }
+            Vec::new()
+        }
+        FrameMessage::CloseEditorMenu => {
+            if let Some(window) = state.settings_window.as_mut() {
+                window.editor_menu = false;
+            }
             Vec::new()
         }
         FrameMessage::SystemModeChanged(mode) => {
@@ -234,6 +249,7 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
         FrameMessage::SettingsSection(section) => {
             if let Some(window) = state.settings_window.as_mut() {
                 window.section = section;
+                window.editor_menu = false;
             }
             Vec::new()
         }

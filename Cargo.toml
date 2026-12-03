@@ -101,3 +101,13 @@ toml = "1.2"
 # `cargo nextest run` and `cargo test --doc` both use this profile.
 [profile.test]
 debug = 1
+
+# `make run` is a dev build, and plugin budgets (50 ms for init, render and
+# update) are wall-clock. An unoptimised Lua interpreter runs plugins several
+# times slower than the release build users get, so the interpreter and its
+# bindings are optimised even in dev. Only these two crates rebuild.
+[profile.dev.package.mlua-sys]
+opt-level = 3
+
+[profile.dev.package.mlua]
+opt-level = 3

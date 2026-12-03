@@ -323,10 +323,10 @@ fn choice_rows(state: &AppState, active: Option<&ViewAddress>) -> Vec<ViewChoice
             ViewChoice {
                 id: ViewChoiceId::new(offered.address.as_str()),
                 plugin,
-                plugin_name: owner
-                    .map_or_else(|| offered.address.plugin().as_str().to_owned(), |owner| {
-                        owner.manifest.name().to_owned()
-                    }),
+                plugin_name: owner.map_or_else(
+                    || offered.address.plugin().as_str().to_owned(),
+                    |owner| owner.manifest.name().to_owned(),
+                ),
                 plugin_description: owner
                     .and_then(|owner| owner.manifest.description().map(str::to_owned)),
                 title: info.map_or_else(

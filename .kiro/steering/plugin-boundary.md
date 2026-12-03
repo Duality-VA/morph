@@ -36,7 +36,7 @@ plugins/<plugin-id>/
 ```lua
 local cards = {
     id = "cards",
-    title = "Notes",
+    title = "Cards",
     icon = "note",
     matches = function(ctx) return 60 end,               -- score 0–100 (§8)
     init = function(ctx) return { group = "tag" } end,   -- view state
@@ -76,7 +76,7 @@ return { views = { cards } }
 
 - `render` returns a tree of `ui.*` templates (`table`, `tree`, `grid`) and primitives (`view.md` §6–§7).
 - A definition contains at most one template.
-- Style with tokens only (`tone = "muted"`, `size = "lg"`, `gap = "md"`). No raw colours, pixel sizes, or fonts.
+- Style with tokens only (`tone = "muted"`, `size = "lg"`, `gap = "md"`). No raw colours, pixel sizes, or fonts. Container tones include `card` (raised panel) and the tinted `accent`, `success`, `warning`, `danger`; text sizes go up to `xxl`.
 - `render` is pure: no `fs` calls, no state mutation that matters, and no time reads except `data.now`. The host may call it at any time.
 - An unknown element type rejects the whole definition; an unknown property warns and is ignored.
 
@@ -93,11 +93,11 @@ return { views = { cards } }
 
 ## Host API and phases (§11)
 
-Namespaces: `fs`, `ui`, `action`, `fmt`, `log`, `host`. Fallible calls return `nil, { code = "...", message = "..." }`, where `code` is an `EngineError` variant name or `OutOfScope`, `TooLarge`, `Timeout`, `NotAvailable`. Calling a function that does not exist raises a catchable Lua error naming it.
+Namespaces: `fs`, `doc`, `git`, `hash`, `zlib`, `ui`, `action`, `fmt`, `log`, `host`. Fallible calls return `nil, { code = "...", message = "..." }`, where `code` is an `EngineError` variant name or `OutOfScope`, `TooLarge`, `Timeout`, `NotAvailable`. Calling a function that does not exist raises a catchable Lua error naming it.
 
 Phase summary (full table in §11):
 
-- `fs.*`: `update` and `scrape.run` only.
+- `fs.*` and `git.status`: `init`, `update` and `scrape.run`. `doc.read`: `update` and `scrape.run`.
 - `ui.*` and `action.*`: `render` only.
 - `fmt.*`: every phase except Load.
 - `log.*` and `host.*`: every phase, including Load (pending A-15).

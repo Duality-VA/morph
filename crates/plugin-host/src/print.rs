@@ -426,6 +426,7 @@ fn format_source(table: OwnedSource, format: &ColumnFormat) -> OwnedSource {
         ColumnFormat::Size => table.with("format", OwnedSource::string("size")),
         ColumnFormat::Count => table.with("format", OwnedSource::string("count")),
         ColumnFormat::Date => table.with("format", OwnedSource::string("date")),
+        ColumnFormat::Day => table.with("format", OwnedSource::string("day")),
         ColumnFormat::Relative => table.with("format", OwnedSource::string("relative")),
         ColumnFormat::Number { decimals } => table
             .with("format", OwnedSource::string("number"))
@@ -493,9 +494,7 @@ fn condition_source(table: OwnedSource, condition: &Condition) -> OwnedSource {
             };
             table.with(key, values)
         }
-        Condition::Not(test) => {
-            table.with("not", rule_test_source(OwnedSource::table(), test))
-        }
+        Condition::Not(test) => table.with("not", rule_test_source(OwnedSource::table(), test)),
     }
 }
 

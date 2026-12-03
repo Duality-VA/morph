@@ -141,9 +141,13 @@ fn test<'v>(
         Condition::Any(terms) => terms
             .iter()
             .any(|term| test(&term.condition, term.field.as_ref(), value_of, own, now_ms)),
-        Condition::Not(inner) => {
-            !test(&inner.condition, inner.field.as_ref(), value_of, own, now_ms)
-        }
+        Condition::Not(inner) => !test(
+            &inner.condition,
+            inner.field.as_ref(),
+            value_of,
+            own,
+            now_ms,
+        ),
         _ => holds_leaf(condition, value_of(own).as_ref(), now_ms),
     }
 }

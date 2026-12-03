@@ -1,0 +1,6 @@
+id = "my-view"
+name = "My view"
+version = "0.1.0"
+api_version = "1"
+entry = "init.lua"
+description = "A starting point: a title, a summary line and a table of the folder."

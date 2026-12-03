@@ -38,13 +38,11 @@ pub fn is_ui_family(family: &str) -> bool {
     let Ok(mut system) = font_system().write() else {
         return true;
     };
-    system.raw().db().faces().any(|face| {
-        !face.monospaced
-            && face
-                .families
-                .iter()
-                .any(|(name, _)| name == family)
-    })
+    system
+        .raw()
+        .db()
+        .faces()
+        .any(|face| !face.monospaced && face.families.iter().any(|(name, _)| name == family))
 }
 
 /// Makes `family` the interface's sans-serif face and forces text to re-shape.

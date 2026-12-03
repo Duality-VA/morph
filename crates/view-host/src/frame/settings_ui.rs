@@ -270,7 +270,7 @@ fn page<'a>(
         .color(col(palette, ColorToken::Text));
     let content: Vec<Element<'a, FrameMessage>> = match section {
         SettingsSection::Appearance => appearance(state, palette),
-        SettingsSection::Files => files(state, palette),
+        SettingsSection::Files => files(state, assets, palette),
         SettingsSection::Shortcuts => shortcuts(state, palette),
         SettingsSection::About => about(state, assets, palette),
     };
@@ -435,13 +435,7 @@ fn appearance<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, Fr
             "Scales text.",
             text_size.into(),
         ),
-        setting_row(
-            state,
-            palette,
-            "Density",
-            "Row height.",
-            density.into(),
-        ),
+        setting_row(state, palette, "Density", "Row height.", density.into()),
         setting_row(
             state,
             palette,
@@ -517,7 +511,98 @@ fn editor_options(program: &str) -> Vec<String> {
     options
 }
 
-fn files<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, FrameMessage>> {
+/// One editor as a row: its logo (or the generic code icon) and its name.
+fn editor_row<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    label: &str,
+    ink: iced::Color,
+) -> Element<'a, FrameMessage> {
+    let logo: Element<'a, FrameMessage> = match assets.editor_handle(label) {
+        Some(handle) => iced::widget::svg(handle)
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .style(move |_, _| iced::widget::svg::Style { color: Some(ink) })
+            .into(),
+        None => icon_element(assets, IconName::Code, 16.0, ink),
+    };
+    row![
+        logo,
+        text(label.to_owned())
+            .size(px(state, TextSize::Sm))
+            .color(ink)
+    ]
+    .spacing(space(SpaceToken::Sm))
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The Code editor control: a button showing the current editor with its logo,
+/// and a menu of every choice, each with its logo, opened under it.
+fn editor_choice<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+    current: &str,
+) -> Element<'a, FrameMessage> {
+    let current_label = editor_label(current);
+    let open = state
+        .settings_window
+        .is_some_and(|window| window.editor_menu);
+    let text_ink = col(palette, ColorToken::Text);
+
+    let anchor = button(
+        row![
+            container(editor_row(state, assets, &current_label, text_ink)).width(Length::Fill),
+            icon_element(
+                assets,
+                if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                },
+                14.0,
+                col(palette, ColorToken::TextMuted),
+            ),
+        ]
+        .spacing(space(SpaceToken::Sm))
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(170.0))
+    .padding(Padding::from([5.0, space(SpaceToken::Sm)]))
+    .style(theme::toolbar_button(palette, open))
+    .on_press(FrameMessage::ToggleEditorMenu);
+
+    let card = open.then(|| {
+        let items = editor_options(current).into_iter().map(|label| {
+            let selected = label == current_label;
+            let ink = if selected {
+                col(palette, ColorToken::OnSelection)
+            } else {
+                text_ink
+            };
+            let message = FrameMessage::SetEditor(editor_program(&label));
+            button(editor_row(state, assets, &label, ink))
+                .width(Length::Fill)
+                .padding(Padding::from([5.0, space(SpaceToken::Sm)]))
+                .style(theme::toolbar_button(palette, selected))
+                .on_press(message)
+                .into()
+        });
+        container(column(items).spacing(2.0))
+            .width(Length::Fixed(170.0))
+            .padding(Padding::from(4.0))
+            .style(theme::popover(palette))
+            .into()
+    });
+    crate::frame::dropdown::Dropdown::new(anchor, card, FrameMessage::CloseEditorMenu, 4.0).into()
+}
+
+fn files<'a>(
+    state: &'a FrameState,
+    assets: &'a Assets,
+    palette: Palette,
+) -> Vec<Element<'a, FrameMessage>> {
     let shown = state.settings.show_hidden;
     let editor = state.settings.editor;
     vec![
@@ -544,12 +629,7 @@ fn files<'a>(state: &'a FrameState, palette: Palette) -> Vec<Element<'a, FrameMe
             palette,
             "Code editor",
             "The application Open in editor and plugin buttons start. Auto detects one.",
-            pick_list(
-                editor_options(editor),
-                Some(editor_label(editor)),
-                |label| FrameMessage::SetEditor(editor_program(&label)),
-            )
-            .into(),
+            editor_choice(state, assets, palette, editor),
         ),
     ]
 }

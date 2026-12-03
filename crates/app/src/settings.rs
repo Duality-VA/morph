@@ -168,7 +168,9 @@ fn intern_font(name: &str) -> &'static str {
 
     static CACHE: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = cache.get(name) {
         return existing;
     }

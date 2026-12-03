@@ -409,11 +409,7 @@ impl TemplateState {
                         .get(index)
                         .map(|column| column.field.to_string())
                 {
-                    let before: f32 = self
-                        .column_widths(self.width)
-                        .iter()
-                        .take(index)
-                        .sum();
+                    let before: f32 = self.column_widths(self.width).iter().take(index).sum();
                     let width = (x - before).clamp(60.0, 2_000.0) as u16;
                     self.overrides.insert(key, width);
                 }
@@ -581,12 +577,10 @@ impl TemplateState {
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                self.overrides
-                    .get(&column.field.to_string())
-                    .map_or_else(
-                        || self.natural.get(index).copied().unwrap_or(120.0),
-                        |width| f32::from(*width),
-                    )
+                self.overrides.get(&column.field.to_string()).map_or_else(
+                    || self.natural.get(index).copied().unwrap_or(120.0),
+                    |width| f32::from(*width),
+                )
             })
             .collect();
         let total: f32 = widths.iter().sum();

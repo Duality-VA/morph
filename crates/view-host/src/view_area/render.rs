@@ -110,13 +110,20 @@ fn view_icon_element<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     match icon {
         view_model::icon::ViewIcon::Host(name) => icon_element(cx, *name, size, color),
-        view_model::icon::ViewIcon::Asset { bytes, .. } => svg(
-            iced::widget::svg::Handle::from_memory(bytes.to_vec()),
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .style(move |_, _| SvgStyle { color: Some(color) })
-        .into(),
+        view_model::icon::ViewIcon::Asset { bytes, .. } => {
+            let widget = svg(iced::widget::svg::Handle::from_memory(bytes.to_vec()))
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size));
+            // A colourful plugin icon keeps its own colours; a monochrome
+            // one takes the tone like a host icon.
+            if icon.tinted() {
+                widget
+                    .style(move |_, _| SvgStyle { color: Some(color) })
+                    .into()
+            } else {
+                widget.into()
+            }
+        }
     }
 }
 
@@ -450,8 +457,8 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             });
             let (mut width, mut height) = if *grow {
                 match axis {
-                    Axis::Row => (Length::Fill, Length::Fixed(0.0)),
-                    Axis::Column => (Length::Fixed(0.0), Length::Fill),
+                    Axis::Row => (Length::Fill, Length::Shrink),
+                    Axis::Column => (Length::Shrink, Length::Fill),
                     Axis::Free => (Length::Fill, Length::Fill),
                 }
             } else {
@@ -562,7 +569,30 @@ pub(crate) fn node<'a, M: Clone + 'a>(
             // slots have content, so a missing icon or label never shifts the
             // other.
             let spaced = icon_name.is_some() && !label_text.is_empty();
-            let content = row(vec![icon_slot, label_slot])
+            // A button that starts an application names it after the label,
+            // so the person sees what will open before pressing, not only in
+            // the tooltip. The slot is always present to keep the row stable.
+            let app_slot: Element<'a, M> =
+                match on_press.as_ref().and_then(|action| match action.route() {
+                    view_model::action::ActionRoute::Host(
+                        view_model::action::HostAction::OpenWith { role, .. },
+                    ) => cx.roles.label(role),
+                    _ => None,
+                }) {
+                    Some(display) => {
+                        let ink = if *style == ButtonStyle::Primary {
+                            col(cx, ColorToken::OnAccent)
+                        } else {
+                            col(cx, ColorToken::TextMuted)
+                        };
+                        text(format!("\u{b7} {display}"))
+                            .size(px(cx, TextSize::Md))
+                            .color(Color { a: 0.75, ..ink })
+                            .into()
+                    }
+                    None => empty_slot(),
+                };
+            let content = row(vec![icon_slot, label_slot, app_slot])
                 .spacing(if spaced { gap(SpaceToken::Xs) } else { 0.0 })
                 .align_y(Alignment::Center);
 

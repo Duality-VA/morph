@@ -2,7 +2,7 @@
 
 > The file explorer where every view is a plugin — including the default one.
 
-- **Status:** Early development — the application shell runs; the two shipped plugins (`default-explorer` and `notes`) work in the automated tests on Windows and Linux; the manual window run is not observed yet.
+- **Status:** Early development — the application shell runs; the shipped `default-explorer` plugin works in the automated tests on Windows and Linux; the manual window run is not observed yet.
 
 ---
 
@@ -204,11 +204,12 @@ closed.
 The application shell, the plugin runtime, the view-model layer and the view
 templates are in place, and two Lua plugins ship with the project:
 [`default-explorer`](plugins/default-explorer/README.md) — the Details, Tree and
-Icons views — and [`notes`](plugins/notes/README.md) — a Cards view for Markdown
-notes, with a front-matter scraper and by-tag grouping.
+Icons views. Specialised views are user plugins written against the same API;
+the [plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md)
+walks through two of them, a git-aware Project view and a Bills ledger.
 
 Automated tests on Windows and Linux observe the plugin loading, the three
-default-explorer views, the notes selection and cards, the scans, the goldens, and the
+default-explorer views, the scans, the goldens, and the
 boundary and selection flows. The CP3 view API — column formats, Cell_Rules,
 computed columns, `group_by`, the Summary_Strip, `ui.cards`, layout props and
 folder item counts — is covered by converter, data-layer and headless rendering
@@ -243,8 +244,6 @@ a test or a run observed it.
 | Capability | Status |
 |---|---|
 | Opening a folder and listing its files in Details, Tree and Icons (`default-explorer`) | Working in the automated tests (Windows and Linux); the window run is not observed |
-| Automatic switch to the notes Cards view when at least half of a folder is Markdown | Working for an all-Markdown and a half-Markdown folder in the automated tests (Windows and Linux) |
-| Front matter shown on Cards — title, tags and excerpt — grouped by tag (`notes`) | Working in the automated tests (Windows and Linux) |
 | Multi-select and copy, cut, paste, rename, new folder, Trash and permanent delete from the Frame | Working in the automated tests (Windows and Linux) for the fixture views; the manual run in the four shipped views is not recorded |
 
 Platforms observed for this change: Windows (2503 automated tests, 0 failures) and
@@ -262,7 +261,7 @@ the submission write-up.
 - [Engine specification](docs/specs/engine.md) — core filesystem data layer for Linux and Windows
 - [Plugin specification](docs/specs/plugin.md) — plugin packages, the Public_API, the Sandbox and the budgets
 - [Default explorer plugin](plugins/default-explorer/README.md) — the three shipped default views
-- [Notes plugin](plugins/notes/README.md) — the Cards view and its front-matter scraper
+- [Plugin development skill](.kiro/skills/morph-plugin-development/SKILL.md) — the plugin API for external coding agents
 - [Project structure reference](docs/references/project-structure.md) — base workspace and folder layout
 - [docs/references/](docs/references/) — project references and supporting material, populated as development progresses
 - `idea1.md` (not committed) — an earlier exploratory draft; where it conflicts with this README, this README takes precedence
@@ -273,8 +272,8 @@ Documentation and specifications will be added incrementally as the project deve
 
 Morph is a Rust workspace and builds from a clean checkout with `cargo`. The launch
 command for the shipped plugins is `cargo run -p morph` in the debug profile: a debug
-build searches the repository's `plugins/` directory, so `default-explorer` and
-`notes` load without a copy step.
+build searches the repository's `plugins/` directory, so `default-explorer`
+loads without a copy step.
 
 ### Prerequisites
 
@@ -349,7 +348,7 @@ given id:
 Release builds (`cargo build --release -p morph`) and `make package` contain no
 shipped plugins. The repository's `plugins/` directory is searched in debug builds
 only (`crates/app/src/config.rs`), and a package holds only the binary. Such a build
-finds `default-explorer` and `notes` only when a `plugins/` directory sits beside the
+finds `default-explorer` only when a `plugins/` directory sits beside the
 executable or they are installed in the per-user `plugins/` directory beside
 `settings.toml`. Adding a copy step is not part of this change: Requirement 29.7 puts
 it out of scope, and the acceptance decision is recorded in the

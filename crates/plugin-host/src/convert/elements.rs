@@ -201,9 +201,7 @@ impl ElementType {
                 "radius",
                 "children",
             ],
-            Self::Scrollable => &[
-                "type", "id", "direction", "width", "height", "children",
-            ],
+            Self::Scrollable => &["type", "id", "direction", "width", "height", "children"],
             Self::Spacer => &["type", "grow"],
             Self::Divider => &["type"],
             Self::Text => &[
@@ -518,10 +516,7 @@ impl Walker {
                 let mut children = self.children(&table, &path, &sequence, 1)?;
                 children.extend(self.named_children(&table, &path, 1)?);
                 if children.len() > 1 {
-                    return Err(Rejection::at(
-                        &path,
-                        "a container needs exactly one child",
-                    ));
+                    return Err(Rejection::at(&path, "a container needs exactly one child"));
                 }
                 ViewNode::Container {
                     padding,
@@ -545,10 +540,7 @@ impl Walker {
                 let mut children = self.children(&table, &path, &sequence, 1)?;
                 children.extend(self.named_children(&table, &path, 1)?);
                 if children.len() > 1 {
-                    return Err(Rejection::at(
-                        &path,
-                        "a scrollable needs exactly one child",
-                    ));
+                    return Err(Rejection::at(&path, "a scrollable needs exactly one child"));
                 }
                 ViewNode::Scrollable {
                     id,
@@ -595,12 +587,7 @@ impl Walker {
                             }),
                         ),
                         None => {
-                            self.warn(
-                                &path,
-                                "name",
-                                WarningReason::InvalidToken,
-                                Some(requested),
-                            );
+                            self.warn(&path, "name", WarningReason::InvalidToken, Some(requested));
                             (IconName::Views, None)
                         }
                     }
@@ -814,7 +801,12 @@ impl Walker {
                 self.children(&children, path, &sequence, maximum)
             }
             Shape::Other(name) => {
-                self.warn(path, "children", WarningReason::InvalidToken, Some(name.to_owned()));
+                self.warn(
+                    path,
+                    "children",
+                    WarningReason::InvalidToken,
+                    Some(name.to_owned()),
+                );
                 Ok(Vec::new())
             }
             _ => {

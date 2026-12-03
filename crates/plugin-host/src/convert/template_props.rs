@@ -84,6 +84,7 @@ pub(super) fn format<S: Source>(
             "size" => Some(ColumnFormat::Size),
             "count" => Some(ColumnFormat::Count),
             "date" => Some(ColumnFormat::Date),
+            "day" => Some(ColumnFormat::Day),
             "relative" => Some(ColumnFormat::Relative),
             "number" => Some(ColumnFormat::Number { decimals: 2 }),
             "money" => Some(ColumnFormat::Money { currency: None }),
@@ -594,13 +595,7 @@ fn condition<S: Source>(
                 let item = values
                     .index(index as i64)
                     .map_err(|error| Rejection::at(path, error.0))?;
-                match rule_test(
-                    w,
-                    &item,
-                    path,
-                    &format!("{at}.{name}[{index}]"),
-                    depth + 1,
-                )? {
+                match rule_test(w, &item, path, &format!("{at}.{name}[{index}]"), depth + 1)? {
                     Some(test) => tests.push(test),
                     None => return Ok(None),
                 }
@@ -1058,9 +1053,7 @@ fn summary_item<S: Source>(
         .map_err(|error| Rejection::at(path, error.0))?;
     let mut filter = match where_value.shape() {
         Shape::Nil => None,
-        Shape::Table(where_table) => {
-            rule_test(w, &where_table, path, &format!("{at}.where"), 0)?
-        }
+        Shape::Table(where_table) => rule_test(w, &where_table, path, &format!("{at}.where"), 0)?,
         _ => {
             w.warn(
                 path,

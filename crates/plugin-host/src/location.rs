@@ -1515,6 +1515,17 @@ impl Runtime {
             .is_some_and(|session| session.model.contains_session(id))
     }
 
+    /// Whether `id` is the open folder's own id, the one `ctx.location.id`
+    /// carries. It is not an entry of the listing, so `session_contains_id`
+    /// does not know it, but `host.open_with` accepts it so a view can open
+    /// the folder it is showing in an application.
+    pub(crate) fn is_location_id(&self, id: &SessionId) -> bool {
+        self.location
+            .session
+            .as_ref()
+            .is_some_and(|session| &session.location_id == id)
+    }
+
     /// Whether `id` names a hidden entry while the toggle is off.
     pub(crate) fn hidden_id(&self, id: &SessionId) -> bool {
         let ids = self

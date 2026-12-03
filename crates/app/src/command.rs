@@ -139,6 +139,17 @@ pub enum Command {
         /// The file to read.
         path: VfsPath,
     },
+    /// Build one spreadsheet's sheet preview on the Async_Runtime.
+    LoadSheetThumb {
+        /// The Thumbnail_Cache generation the load belongs to.
+        generation: u64,
+        /// The cache key.
+        key: crate::thumbs::ThumbKey,
+        /// The file to read.
+        path: VfsPath,
+        /// The persistent cache file this preview reads or writes.
+        cache: Option<std::path::PathBuf>,
+    },
     /// One page of an expanded folder's child listing (Requirement 13.1).
     ListChild {
         /// The load generation the page belongs to.
@@ -717,11 +728,66 @@ async fn load_svg(
     if !read.eof {
         return Err(ThumbFailure::TooLarge);
     }
-    let head = String::from_utf8_lossy(&read.bytes[..read.bytes.len().min(512)]).to_ascii_lowercase();
+    let head =
+        String::from_utf8_lossy(&read.bytes[..read.bytes.len().min(512)]).to_ascii_lowercase();
     if !head.contains("<svg") {
         return Err(ThumbFailure::Decode);
     }
     Ok(read.bytes)
+}
+
+/// Builds one spreadsheet's sheet preview as a bitmap, or reads it from the
+/// persistent cache. The parse and the rasterising run on a blocking thread
+/// under the Reader's own bounds, so a large or damaged workbook never stalls
+/// navigation or the frame being drawn.
+async fn load_sheet(
+    vfs: &Arc<dyn Vfs>,
+    path: &VfsPath,
+    bucket: view_model::template::ThumbBucket,
+    cache: Option<std::path::PathBuf>,
+) -> std::result::Result<crate::thumbs::Rgba, crate::thumbs::ThumbFailure> {
+    use crate::thumbs::{MAX_INPUT_BYTES, ThumbFailure};
+    if let Some(cache) = &cache
+        && let Some(rgba) = crate::thumbs::read_cached(cache)
+    {
+        return Ok(rgba);
+    }
+    let entry = vfs.stat(path).await.map_err(|_| ThumbFailure::Read)?;
+    if entry.kind != EntryKind::File {
+        return Err(ThumbFailure::NotAFile);
+    }
+    if entry.size.is_some_and(|size| size > MAX_INPUT_BYTES) {
+        return Err(ThumbFailure::TooLarge);
+    }
+    let max_bytes = entry.size.unwrap_or(MAX_INPUT_BYTES).min(MAX_INPUT_BYTES);
+    let read = vfs
+        .read(
+            path,
+            ReadOptions {
+                offset: 0,
+                max_bytes,
+            },
+        )
+        .await
+        .map_err(|_| ThumbFailure::Read)?;
+    if !read.eof {
+        return Err(ThumbFailure::TooLarge);
+    }
+    let ext = path
+        .as_path()
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let bytes = read.bytes;
+    let rgba =
+        tokio::task::spawn_blocking(move || crate::thumbs::sheet_preview(&bytes, &ext, bucket))
+            .await
+            .map_err(|_| ThumbFailure::Decode)??;
+    if let Some(cache) = cache {
+        crate::thumbs::write_cached(&cache, &rgba);
+    }
+    Ok(rgba)
 }
 
 /// Entries a folder-size walk visits before it reports "at least" and stops,
@@ -989,6 +1055,21 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
             ctx.handle.spawn(async move {
                 let result = load_svg(&ctx.vfs, &path).await;
                 let _ = sink.send(Msg::Reply(Reply::SvgThumbLoaded {
+                    generation,
+                    key,
+                    result,
+                }));
+            });
+        }
+        Command::LoadSheetThumb {
+            generation,
+            key,
+            path,
+            cache,
+        } => {
+            ctx.handle.spawn(async move {
+                let result = load_sheet(&ctx.vfs, &path, key.bucket, cache).await;
+                let _ = sink.send(Msg::Reply(Reply::ThumbDecoded {
                     generation,
                     key,
                     result,
@@ -1478,15 +1559,19 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 // travel as unchanged earlier results instead of being read
                 // again every Turn.
                 let at_ms = now_millis();
-                context.earlier.extend(reference.into_iter().map(|(topic, text)| {
-                    ai_host::EarlierResult {
-                        tool: "api_reference".to_owned(),
-                        args: topic,
-                        at_ms,
-                        freshness: ai_host::Freshness::Unchanged,
-                        text,
-                    }
-                }));
+                context
+                    .earlier
+                    .extend(
+                        reference
+                            .into_iter()
+                            .map(|(topic, text)| ai_host::EarlierResult {
+                                tool: "api_reference".to_owned(),
+                                args: topic,
+                                at_ms,
+                                freshness: ai_host::Freshness::Unchanged,
+                                text,
+                            }),
+                    );
                 let mode = context.mode;
                 let environment: Arc<dyn ai_host::ToolEnvironment> = Arc::new(
                     crate::assistant::bridge::ShellEnvironment::new(bridge_sink, turn),
@@ -1673,9 +1758,9 @@ pub fn run(command: Command, ctx: RunnerCtx, sink: UnboundedSender<Msg>) {
                 }
                 let store = crate::assistant::project::store::ProjectStore::new(records);
                 if let Err(failure) = store.remove(&vfs, &plugin).await {
-                    error = Some(error.unwrap_or(format!(
-                        "could not remove the project record: {failure}"
-                    )));
+                    error = Some(
+                        error.unwrap_or(format!("could not remove the project record: {failure}")),
+                    );
                 }
                 let _ = sink.send(Msg::Reply(Reply::AssistantPluginDeleted { plugin, error }));
             });

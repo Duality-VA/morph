@@ -70,6 +70,18 @@ pub struct ResolvedId {
     pub name: String,
 }
 
+/// What an application can be started on: a listed file or folder, or the open
+/// folder itself.
+#[derive(Debug, Clone)]
+pub struct OpenTarget {
+    /// The path the application is given.
+    pub path: engine_core::VfsPath,
+    /// The engine kind; the open folder is a directory.
+    pub kind: engine_core::EntryKind,
+    /// The display name.
+    pub name: String,
+}
+
 impl std::fmt::Debug for FsAccess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FsAccess")
@@ -1167,6 +1179,39 @@ impl Runtime {
             bytes: record.bytes,
             modified: record.modified,
             name: record.name.clone(),
+        })
+    }
+
+    /// Resolves an id for `host.open_with`: an entry as [`Runtime::resolve_id`]
+    /// does, or the open folder itself, which has no entry of its own.
+    ///
+    /// Pure: it reads the id table and makes no filesystem call.
+    pub fn resolve_open_target(&self, id: &crate::session::SessionId) -> Option<OpenTarget> {
+        if let Some(entry) = self.resolve_id(id) {
+            return Some(OpenTarget {
+                path: entry.path,
+                kind: entry.kind,
+                name: entry.name,
+            });
+        }
+        let ids = self
+            .shared
+            .ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let record = ids.lookup(id)?;
+        if !matches!(record.kind, crate::session::IdKind::Location) {
+            return None;
+        }
+        let name = record
+            .path
+            .as_path()
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        Some(OpenTarget {
+            path: record.path.clone(),
+            kind: engine_core::EntryKind::Directory,
+            name,
         })
     }
 

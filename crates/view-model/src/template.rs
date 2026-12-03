@@ -17,6 +17,8 @@ pub enum ColumnFormat {
     Count,
     /// A calendar date.
     Date,
+    /// A calendar day without the time of day: `4 Nov 2026`.
+    Day,
     /// A relative time.
     Relative,
     /// A number with at most `decimals` fraction digits.
@@ -41,6 +43,7 @@ impl ColumnFormat {
             Self::Size => "size".to_owned(),
             Self::Count => "count".to_owned(),
             Self::Date => "date".to_owned(),
+            Self::Day => "day".to_owned(),
             Self::Relative => "relative".to_owned(),
             Self::Number { decimals } => format!("number({decimals})"),
             Self::Money { currency } => match currency {

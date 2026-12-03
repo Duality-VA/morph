@@ -196,8 +196,7 @@ pub(crate) fn reduce(state: &mut FrameState, message: ProjectMessage) -> Vec<Pan
             Vec::new()
         }
         ProjectMessage::ConfirmDelete => {
-            let Some(LandingDialog::Delete { id, .. }) =
-                state.assistant.landing.dialog.clone()
+            let Some(LandingDialog::Delete { id, .. }) = state.assistant.landing.dialog.clone()
             else {
                 return Vec::new();
             };

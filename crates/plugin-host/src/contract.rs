@@ -245,9 +245,7 @@ fn validate_view(
                                 plugin,
                                 Some(&view_name),
                                 Severity::Warning,
-                                format!(
-                                    "view {index} ({address}): {reason}; using \"views\""
-                                ),
+                                format!("view {index} ({address}): {reason}; using \"views\""),
                             );
                             view_model::icon::ViewIcon::default()
                         }
@@ -408,10 +406,7 @@ fn validate_view(
 /// The bytes travel with the view, so rendering never opens a file. A path
 /// that leaves `assets/`, resolves outside the plugin, is not an SVG or is
 /// over [`MAX_VIEW_ICON_BYTES`] is a warning, not a load failure.
-pub(crate) fn read_icon_asset(
-    dir: &std::path::Path,
-    path: &str,
-) -> Result<Arc<[u8]>, String> {
+pub(crate) fn read_icon_asset(dir: &std::path::Path, path: &str) -> Result<Arc<[u8]>, String> {
     if !is_asset_path(path) {
         return Err(format!("unknown icon {path:?}"));
     }
@@ -435,8 +430,8 @@ pub(crate) fn read_icon_asset(
         ));
     }
     let bytes = std::fs::read(&real).map_err(|_| format!("icon asset {path:?} cannot be read"))?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| format!("icon asset {path:?} is not text SVG"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| format!("icon asset {path:?} is not text SVG"))?;
     if !text.to_ascii_lowercase().contains("<svg") {
         return Err(format!("icon asset {path:?} is not an SVG"));
     }

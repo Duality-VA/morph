@@ -3019,6 +3019,7 @@ dependencies = [
  "opener",
  "plugin-host",
  "proptest",
+ "resvg",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

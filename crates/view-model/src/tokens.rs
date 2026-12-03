@@ -164,11 +164,31 @@ pub enum SurfaceTone {
     Raised,
     /// No fill.
     None,
+    /// A card: the surface fill, a hairline border, the `md` radius and a
+    /// soft shadow, so a panel reads as lifted off the view area.
+    Card,
+    /// A wash of the accent colour with an accent hairline.
+    Accent,
+    /// A wash of the success colour with a success hairline.
+    Success,
+    /// A wash of the warning colour with a warning hairline.
+    Warning,
+    /// A wash of the danger colour with a danger hairline.
+    Danger,
 }
 
 impl SurfaceTone {
     /// Every surface tone.
-    pub const ALL: [Self; 3] = [Self::Surface, Self::Raised, Self::None];
+    pub const ALL: [Self; 8] = [
+        Self::Surface,
+        Self::Raised,
+        Self::None,
+        Self::Card,
+        Self::Accent,
+        Self::Success,
+        Self::Warning,
+        Self::Danger,
+    ];
 
     /// The tone's Lua spelling.
     pub const fn as_str(self) -> &'static str {
@@ -176,6 +196,11 @@ impl SurfaceTone {
             Self::Surface => "surface",
             Self::Raised => "raised",
             Self::None => "none",
+            Self::Card => "card",
+            Self::Accent => "accent",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Danger => "danger",
         }
     }
 
@@ -185,7 +210,23 @@ impl SurfaceTone {
             "surface" => Some(Self::Surface),
             "raised" => Some(Self::Raised),
             "none" => Some(Self::None),
+            "card" => Some(Self::Card),
+            "accent" => Some(Self::Accent),
+            "success" => Some(Self::Success),
+            "warning" => Some(Self::Warning),
+            "danger" => Some(Self::Danger),
             _ => None,
+        }
+    }
+
+    /// The colour a tinted surface washes with, or `None` for a neutral one.
+    pub const fn wash(self) -> Option<ColorToken> {
+        match self {
+            Self::Accent => Some(ColorToken::Accent),
+            Self::Success => Some(ColorToken::Success),
+            Self::Warning => Some(ColorToken::Warning),
+            Self::Danger => Some(ColorToken::Danger),
+            Self::Surface | Self::Raised | Self::None | Self::Card => None,
         }
     }
 }
@@ -203,11 +244,13 @@ pub enum TextSize {
     Lg,
     /// 18 px at 100 %.
     Xl,
+    /// 22 px at 100 %: a view's title.
+    Xxl,
 }
 
 impl TextSize {
     /// Every text size.
-    pub const ALL: [Self; 5] = [Self::Xs, Self::Sm, Self::Md, Self::Lg, Self::Xl];
+    pub const ALL: [Self; 6] = [Self::Xs, Self::Sm, Self::Md, Self::Lg, Self::Xl, Self::Xxl];
 
     /// The size's Lua spelling.
     pub const fn as_str(self) -> &'static str {
@@ -217,6 +260,7 @@ impl TextSize {
             Self::Md => "md",
             Self::Lg => "lg",
             Self::Xl => "xl",
+            Self::Xxl => "xxl",
         }
     }
 
@@ -228,6 +272,7 @@ impl TextSize {
             "md" => Some(Self::Md),
             "lg" => Some(Self::Lg),
             "xl" => Some(Self::Xl),
+            "xxl" => Some(Self::Xxl),
             _ => None,
         }
     }
@@ -240,6 +285,7 @@ impl TextSize {
             Self::Md => 13,
             Self::Lg => 15,
             Self::Xl => 18,
+            Self::Xxl => 22,
         }
     }
 }
@@ -548,6 +594,7 @@ mod tests {
             Just(TextSize::Md),
             Just(TextSize::Lg),
             Just(TextSize::Xl),
+            Just(TextSize::Xxl),
         ]
     }
 

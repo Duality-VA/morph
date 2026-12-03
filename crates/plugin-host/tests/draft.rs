@@ -329,7 +329,10 @@ fn a_reloaded_draft_forgets_the_previous_loads_diagnostics() {
     runtime.load_draft(fixed).expect("the fixed draft starts");
     let _ = wait_draft_loaded(&mut runtime, &mut responses);
     assert!(
-        runtime.diagnostics(&plugin).expect("diagnostics").is_empty(),
+        runtime
+            .diagnostics(&plugin)
+            .expect("diagnostics")
+            .is_empty(),
         "the previous load's warning is gone"
     );
 }

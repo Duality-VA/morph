@@ -13,9 +13,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use mlua::{Function, Lua, RegistryKey, Table, Value};
 #[cfg(feature = "test-hooks")]
 use mlua::MultiValue;
+use mlua::{Function, Lua, RegistryKey, Table, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bridge::{Bridge, CtxRequest};
@@ -1012,14 +1012,11 @@ fn render(
             }
         }
     }
-    if let Some(field) = table_icon_field(&converted.node) {
+    if let Some(spec) = table_spec_mut(&mut converted.node)
+        && let Some(field) = spec.icon.clone()
+    {
         let data = self::data_value(state, lua);
-        let icons = resolve_icons(&data, &field, dir, shared, plugin, &address);
-        if let view_model::node::ViewNode::Table(spec)
-        | view_model::node::ViewNode::Tree(spec) = &mut converted.node
-        {
-            spec.icons = icons;
-        }
+        spec.icons = resolve_icons(&data, &field, dir, shared, plugin, &address);
     }
     Ok(Reply::Rendered {
         instance: request.instance,
@@ -1027,10 +1024,21 @@ fn render(
     })
 }
 
-fn table_icon_field(node: &view_model::node::ViewNode) -> Option<FieldRef> {
+/// The Definition's table or tree, wherever it sits in the layout. A
+/// Definition holds at most one template, so the first one found is it; a
+/// tree beside a side panel gets its per-entry icons like a root tree does.
+fn table_spec_mut(
+    node: &mut view_model::node::ViewNode,
+) -> Option<&mut view_model::template::TableSpec> {
+    use view_model::node::ViewNode;
     match node {
-        view_model::node::ViewNode::Table(spec)
-        | view_model::node::ViewNode::Tree(spec) => spec.icon.clone(),
+        ViewNode::Table(spec) | ViewNode::Tree(spec) => Some(spec),
+        ViewNode::Column(layout) | ViewNode::Row(layout) => {
+            layout.children.iter_mut().find_map(table_spec_mut)
+        }
+        ViewNode::Container { child, .. } | ViewNode::Scrollable { child, .. } => {
+            table_spec_mut(child)
+        }
         _ => None,
     }
 }
@@ -2038,7 +2046,8 @@ fn load_fresh(
 
     match result {
         Ok(table) => {
-            let validated = match contract::validate(&lua, plugin, &table, dir, &shared.diagnostics) {
+            let validated = match contract::validate(&lua, plugin, &table, dir, &shared.diagnostics)
+            {
                 Ok(validated) => validated,
                 Err(error) => {
                     fail(shared, plugin, state.slot, generation, &error, None);

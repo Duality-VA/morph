@@ -1,0 +1,6 @@
+id = "bills"
+name = "Bills"
+version = "1.0.0"
+api_version = "1"
+entry = "init.lua"
+description = "Excel bills two ways: sheet-preview cards grouped by amount, status, category or month, and a sortable table with totals and an overdue count."

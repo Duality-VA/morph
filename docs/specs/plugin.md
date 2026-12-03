@@ -416,7 +416,7 @@ Its values are strings, numbers, booleans, and nested tables of those, at most
 | `action.open(id)` → `{ type = "host.open", id = ... }` | Host | Folder: navigate into it. File: open it in its default application |
 | `action.select(ids)` → `{ type = "host.select", ids = {...} }` | Host | Replace the selection; ids not in the location are dropped |
 | `action.open_uri(uri)` → `{ type = "host.open_uri", uri = ... }` | Host | Open an allowlisted `steam`, `http` or `https` link after the first confirmation per plugin and scheme |
-| `action.open_with(id, role)` → `{ type = "host.open_with", id = ..., role = "editor" }` | Host | Start the user's application for the role with the entry's path as its only argument, after the first confirmation per plugin and role |
+| `action.open_with(id, role)` → `{ type = "host.open_with", id = ..., role = "editor" }` | Host | Start the user's application for the role with the entry's path as its only argument, after the first confirmation per plugin and role. `id` may also be `ctx.location.id` or `data.location.id`, which opens the folder the view is showing |
 | Any other `type` | Plugin | Delivered to `update(state, action, data)` |
 
 - The `host.` prefix is reserved. A plugin action using it with an unknown name
@@ -452,9 +452,9 @@ host, so the frame stays truthful even when the view is selective.
 |---|---|---|
 | `fs` | `list(dir_id, { cursor, limit })`, `stat(id)`, `read(id, { offset, max_bytes })`, `count(dir_id, { max })`, `find(dir_id, pattern, { max_depth, limit })` | Read-only, id-scoped. `read` returns `bytes, eof`, at most 1 MiB per call. `list` takes `limit` (default 500, maximum 1,000) and a host-issued cursor bound to one folder; at most 1,024 cursor tokens exist per session, the oldest is evicted, and an evicted or foreign token gives `OutOfScope`. `list` and `read` refuse links with `OutOfScope`. `count` returns `{ count, cut }`, `max` 1 to 10,000, and issues no ids. `find` walks at most three levels and 2,000 folders, returns `{ entries, partial }` sorted by path in natural order, and issues ids only for the matches |
 | `ui` | Templates `table`, `tree`, `grid`, `cards`; primitives in `view.md` §7, including `image` | Return plain tables; validated after `render` |
-| `ui` | Templates `table`, `tree`, `grid`, `cards`; primitives in `view.md` §7 | Return plain tables; validated after `render` |
+| `git` | `status(folder_id)` | Reads git's own files under the folder (no git program runs); needs `hidden_entries` to see `.git`. Returns `is_repo`, `branch`, `commit` (7 characters), `last_time`, `last_message`, `dirty` (`"no"`, `"yes"` or `"?"`), `changed`, `files`, `changes` (`{ path, status }`, status `modified`, `deleted`, `conflict` or `type`), `untracked` (the files not tracked and not ignored by the ignore files or `info/exclude`, one path each, the files inside a new folder included as `git status -uall` lists them; empty folders skipped), `untracked_count`, `untracked_partial` (the walk of new folders stopped at its bound) and `clean` (nothing changed and nothing untracked). Lists stop at 200 paths; counts stay exact |
 | `action` | `open(id)`, `select(ids)` | Build reserved host actions |
-| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)`, `number(value, decimals)`, `money(value, currency)`, `percent(value)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike |
+| `fmt` | `size(bytes)`, `date(ms)`, `relative(ms, now)`, `count(n, noun)`, `number(value, decimals)`, `money(value, currency)`, `percent(value)` | Defined by `view-model::format` (G1), the same definitions the frame uses, so every view reads alike. `money` writes `USD`, `EUR`, `GBP`, `JPY` and `INR` with their symbol, `INR` in Indian grouping (`₹1,11,176.00`); other codes follow the amount (`1,234.50 CHF`) |
 | `doc` | `read(id, { sheets, max_rows, max_text, pages })`, `parse_date(text)` | `read` returns `{ kind, meta, text, tables, truncated }` in `update` and `scrape.run`, at most 2 calls per entry; a folder gives `IsDirectory`. `parse_date` returns epoch milliseconds or nil |
 | `hash` | `sha1`, `sha256`, `md5` | Lowercase hex of a Lua string; 4 MiB per call, 16 MiB per phase call |
 | `zlib` | `inflate(bytes, { max_out, max_ratio })`, `inflate_raw(...)` | The decompressed bytes and the input bytes used, under the output and ratio caps |
@@ -491,14 +491,17 @@ native paths (D6).
 
 | | `matches` | `init` | `render` | `update` | `scrape.wants` | `scrape.run` |
 |---|---|---|---|---|---|---|
-| `fs.*` | — | — | — | ✓ | — | ✓ |
+| `fs.*`, `git.status` | — | ✓ | — | ✓ | — | ✓ |
 | `doc.read` | — | — | — | ✓ | — | ✓ |
 | `doc.parse_date`, `hash.*`, `zlib.*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `ui.*`, `action.*` | — | — | ✓ | — | — | — |
 | `fmt.*`, `log.*`, `host.*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 `fs` is allowed in `update` so a view can, for example, load a preview of the
-clicked file into its state. It blocks only the plugin's own thread.
+clicked file into its state, and in `init` so a view can read the open folder
+itself (a README, a repository's state) before its first frame. It blocks only
+the plugin's own thread, and time blocked in `fs` does not count against the
+phase's wall-clock budget.
 
 ## 12. Sandbox
 
@@ -641,8 +644,12 @@ pub enum RuntimeError {
 | Plugin | Views | Demonstrates | Priority |
 |---|---|---|---|
 | `default-explorer` | `details` (table: name, size, `kind` labelled "Type", modified), `tree`, `icons` (grid) | The default experience, built only from the public API. `matches` returns 1 | Must |
-| `notes` | `cards`: Markdown files as cards (title, excerpt, tags from YAML front matter), grouped by tag | A scraper, custom primitives, custom actions, and automatic selection by `matches` | Must |
 | `timeline` | `months`: entries grouped by modified month, with a per-month density bar | Grouping without a scraper | Should |
+
+Specialised views (a project workspace, a bills ledger) are user plugins in the
+user plugin directory, written against the same API; the plugin development
+skill in `.kiro/skills/morph-plugin-development/` documents them as worked
+examples.
 
 Removing `default-explorer` must leave a working window that shows "No views
 available" in the view area (`view.md` §5.2). That is the proof that the
@@ -668,7 +675,7 @@ default explorer has no privileged path.
 | P-014 | Reload one plugin without restarting the app | Must |
 | P-015 | Reload a plugin automatically when its files change (development) | Should |
 | P-016 | Warn once per session for deprecated API functions | Should |
-| P-017 | Ship `default-explorer` and `notes` using only the public API | Must |
+| P-017 | Ship `default-explorer` using only the public API | Must |
 | P-018 | Ship `timeline` | Should |
 
 ## 19. Testing
@@ -695,7 +702,7 @@ default explorer has no privileged path.
 | P5 | `render`/`update`, definition → `ViewNode`, action routing | P4, `view-model` types (`view.md` §8) |
 | P6 | Scrapers | P5 |
 | P7 | `default-explorer` (Integration epic) | P5, view templates |
-| P8 | `notes` (Integration epic) | P6, view templates and primitives |
+| P8 | Removed: the `notes` plugin no longer ships | — |
 | P9 | `timeline` (Integration epic, Should) | P5 |
 
 ## 21. Decisions

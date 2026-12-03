@@ -30,6 +30,9 @@ ai-host.workspace = true
 async-trait.workspace = true
 iced.workspace = true
 image.workspace = true
+# The version and feature set iced already builds, so the sheet previews are
+# rasterised off the UI thread without compiling a second copy.
+resvg = { version = "0.45", default-features = false, features = ["text"] }
 anyhow.workspace = true
 dirs.workspace = true
 opener.workspace = true

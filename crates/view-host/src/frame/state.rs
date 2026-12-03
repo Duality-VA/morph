@@ -696,6 +696,8 @@ pub struct SettingsWindow {
     pub grab: Option<(i32, i32)>,
     /// The pointer's last position, so a drag knows where it was grabbed.
     pub pointer: (i32, i32),
+    /// Whether the Code editor menu is open.
+    pub editor_menu: bool,
 }
 
 /// A right-click menu: where it opened and what it is for.

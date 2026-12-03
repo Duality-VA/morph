@@ -766,14 +766,9 @@ fn grid_tile<'a, M: Clone + 'a>(
     let color = entry_icon_color(entry, ctx, selected);
     let content: Element<'a, M> = if let Some(custom) = entry.icon.as_ref() {
         view_icon_svg(ctx, custom, icon_size, color)
-    } else if icon.base == IconName::Image {
-        crate::template::thumbs::image_slot(
-            Some(&entry.id),
-            IconName::Image,
-            slot as u16,
-            ctx,
-            color,
-        )
+    } else if matches!(icon.base, IconName::Image | IconName::Spreadsheet) {
+        // Spreadsheets get the Shell's sheet preview in the same slot.
+        crate::template::thumbs::image_slot(Some(&entry.id), icon.base, slot as u16, ctx, color)
     } else {
         icon_svg(ctx, icon.base, icon_size, color)
     };
@@ -899,13 +894,20 @@ fn view_icon_svg<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     match icon {
         view_model::icon::ViewIcon::Host(name) => icon_svg(ctx, *name, size, color),
-        view_model::icon::ViewIcon::Asset { bytes, .. } => svg(
-            iced::widget::svg::Handle::from_memory(bytes.to_vec()),
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .style(move |_, _| SvgStyle { color: Some(color) })
-        .into(),
+        view_model::icon::ViewIcon::Asset { bytes, .. } => {
+            let widget = svg(iced::widget::svg::Handle::from_memory(bytes.to_vec()))
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size));
+            // A colourful plugin icon keeps its own colours; a monochrome
+            // one takes the tone like a host icon.
+            if icon.tinted() {
+                widget
+                    .style(move |_, _| SvgStyle { color: Some(color) })
+                    .into()
+            } else {
+                widget.into()
+            }
+        }
     }
 }
 

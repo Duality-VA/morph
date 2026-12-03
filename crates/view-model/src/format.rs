@@ -29,6 +29,11 @@ pub fn apply(format: &ColumnFormat, value: &CellValue<'_>, at: FormatTime<'_>) -
             CellValue::Number(number) => Formatted::Text(date(*number as i64, at.zone)),
             other => Formatted::Misfit(plain(other, at.zone)),
         },
+        ColumnFormat::Day => match value {
+            CellValue::Time(time) => Formatted::Text(day(*time, at.zone)),
+            CellValue::Number(number) => Formatted::Text(day(*number as i64, at.zone)),
+            other => Formatted::Misfit(plain(other, at.zone)),
+        },
         ColumnFormat::Relative => match value {
             CellValue::Time(time) => Formatted::Text(relative(*time, at.now_ms)),
             CellValue::Number(number) => Formatted::Text(relative(*number as i64, at.now_ms)),
@@ -82,12 +87,71 @@ pub fn number(value: f64, decimals: u8) -> Option<String> {
 }
 
 /// An amount with exactly two fraction digits and an optional code.
+///
+/// A currency with a well-known symbol is written the way its readers expect:
+/// `$1,234.50`, `€1,234.50`, and for `INR` the Indian grouping `₹1,11,176.00`.
+/// Any other code follows the amount: `1,234.50 CHF`.
 pub fn money(value: f64, currency: Option<Currency>) -> Option<String> {
     let text = scale(value, 2, true)?;
-    Some(match currency {
-        Some(currency) => format!("{text} {}", currency.as_str()),
-        None => text,
+    let Some(currency) = currency else {
+        return Some(text);
+    };
+    let Some(symbol) = currency_symbol(currency.as_str()) else {
+        return Some(format!("{text} {}", currency.as_str()));
+    };
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest.to_owned()),
+        None => ("", text),
+    };
+    let digits = if currency.as_str() == "INR" {
+        indian_grouping(&digits)
+    } else {
+        digits
+    };
+    Some(format!("{sign}{symbol}{digits}"))
+}
+
+/// The symbol written before an amount in a well-known currency.
+fn currency_symbol(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "USD" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "INR" => "₹",
+        "JPY" => "¥",
+        _ => return None,
     })
+}
+
+/// Regroups `1,234,567.00` as `12,34,567.00`: the last three digits, then pairs.
+fn indian_grouping(grouped: &str) -> String {
+    let (int, frac) = grouped
+        .split_once('.')
+        .map_or((grouped, None), |(int, frac)| (int, Some(frac)));
+    let digits: String = int.chars().filter(char::is_ascii_digit).collect();
+    let mut out = String::new();
+    if digits.len() <= 3 {
+        out.push_str(&digits);
+    } else {
+        let (head, tail) = digits.split_at(digits.len() - 3);
+        let lead = head.len() % 2;
+        if lead == 1 {
+            out.push_str(&head[..1]);
+        }
+        for pair in head.as_bytes()[lead..].chunks(2) {
+            if !out.is_empty() {
+                out.push(',');
+            }
+            out.push_str(std::str::from_utf8(pair).unwrap_or(""));
+        }
+        out.push(',');
+        out.push_str(tail);
+    }
+    if let Some(frac) = frac {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
 }
 
 /// A fraction shown as a percentage with at most one fraction digit.
@@ -127,7 +191,15 @@ pub fn parse_grouped(text: &str) -> Option<f64> {
     let text = text.strip_suffix('%').unwrap_or(text);
     let text = text.strip_suffix('+').unwrap_or(text);
     let token = text.split_whitespace().next()?;
-    let token = token.replace(',', "");
+    let (sign, token) = match token.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", token),
+    };
+    let token = ["$", "€", "£", "₹", "¥"]
+        .iter()
+        .find_map(|symbol| token.strip_prefix(symbol))
+        .unwrap_or(token);
+    let token = format!("{sign}{}", token.replace(',', ""));
     if token.is_empty() {
         return None;
     }
@@ -323,6 +395,18 @@ pub fn date(ms: i64, zone: &dyn ZoneOffsets) -> String {
     };
 
     format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}")
+}
+
+/// A calendar day in the zone, without the time: `4 Nov 2026`.
+pub fn day(ms: i64, zone: &dyn ZoneOffsets) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let offset_ms = i64::from(zone.offset_minutes_at(ms)) * 60_000;
+    let local = ms.saturating_add(offset_ms);
+    let (year, month, day) = civil_from_days(local.div_euclid(DAY_MS as i64));
+    let name = MONTHS[(month.clamp(1, 12) - 1) as usize];
+    format!("{day} {name} {year}")
 }
 
 /// Howard Hinnant's `civil_from_days`: proleptic Gregorian date from days since 1970-01-01.
