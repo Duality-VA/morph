@@ -31,7 +31,7 @@
 <!-- GitHub does not play committed MP4s inline in READMEs; this opens the repo's video player.
      Replace the href with your YouTube URL after uploading if you prefer. -->
 <a href="docs/media/morph-demo.mp4" title="Watch the Morph demo">
-  <img src="docs/media/morph-demo-poster.png" alt="Watch the Morph demo — Project view" width="100%" />
+  <img src="docs/media/morph-demo-poster-project.png" alt="Watch the Morph demo — Project view" width="100%" />
 </a>
 
 <p><sub><b>4:19</b> · Details, Project and Bills views · the assistant writes a view live</sub></p>
