@@ -12,8 +12,8 @@ use view_model::action::SessionId;
 use view_model::field::FieldRef;
 use view_model::format::FormatTime;
 use view_model::icon::IconName;
-use view_model::template::{CardImage, CardsSpec, ColumnSpec};
-use view_model::tokens::{ColorToken, TextSize, text_px};
+use view_model::template::{CardImage, CardSurface, CardsSpec, ColumnSpec, TitleAlign};
+use view_model::tokens::{ColorToken, TextSize, space_px, text_px};
 use view_model::value::FieldValue;
 
 use crate::template::band::{
@@ -25,6 +25,15 @@ use crate::template::store::StoreEntry;
 use crate::template::thumbs;
 use crate::template::widget::tone_color;
 use crate::template::{RenderCtx, TemplateConfig};
+
+/// The Iced alignment for a cards title.
+fn alignment_of(align: TitleAlign) -> Alignment {
+    match align {
+        TitleAlign::Start => Alignment::Start,
+        TitleAlign::Center => Alignment::Center,
+        TitleAlign::End => Alignment::End,
+    }
+}
 
 /// The lines a cards spec draws, for the card size.
 #[must_use]
@@ -44,7 +53,7 @@ pub fn size_of(
 ) -> Option<(u32, u32)> {
     config
         .cards
-        .map(|cards| card_px(cards.tile, density, lines_of(cards)))
+        .map(|cards| card_px(cards.tile, density, lines_of(cards), cards.gap))
 }
 
 /// A column that formats one card value like a table cell.
@@ -194,7 +203,7 @@ pub fn card<'a, M: Clone + 'a>(
     } else {
         col(ctx, ColorToken::TextMuted)
     };
-    let (width, height) = card_px(spec.tile, ctx.density, lines_of(spec));
+    let (width, height) = card_px(spec.tile, ctx.density, lines_of(spec), spec.gap);
     let line_height = card_line_px(ctx.density);
     let badge = badge_of(entry, spec, at);
 
@@ -241,16 +250,27 @@ pub fn card<'a, M: Clone + 'a>(
     )
     .font(crate::frame::ui::BOLD);
     // Without an image slot the badge sits on the title line.
+    let title_alignment = alignment_of(spec.title_align);
     let title_line: Element<'a, M> = match (&badge, spec.image.is_some()) {
         (Some(badge), false) => row![
-            container(title).width(Length::Fill),
+            container(title)
+                .width(Length::Fill)
+                .align_x(title_alignment),
             badge_view(badge, ctx, text_color)
         ]
         .align_y(Alignment::Center)
         .spacing(4)
         .into(),
-        _ => title.into(),
+        _ => container(title)
+            .width(Length::Fill)
+            .align_x(title_alignment)
+            .into(),
     };
+    if spec.image.is_some() {
+        if let Some(gap) = spec.gap {
+            parts.push(Space::new().height(f32::from(space_px(gap))).into());
+        }
+    }
     parts.push(line(CARD_TITLE_PX, title_line));
     if spec.subtitle.is_some() {
         let value = subtitle_text(entry, spec, at).unwrap_or_default();
@@ -270,6 +290,7 @@ pub fn card<'a, M: Clone + 'a>(
     let accent = col(ctx, ColorToken::Accent);
     let surface = col(ctx, ColorToken::SurfaceAlt);
     let border = col(ctx, ColorToken::Border);
+    let plain = spec.surface == CardSurface::Plain;
     // The outer box is exactly the tile the band layout reserves; the visible
     // card sits inside it with a 2 px margin, so neighbours do not touch.
     container(
@@ -284,14 +305,18 @@ pub fn card<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .clip(true)
         .style(move |_| container::Style {
-            background: Some(Background::Color(if selected {
-                selection
+            background: if plain && !selected {
+                None
             } else {
-                surface
-            })),
+                Some(Background::Color(if selected { selection } else { surface }))
+            },
             border: Border {
                 color: if focused { accent } else { border },
-                width: 1.0,
+                width: if plain && !focused && !selected {
+                    0.0
+                } else {
+                    1.0
+                },
                 radius: 6.0.into(),
             },
             ..container::Style::default()

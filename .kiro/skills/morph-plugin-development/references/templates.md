@@ -198,7 +198,7 @@ ui.grid { title = "name", subtitle = "fields.excerpt", badges = "fields.tags", t
 - `title` (default `name`; a tile without a title value shows the name),
   `subtitle`, `badges` (a list field) are field references; an invalid one
   rejects.
-- `tile`: `sm`, `md` (default), `lg`. Another value rejects.
+- `tile`: `sm`, `md` (default), `lg` or `xl`. Another value rejects.
 - Image files and spreadsheets show a thumbnail instead of the icon.
 
 ## Cards
@@ -208,7 +208,10 @@ ui.cards {
     title = "fields.vendor",                 -- default "name"
     subtitle = "fields.invoice",
     image = "entry",                         -- or "fields.<file field>"
-    tile = "lg",                             -- sm | md | lg
+    tile = "lg",                             -- sm | md | lg | xl
+    title_align = "center",                  -- start (default) | center | end
+    surface = "plain",                       -- card (default) | plain
+    gap = "sm",                              -- xs | sm | md | lg | xl, image-to-title space
     badge = { field = "fields.status", rules = STATUS_RULES },   -- or "fields.status"
     fields = {                               -- up to 6 "label  value" lines
         { field = "fields.total", label = "Amount", format = "money", currency = "INR" },
@@ -221,6 +224,14 @@ ui.cards {
 
 - A card draws, top to bottom: the image slot with the badge over its top-right
   corner, the title, the subtitle and one line per field.
+- `title_align` centres or end-aligns the title line; the default is `start`.
+- `surface = "plain"` removes the card's background and border, leaving the
+  content on the view surface. Selection and focus feedback still draw. The
+  default `card` keeps the raised surface.
+- `tile = "xl"` gives the largest cards (440 px wide, 192 px image slot at
+  comfortable density); `lg` is 320 px with a 128 px slot.
+- `gap` puts a space token between the image slot and the title, and grows the
+  card so the title is not clipped.
 - `image = "entry"` draws the entry itself through the thumbnail path: images
   (PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, SVG) and spreadsheets. For `xlsx`,
   `xlsm`, `xlsb`, `xls`, `ods`, `csv` and `tsv` the host draws a preview page of

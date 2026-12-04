@@ -330,7 +330,7 @@ mod tests {
             assert_eq!(plain.tile_size, None);
             assert_eq!(plain.tile_px, None);
 
-            for tile in [TileSize::Sm, TileSize::Md, TileSize::Lg] {
+            for tile in [TileSize::Sm, TileSize::Md, TileSize::Lg, TileSize::Xl] {
                 let metrics = TemplateMetrics::new(density, Some(tile));
                 assert_eq!(metrics.tile_size, Some(tile));
                 assert_eq!(metrics.tile_px, Some(band::tile_px(tile, density)));

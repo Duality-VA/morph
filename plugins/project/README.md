@@ -11,7 +11,9 @@ The card shows the project name and README tagline, the git branch with the last
 commit and its age, one line saying whether the working tree is clean, the
 **Tracked** and **Untracked** changes in separate scrollable lists (Untracked is
 left out when empty), a short **About** from the README, and an **Open project**
-button that opens the folder in your code editor.
+button that opens the folder in your code editor. The About text prefers the first
+paragraph under an **Overview** or **Introduction** heading, falling back to the
+first prose paragraph, so a decorative README header does not leak into the card.
 
 `matches` scores 70 for a folder with a project marker such as `Cargo.toml`,
 `package.json`, `Makefile` or `flake.nix`, so it is chosen automatically.

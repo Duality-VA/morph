@@ -11,8 +11,8 @@ use view_model::node::{
     Align, ButtonStyle, ImageNode, ImageSize, Layout, ScrollDirection, SelectOption, ViewNode,
 };
 use view_model::template::{
-    CardBadge, CardField, CardImage, CardsSpec, ColumnAlign, ColumnSpec, FolderCell, GridSpec,
-    Group, RowAction, RowButton, SortDir, SortSpec, TableSpec, TileSize,
+    CardBadge, CardField, CardImage, CardSurface, CardsSpec, ColumnAlign, ColumnSpec, FolderCell,
+    GridSpec, Group, RowAction, RowButton, SortDir, SortSpec, TableSpec, TileSize, TitleAlign,
 };
 use view_model::tokens::{Space, SurfaceTone, TextSize, Tone, Weight};
 
@@ -1308,11 +1308,50 @@ impl Walker {
         let fields = self.card_fields(table, path)?;
         let badge = self.card_badge(table, path)?;
         let image = self.card_image(table, path)?;
-        let tile =
-            match template_props::token(self, table, path, "tile", "tile", &["sm", "md", "lg"])? {
-                Some(name) => TileSize::from_name(&name).unwrap_or(TileSize::Md),
-                None => TileSize::Md,
-            };
+        let tile = match template_props::token(
+            self,
+            table,
+            path,
+            "tile",
+            "tile",
+            &["sm", "md", "lg", "xl"],
+        )? {
+            Some(name) => TileSize::from_name(&name).unwrap_or(TileSize::Md),
+            None => TileSize::Md,
+        };
+        let title_align = match template_props::token(
+            self,
+            table,
+            path,
+            "title_align",
+            "title_align",
+            &["start", "center", "end"],
+        )? {
+            Some(name) => TitleAlign::from_name(&name).unwrap_or_default(),
+            None => TitleAlign::default(),
+        };
+        let surface = match template_props::token(
+            self,
+            table,
+            path,
+            "surface",
+            "surface",
+            &["card", "plain"],
+        )? {
+            Some(name) => CardSurface::from_name(&name).unwrap_or_default(),
+            None => CardSurface::default(),
+        };
+        let gap = match template_props::token(
+            self,
+            table,
+            path,
+            "gap",
+            "gap",
+            &["xs", "sm", "md", "lg", "xl"],
+        )? {
+            Some(name) => Space::from_name(&name),
+            None => None,
+        };
         let groups = self.groups(table, path)?;
         let mut group_by = template_props::group_by(self, table, path)?;
         if groups.is_some() && group_by.is_some() {
@@ -1326,6 +1365,9 @@ impl Walker {
             badge,
             image,
             tile,
+            title_align,
+            surface,
+            gap,
             sort: self.sort(table, path)?,
             group_by,
             groups,

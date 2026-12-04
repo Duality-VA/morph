@@ -363,6 +363,9 @@ pub fn reduce(state: &mut FrameState, message: FrameMessage) -> Vec<Effect> {
             state.diagnostics.open = false;
             Vec::new()
         }
+        FrameMessage::ClearDiagnostics => {
+            vec![Effect::Request(HostRequest::ClearDiagnostics)]
+        }
         FrameMessage::RetryPlugin(plugin) => {
             vec![Effect::Request(HostRequest::RetryPlugin(plugin))]
         }

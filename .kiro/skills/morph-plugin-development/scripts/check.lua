@@ -83,6 +83,8 @@ local RADIUS = set({ "none", "sm", "md" })
 local BUTTON_STYLE = set({ "primary", "secondary", "ghost" })
 local DIRECTION = set({ "vertical", "horizontal" })
 local SML = set({ "sm", "md", "lg" })
+local SMLXL = set({ "sm", "md", "lg", "xl" })
+local SPACE = set({ "xs", "sm", "md", "lg", "xl" })
 local ICONS = set({
     "folder", "folder-open", "file", "link", "image", "video", "audio", "archive", "code",
     "document", "spreadsheet", "presentation", "pdf", "note", "text", "drive", "removable",
@@ -110,7 +112,7 @@ local PROPS = {
     table = { "columns", "sort", "groups", "group_by", "summary", "folders_first", "icon" },
     tree = { "columns", "sort", "groups", "summary", "folders_first", "icon" },
     grid = { "title", "subtitle", "badges", "tile", "sort", "groups", "group_by", "summary", "folders_first" },
-    cards = { "title", "subtitle", "fields", "badge", "image", "tile", "sort", "group_by", "groups", "summary", "folders_first" },
+    cards = { "title", "subtitle", "fields", "badge", "image", "tile", "title_align", "surface", "gap", "sort", "group_by", "groups", "summary", "folders_first" },
     image = { "entry", "size", "width", "height" },
 }
 PROPS.row = PROPS.column
@@ -222,12 +224,19 @@ local function check_definition(root, where)
             for _, key in ipairs({ "title", "subtitle", "badges" }) do
                 if node[key] ~= nil and not field_ref_ok(node[key]) then err(path .. ": `" .. key .. "` is not a field reference") end
             end
-            token(node, path, "tile", SML, "TileSize", true)
+            token(node, path, "tile", SMLXL, "TileSize", true)
         else
             if node.fields ~= nil and type(node.fields) == "table" and #node.fields > 6 then
                 warn(path .. ": cards show at most 6 fields")
             end
-            if node.tile ~= nil and not SML[node.tile] then warn(path .. ": `tile` must be sm, md or lg (ignored)") end
+            if node.tile ~= nil and not SMLXL[node.tile] then warn(path .. ": `tile` must be sm, md, lg or xl (ignored)") end
+            if node.title_align ~= nil and node.title_align ~= "start" and node.title_align ~= "center" and node.title_align ~= "end" then
+                warn(path .. ": `title_align` must be start, center or end (ignored)")
+            end
+            if node.surface ~= nil and node.surface ~= "card" and node.surface ~= "plain" then
+                warn(path .. ": `surface` must be card or plain (ignored)")
+            end
+            token(node, path, "gap", SPACE, "Space", false)
         end
         if node.sort ~= nil then
             if type(node.sort) ~= "table" or not field_ref_ok(node.sort.by) then

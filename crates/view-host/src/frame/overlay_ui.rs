@@ -453,6 +453,14 @@ pub(crate) fn drawer_layer<'a>(
             .font(BOLD)
             .color(col(palette, ColorToken::Text)),
         Space::new().width(Length::Fill),
+        button(
+            text("Clear")
+                .size(px(state, TextSize::Xs))
+                .color(col(palette, ColorToken::Text)),
+        )
+        .padding(Padding::from([1.0, space(SpaceToken::Xs)]))
+        .style(theme::toolbar_button(palette, false))
+        .on_press(FrameMessage::ClearDiagnostics),
         button(icon_element(
             assets,
             view_model::icon::IconName::Close,

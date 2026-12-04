@@ -381,6 +381,7 @@ fn handle_request(state: &mut AppState, request: HostRequest) -> Vec<Command> {
         HostRequest::RetryPlugin(plugin) => diagnostics::retry_plugin(state, &plugin),
         HostRequest::UseDefaultExplorer => diagnostics::use_default_explorer(state),
         HostRequest::OpenDiagnostics => diagnostics::open(state),
+        HostRequest::ClearDiagnostics => diagnostics::clear(state),
         HostRequest::OpenPluginDirectory => opener::open_plugin_directory(state),
     }
 }

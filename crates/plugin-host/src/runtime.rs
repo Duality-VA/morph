@@ -1452,6 +1452,18 @@ impl Runtime {
             .runtime_snapshot()
     }
 
+    /// Forgets every recorded diagnostic, plugin and runtime.
+    ///
+    /// The Shell uses this for the Diagnostics drawer's Clear button. Plugins
+    /// stay registered and new diagnostics are recorded as usual afterwards.
+    pub fn clear_diagnostics(&self) {
+        self.shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear_all();
+    }
+
     /// Worker threads not yet joined, including retired generations.
     pub fn live_workers(&self) -> usize {
         let active = self

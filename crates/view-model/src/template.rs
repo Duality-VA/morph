@@ -419,6 +419,12 @@ pub struct CardsSpec {
     pub image: Option<CardImage>,
     /// The card size.
     pub tile: TileSize,
+    /// How the title line is aligned.
+    pub title_align: TitleAlign,
+    /// The card's surface.
+    pub surface: CardSurface,
+    /// Optional gap between the image and the title.
+    pub gap: Option<crate::tokens::Space>,
     /// The initial sort.
     pub sort: Option<SortSpec>,
     /// A host-built grouping.
@@ -440,6 +446,9 @@ impl Default for CardsSpec {
             badge: None,
             image: None,
             tile: TileSize::Md,
+            title_align: TitleAlign::Start,
+            surface: CardSurface::Card,
+            gap: None,
             sort: None,
             group_by: None,
             groups: None,
@@ -565,11 +574,13 @@ pub enum TileSize {
     Md,
     /// Large tiles.
     Lg,
+    /// Extra-large tiles.
+    Xl,
 }
 
 impl TileSize {
     /// Every tile size.
-    pub const ALL: [Self; 3] = [Self::Sm, Self::Md, Self::Lg];
+    pub const ALL: [Self; 4] = [Self::Sm, Self::Md, Self::Lg, Self::Xl];
 
     /// The size's Lua spelling.
     pub const fn as_str(self) -> &'static str {
@@ -577,6 +588,7 @@ impl TileSize {
             Self::Sm => "sm",
             Self::Md => "md",
             Self::Lg => "lg",
+            Self::Xl => "xl",
         }
     }
 
@@ -586,6 +598,75 @@ impl TileSize {
             "sm" => Some(Self::Sm),
             "md" => Some(Self::Md),
             "lg" => Some(Self::Lg),
+            "xl" => Some(Self::Xl),
+            _ => None,
+        }
+    }
+}
+
+/// How a cards template aligns its title line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TitleAlign {
+    /// Align to the start (the default, as before).
+    #[default]
+    Start,
+    /// Centre the title.
+    Center,
+    /// Align to the end.
+    End,
+}
+
+impl TitleAlign {
+    /// Every alignment.
+    pub const ALL: [Self; 3] = [Self::Start, Self::Center, Self::End];
+
+    /// The alignment's Lua spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Center => "center",
+            Self::End => "end",
+        }
+    }
+
+    /// Parses the alignment's Lua spelling.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "start" => Some(Self::Start),
+            "center" => Some(Self::Center),
+            "end" => Some(Self::End),
+            _ => None,
+        }
+    }
+}
+
+/// The surface a cards template draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CardSurface {
+    /// The raised card surface with a border (the default, as before).
+    #[default]
+    Card,
+    /// No background or border; only the content and selection feedback.
+    Plain,
+}
+
+impl CardSurface {
+    /// Every surface.
+    pub const ALL: [Self; 2] = [Self::Card, Self::Plain];
+
+    /// The surface's Lua spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Card => "card",
+            Self::Plain => "plain",
+        }
+    }
+
+    /// Parses the surface's Lua spelling.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "card" => Some(Self::Card),
+            "plain" => Some(Self::Plain),
             _ => None,
         }
     }
@@ -637,6 +718,12 @@ mod tests {
         }
         for value in TileSize::ALL {
             assert_eq!(TileSize::from_name(value.as_str()), Some(value));
+        }
+        for value in TitleAlign::ALL {
+            assert_eq!(TitleAlign::from_name(value.as_str()), Some(value));
+        }
+        for value in CardSurface::ALL {
+            assert_eq!(CardSurface::from_name(value.as_str()), Some(value));
         }
     }
 

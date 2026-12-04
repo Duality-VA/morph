@@ -158,6 +158,8 @@ pub enum FrameMessage {
     OpenDiagnostics,
     /// Close the diagnostics panel.
     CloseDiagnostics,
+    /// Forget every recorded diagnostic.
+    ClearDiagnostics,
     /// Retry a plugin from the diagnostics drawer.
     RetryPlugin(PluginRef),
     /// Clear the filter without moving focus.
@@ -250,6 +252,8 @@ pub enum HostRequest {
     CancelOperation,
     /// Open diagnostics.
     OpenDiagnostics,
+    /// Forget every recorded diagnostic.
+    ClearDiagnostics,
     /// Create a folder with this name.
     CreateFolder {
         /// The trimmed name.

@@ -697,6 +697,7 @@ fn card_image_px(tile: TileSize) -> u16 {
         TileSize::Sm => 64,
         TileSize::Md => 96,
         TileSize::Lg => 128,
+        TileSize::Xl => 192,
     }
 }
 

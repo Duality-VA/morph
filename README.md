@@ -1,6 +1,42 @@
-# Morph — A Plugin-Driven File Explorer
+<div align="center">
 
-> The file explorer where every view is a plugin — including the default one.
+<img src="docs/media/morph-banner.svg" alt="Morph — a plugin-first file explorer" width="100%" />
+
+<p>
+  <b>Morph</b> is a native file explorer where the view layer is programmable. A codebase becomes a project dashboard, a stack of bills becomes a ledger, and the assistant can write a new view for the folder you are in.
+</p>
+
+<p>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.97.1%2B-CE422B?style=for-the-badge&logo=rust&logoColor=white" />
+  <img alt="Iced" src="https://img.shields.io/badge/Iced-0.14.0-1e1e2e?style=for-the-badge&logo=iced&logoColor=white" />
+  <img alt="Lua" src="https://img.shields.io/badge/Lua-5.4-2C2D72?style=for-the-badge&logo=lua&logoColor=white" />
+  <img alt="Platform" src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-0ea5e9?style=for-the-badge" />
+  <img alt="License" src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" />
+  <img alt="Plugin API" src="https://img.shields.io/badge/Plugin%20API-v1-8b5cf6?style=for-the-badge" />
+  <img alt="Kiroween 2026" src="https://img.shields.io/badge/Kiroween-2026-f59e0b?style=for-the-badge" />
+</p>
+
+<p>
+  <a href="docs/media/morph-demo.mp4"><b>Watch the demo</b></a>
+  &nbsp;·&nbsp;
+  <a href="#getting-started"><b>Quick start</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/specs/plugin.md"><b>Plugin API</b></a>
+  &nbsp;·&nbsp;
+  <a href=".kiro/skills/morph-plugin-development/SKILL.md"><b>Build a view</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Duality-VA/morph/issues"><b>Issues</b></a>
+</p>
+
+<!-- GitHub does not play committed MP4s inline in READMEs; this opens the repo's video player.
+     Replace the href with your YouTube URL after uploading if you prefer. -->
+<a href="docs/media/morph-demo.mp4" title="Watch the Morph demo">
+  <img src="docs/media/morph-demo-poster.png" alt="Watch the Morph demo — Bills view" width="100%" />
+</a>
+
+<p><sub><b>2:47</b> · Details, Project and Bills views · the assistant writes a view live</sub></p>
+
+</div>
 
 ---
 

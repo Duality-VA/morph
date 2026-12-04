@@ -98,3 +98,10 @@ example does). The cache is keyed per view, so each view scrapes once.
   then `icon = "fields.icon"` on the table or tree (see the Project example).
 - **Folder summaries:** `wants` returns true for `kind == "dir"`, and `run` uses
   `fs.count` or `fs.find` on `entry.id`.
+- **Cover or icon candidates:** do not hard-code one filename. In a folder
+  scraper, loop over a short list of patterns — `poster.*`, `cover.*`,
+  `icon.*`, `*.ico` — with `fs.find(entry.id, pattern,
+  { max_depth = 1, limit = 1 })`, take the first hit and return its id as a
+  `file` field. Fall back to the largest shallow image. Return `nil` when
+  nothing matches. The host has no PE/exe icon reader, so do not parse
+  executable bytes; only real image files can become covers.

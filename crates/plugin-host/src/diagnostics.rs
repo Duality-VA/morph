@@ -247,6 +247,14 @@ impl DiagnosticStore {
         self.per_plugin.remove(plugin);
     }
 
+    /// Forgets every recorded diagnostic, without dropping registrations.
+    pub(crate) fn clear_all(&mut self) {
+        for ring in self.per_plugin.values_mut() {
+            ring.items.clear();
+        }
+        self.runtime.items.clear();
+    }
+
     pub(crate) fn record_runtime(&mut self, diagnostic: Diagnostic) {
         self.runtime.push(diagnostic);
     }
@@ -267,6 +275,18 @@ mod tests {
 
     fn diagnostic(index: usize) -> Diagnostic {
         Diagnostic::runtime(Severity::Info, format!("event {index}"))
+    }
+
+    #[test]
+    fn clear_all_empties_every_ring() {
+        let mut store = DiagnosticStore::new();
+        let plugin = PluginId::parse("p").expect("id");
+        store.register(&plugin);
+        store.record(&plugin, diagnostic(0));
+        store.record_runtime(diagnostic(1));
+        store.clear_all();
+        assert!(store.snapshot(&plugin).expect("plugin").is_empty());
+        assert!(store.runtime_snapshot().is_empty());
     }
 
     #[test]

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-label="Morph — a file explorer where every view is a plugin">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090d13"/>
+      <stop offset="0.55" stop-color="#0e1520"/>
+      <stop offset="1" stop-color="#141d29"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8b5cf6"/>
+      <stop offset="0.5" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2533"/>
+      <stop offset="1" stop-color="#111822"/>
+    </linearGradient>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M36 0H0V36" fill="none" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>
+    </pattern>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+
+  <rect width="1280" height="340" fill="url(#bg)"/>
+  <rect width="1280" height="340" fill="url(#grid)"/>
+  <circle cx="1080" cy="30" r="230" fill="#8b5cf6" opacity="0.10" filter="url(#soft)"/>
+  <circle cx="150" cy="360" r="250" fill="#22d3ee" opacity="0.07" filter="url(#soft)"/>
+
+  <g transform="translate(816 58)">
+    <rect x="0" y="0" width="392" height="226" rx="14" fill="url(#panel)" stroke="#ffffff" stroke-opacity="0.10"/>
+    <rect x="0" y="0" width="392" height="28" rx="14" fill="#ffffff" fill-opacity="0.035"/>
+    <circle cx="18" cy="14" r="3.2" fill="#f87171"/>
+    <circle cx="30" cy="14" r="3.2" fill="#fbbf24"/>
+    <circle cx="42" cy="14" r="3.2" fill="#34d399"/>
+
+    <rect x="16" y="44" width="96" height="8" rx="4" fill="#ffffff" fill-opacity="0.18"/>
+    <rect x="16" y="64" width="76" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.11"/>
+    <rect x="26" y="82" width="82" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.11"/>
+    <rect x="26" y="100" width="64" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.11"/>
+    <rect x="16" y="118" width="88" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.11"/>
+
+    <rect x="128" y="44" width="112" height="72" rx="8" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.08"/>
+    <rect x="140" y="56" width="52" height="7" rx="3.5" fill="#22d3ee" fill-opacity="0.75"/>
+    <rect x="140" y="72" width="84" height="6" rx="3" fill="#ffffff" fill-opacity="0.13"/>
+    <rect x="140" y="86" width="66" height="6" rx="3" fill="#ffffff" fill-opacity="0.13"/>
+    <rect x="140" y="100" width="74" height="6" rx="3" fill="#ffffff" fill-opacity="0.13"/>
+
+    <rect x="250" y="44" width="112" height="72" rx="8" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.08"/>
+    <rect x="262" y="56" width="60" height="7" rx="3.5" fill="#8b5cf6" fill-opacity="0.85"/>
+    <rect x="262" y="72" width="82" height="6" rx="3" fill="#ffffff" fill-opacity="0.13"/>
+    <rect x="262" y="86" width="58" height="6" rx="3" fill="#ffffff" fill-opacity="0.13"/>
+    <rect x="262" y="100" width="70" height="6" rx="3" fill="#ffffff" fill-opacity="0.13"/>
+
+    <rect x="128" y="128" width="234" height="76" rx="8" fill="#ffffff" fill-opacity="0.045" stroke="#ffffff" stroke-opacity="0.07"/>
+    <circle cx="156" cy="166" r="12" fill="#34d399" fill-opacity="0.25"/>
+    <rect x="178" y="152" width="86" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.18"/>
+    <rect x="178" y="168" width="132" height="6" rx="3" fill="#ffffff" fill-opacity="0.12"/>
+    <rect x="178" y="182" width="104" height="6" rx="3" fill="#ffffff" fill-opacity="0.12"/>
+  </g>
+
+  <text x="88" y="112" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="4" fill="#22d3ee">PLUGIN-FIRST FILE EXPLORER</text>
+  <text x="84" y="214" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="104" font-weight="800" letter-spacing="-2" fill="#f8fafc">Morph</text>
+  <text x="88" y="254" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="22" fill="#94a3b8">Every folder has a shape. Morph lets the folder choose its view.</text>
+  <rect x="88" y="282" width="300" height="4" rx="2" fill="url(#accent)"/>
+  <text x="88" y="314" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="16" fill="#64748b">Rust core · Iced UI · Lua plugin views</text>
+</svg>

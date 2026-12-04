@@ -1171,6 +1171,36 @@ fn cards_read_their_fields_badge_and_image() {
 }
 
 #[test]
+fn cards_read_title_alignment_surface_and_extra_large_tile() {
+    let cards = table("cards")
+        .with("title_align", OwnedSource::string("center"))
+        .with("surface", OwnedSource::string("plain"))
+        .with("tile", OwnedSource::string("xl"));
+    let converted = convert(&cards).expect("cards");
+    let ViewNode::Cards(spec) = converted.node else {
+        panic!("cards");
+    };
+    assert_eq!(spec.title_align, view_model::template::TitleAlign::Center);
+    assert_eq!(spec.surface, view_model::template::CardSurface::Plain);
+    assert_eq!(spec.tile, view_model::template::TileSize::Xl);
+}
+
+#[test]
+fn cards_reject_an_unknown_title_alignment_and_surface() {
+    let cards = table("cards")
+        .with("title_align", OwnedSource::string("middle"))
+        .with("surface", OwnedSource::string("ghost"));
+    let converted = convert(&cards).expect("cards");
+    let ViewNode::Cards(spec) = converted.node else {
+        panic!("cards");
+    };
+    assert_eq!(spec.title_align, view_model::template::TitleAlign::Start);
+    assert_eq!(spec.surface, view_model::template::CardSurface::Card);
+    assert!(converted.warnings.iter().any(|warning| warning.reason
+        == super::elements::WarningReason::InvalidToken));
+}
+
+#[test]
 fn image_reads_entry_size_and_layout_props() {
     let definition = table("image")
         .with("entry", string("e1"))

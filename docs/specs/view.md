@@ -220,8 +220,10 @@ shown` when more exist; messages longer than 1,000 characters are cut for
 layout, with the full text kept in the row. Rows show plugin, view, phase,
 message, and time, newest first, with ties broken by later arrival first. Above
 the rows sits one `Retry <plugin>` button per distinct plugin, in the order of
-each plugin's newest row; the buttons reload the plugin (`plugin.md` §13). With
-no rows the drawer says `No diagnostics`.
+each plugin's newest row; the buttons reload the plugin (`plugin.md` §13). A
+**Clear** button forgets every recorded diagnostic and leaves the drawer open;
+new diagnostics are recorded normally afterwards. With no rows the drawer says
+`No diagnostics`.
 
 ### 4.5 File operations in the frame
 
@@ -667,10 +669,24 @@ ui.grid {
 - Tiles show the entry icon, the title, and optional subtitle and badges. A tile
   whose `title` field has no value yet shows the entry's display name.
 - Tile width × height is fixed by the tile size and the density:
-  `sm` 112×88 (compact) / 120×104 (comfortable), `md` 152×120 / 160×140, and
-  `lg` 208×168 / 220×192.
+  `sm` 112×88 (compact) / 120×104 (comfortable), `md` 152×120 / 160×140,
+  `lg` 208×168 / 220×192, and `xl` 280×224 / 300×248.
 - A grid Group_Header is drawn at the row height and each group starts on a new
   tile row below its header.
+
+**Cards.** A cards template takes `title`, `subtitle`, `fields`, `badge`,
+`image`, `sort`, `group_by`, `groups`, `summary` and `folders_first`, plus three
+layout properties:
+
+- `tile`: `sm`, `md` (default), `lg` or `xl`. Card widths are 200, 260, 320 and
+  440 logical pixels at comfortable density (184, 240, 296 and 400 at compact)
+  and the image slot is 64, 96, 128 or 192 pixels.
+- `title_align`: `start` (default), `center` or `end` for the title line.
+- `surface`: `card` (default) draws a raised background and border; `plain`
+  draws neither. A plain card keeps selection and focus feedback.
+- `gap`: an optional space token (`xs`, `sm`, `md`, `lg`, `xl`) inserted between
+  the image slot and the title; the card grows by that amount.
+
 - **Sheet previews.** For `xlsx xlsm xlsb xls ods csv tsv` files the Shell
   draws the first non-empty rows (at most 12) and columns (at most 4) of the
   first sheet as a small page, read through the same bounded Reader as

@@ -78,3 +78,12 @@ A folder's cache key is its modified time and size. Adding, removing or
 renaming a direct child changes that time; editing a file in place does not.
 A scraper whose output depends on deeper levels, or on file contents in place,
 must raise `scrape.version` (or the user's Refresh re-lists the folder).
+
+To find a cover or icon without assuming one filename, loop over a few shallow
+candidates: `poster.*`, `cover.*`, `icon.*`, `*.ico`. Use
+`fs.find(entry.id, pattern, { max_depth = 1, limit = 1 })`, take the first hit
+and return its id as a `file` field for `ui.cards { image = "fields.<name>" }`.
+Fall back to the largest shallow image and return `nil` when nothing matches.
+Keep the loop bounded. The host has no PE/exe icon reader: do not parse
+executable bytes looking for an embedded icon; only real image files can be
+used as covers.

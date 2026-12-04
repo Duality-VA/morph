@@ -58,6 +58,14 @@ pub fn open(state: &mut AppState) -> Vec<Command> {
     commands
 }
 
+/// Forgets every recorded diagnostic and refreshes the open drawer.
+pub fn clear(state: &mut AppState) -> Vec<Command> {
+    if let Some(plugin) = state.plugin.as_ref() {
+        plugin.clear_diagnostics();
+    }
+    refresh(state)
+}
+
 /// Retries one plugin by its opaque id (Requirement 12.6).
 pub fn retry_plugin(state: &mut AppState, plugin_ref: &PluginRef) -> Vec<Command> {
     let Some(plugin) = state.plugin.as_mut() else {

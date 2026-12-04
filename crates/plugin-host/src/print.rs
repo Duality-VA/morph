@@ -12,8 +12,8 @@ use view_model::layout::{Length, MaxWidth, Sizing};
 use view_model::node::{Align, SelectOption, ViewNode};
 use view_model::rules::{CellRule, Condition, Literal, RuleEffect, RuleTest};
 use view_model::template::{
-    CardBadge, CardField, CardImage, CardsSpec, ColumnFormat, ColumnSpec, GridSpec, Group, GroupBy,
-    SortSpec, SummaryItem, TableSpec,
+    CardBadge, CardField, CardImage, CardsSpec, ColumnFormat, ColumnSpec, GridSpec, Group,
+    GroupBy, SortSpec, SummaryItem, TableSpec,
 };
 use view_model::tokens::Space;
 
@@ -347,7 +347,12 @@ fn cards_spec_source(spec: &CardsSpec) -> OwnedSource {
         .with("type", OwnedSource::string("cards"))
         .with("title", OwnedSource::string(&field_text(&spec.title)))
         .with("tile", OwnedSource::string(spec.tile.as_str()))
+        .with("title_align", OwnedSource::string(spec.title_align.as_str()))
+        .with("surface", OwnedSource::string(spec.surface.as_str()))
         .with("folders_first", OwnedSource::boolean(spec.folders_first));
+    if let Some(gap) = spec.gap {
+        table = table.with("gap", OwnedSource::string(gap.as_str()));
+    }
     if let Some(field) = &spec.subtitle {
         table = table.with("subtitle", OwnedSource::string(&field_text(field)));
     }

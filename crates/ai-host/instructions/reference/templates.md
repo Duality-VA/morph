@@ -314,12 +314,19 @@ ui.cards {
             rules = { { equals = true, text = "Paid", tone = "success" } } },
   image = "entry",
   tile = "md",
+  title_align = "center",
+  surface = "plain",
+  gap = "sm",
   sort = { by = "fields.due", dir = "asc" },
 }
 ```
 
-`tile` is `sm`, `md` or `lg`. A card field may carry `format` and `rules`, but
-not a `computed.<key>` reference. `badge` also accepts a plain field string.
+`tile` is `sm`, `md`, `lg` or `xl` (`xl` gives the largest cards). `title_align`
+is `start` (default), `center` or `end`. `surface` is `card` (default) or
+`plain`; plain removes the background and border while keeping selection
+feedback. `gap` (`xs`, `sm`, `md`, `lg`, `xl`) adds space between the poster and
+the title. A card field may carry `format` and `rules`, but not a
+`computed.<key>` reference. `badge` also accepts a plain field string.
 `image = "entry"` draws the entry icon until thumbnails arrive.
 
 <!-- limit: view.card_fields -->6

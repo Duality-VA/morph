@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use view_model::template::TileSize;
-use view_model::tokens::Density;
+use view_model::tokens::{Density, Space, space_px};
 
 use view_model::action::SessionId;
 
@@ -373,6 +373,8 @@ pub fn tile_px(size: TileSize, density: Density) -> (u32, u32) {
         TileSize::Md => (160, 140),
         TileSize::Lg if compact => (208, 168),
         TileSize::Lg => (220, 192),
+        TileSize::Xl if compact => (280, 224),
+        TileSize::Xl => (300, 248),
     }
 }
 
@@ -393,6 +395,7 @@ pub const fn card_image_px(size: TileSize) -> u32 {
         TileSize::Sm => 64,
         TileSize::Md => 96,
         TileSize::Lg => 128,
+        TileSize::Xl => 192,
     }
 }
 
@@ -414,7 +417,12 @@ pub const CARD_PADDING_PX: u32 = 8;
 ///
 /// Every card of one template has this size, so the grid's band layout
 /// virtualises cards unchanged.
-pub fn card_px(size: TileSize, density: Density, lines: CardLines) -> (u32, u32) {
+pub fn card_px(
+    size: TileSize,
+    density: Density,
+    lines: CardLines,
+    gap: Option<Space>,
+) -> (u32, u32) {
     let compact = density == Density::Compact;
     let width = match size {
         TileSize::Sm if compact => 184,
@@ -423,11 +431,16 @@ pub fn card_px(size: TileSize, density: Density, lines: CardLines) -> (u32, u32)
         TileSize::Md => 260,
         TileSize::Lg if compact => 296,
         TileSize::Lg => 320,
+        TileSize::Xl if compact => 400,
+        TileSize::Xl => 440,
     };
     let line = card_line_px(density);
     let mut height = 2 * CARD_PADDING_PX + 8 + CARD_TITLE_PX;
     if lines.image {
         height += card_image_px(size);
+    }
+    if let Some(gap) = gap {
+        height += u32::from(space_px(gap));
     }
     if lines.subtitle {
         height += line;
@@ -466,23 +479,24 @@ mod tests {
             (TileSize::Sm, 200, 184),
             (TileSize::Md, 260, 240),
             (TileSize::Lg, 320, 296),
+            (TileSize::Xl, 440, 400),
         ] {
-            assert_eq!(card_px(size, Density::Comfortable, bare).0, comfortable);
-            assert_eq!(card_px(size, Density::Compact, bare).0, compact);
+            assert_eq!(card_px(size, Density::Comfortable, bare, None).0, comfortable);
+            assert_eq!(card_px(size, Density::Compact, bare, None).0, compact);
         }
         // 2 x 8 padding + 8 gap + 20 title.
-        assert_eq!(card_px(TileSize::Md, Density::Comfortable, bare).1, 44);
+        assert_eq!(card_px(TileSize::Md, Density::Comfortable, bare, None).1, 44);
         let full = CardLines {
             image: true,
             subtitle: true,
             fields: 3,
         };
         assert_eq!(
-            card_px(TileSize::Md, Density::Comfortable, full).1,
+            card_px(TileSize::Md, Density::Comfortable, full, None).1,
             44 + 96 + 18 + 3 * 18
         );
         assert_eq!(
-            card_px(TileSize::Lg, Density::Compact, full).1,
+            card_px(TileSize::Lg, Density::Compact, full, None).1,
             44 + 128 + 16 + 3 * 16
         );
     }
@@ -627,6 +641,7 @@ mod tests {
     fn tile_pixels_and_scroll_into_view() {
         assert_eq!(tile_px(TileSize::Sm, Density::Compact), (112, 88));
         assert_eq!(tile_px(TileSize::Lg, Density::Comfortable), (220, 192));
+        assert_eq!(tile_px(TileSize::Xl, Density::Comfortable), (300, 248));
         let layout = BandLayout::rows(
             &order(
                 (0..3)
